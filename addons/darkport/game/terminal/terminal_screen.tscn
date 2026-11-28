@@ -1,0 +1,40 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://addons/darkport/game/terminal/terminal_view.gd" id="1_view"]
+
+[node name="TerminalScreen" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_view")
+
+[node name="Background" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0, 0, 0, 1)
+
+[node name="Output" type="RichTextLabel" parent="."]
+layout_mode = 0
+bbcode_enabled = true
+scroll_following = true
+scroll_active = true
+focus_mode = 0
+
+[node name="Input" type="LineEdit" parent="."]
+layout_mode = 0
+caret_blink = false
+
+[node name="Prompt" type="Label" parent="."]
+layout_mode = 0
+vertical_alignment = 1
+
+[node name="Caret" type="ColorRect" parent="."]
+layout_mode = 0
+color = Color(0.784314, 0.784314, 0.784314, 1)

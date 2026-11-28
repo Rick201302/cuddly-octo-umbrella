@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://dev/medical_new_check.gd" id="1"]
+
+[node name="MedicalNewCheck" type="Node3D"]
+script = ExtResource("1")

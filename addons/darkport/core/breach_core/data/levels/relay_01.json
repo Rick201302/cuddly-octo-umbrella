@@ -1,0 +1,158 @@
+{
+  "id": "relay_01",
+  "host": "relay-01",
+  "user": "hunter",
+  "home": "/home/hunter",
+  "goal": {
+    "kind": "root",
+    "hint_chain": ["auth.log", "bash_history", "relay.conf"],
+    "via": "recon → 线索 → 凭据 → 提权"
+  },
+  "fs": {
+    "type": "dir", "mode": 493, "owner": "root",
+    "children": {
+      "etc": {
+        "type": "dir", "mode": 493, "owner": "root",
+        "children": {
+          "passwd": {
+            "type": "file", "mode": 420, "owner": "root",
+            "content": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nsshd:x:110:65534::/run/sshd:/usr/sbin/nologin\nadmin:x:1001:1001:Relay Admin:/home/admin:/bin/bash\nhunter:x:1000:1000::/home/hunter:/bin/bash"
+          },
+          "shadow": {
+            "type": "file", "mode": 0, "owner": "root",
+            "content": "root:$6$q3Vt9LmP$8fK2...:19000:0:99999:7:::\nadmin:$6$Rm2pXe1a$Ld9v...:19612:0:99999:7:::\nhunter:$6$kA7wQ0zZ$9cT1...:19640:0:99999:7:::"
+          },
+          "hosts": {
+            "type": "file", "mode": 420, "owner": "root",
+            "content": "127.0.0.1\tlocalhost\n10.20.4.11\trelay-01.darkport.internal relay-01\n10.20.4.1\tgw.darkport.internal"
+          },
+          "ssh": {
+            "type": "dir", "mode": 493, "owner": "root",
+            "children": {
+              "sshd_config": {
+                "type": "file", "mode": 384, "owner": "root",
+                "content": "Port 22\nPermitRootLogin prohibit-password\nPasswordAuthentication yes\nAllowUsers admin hunter\nX11Forwarding no\n# 2026-09 遗留：为排障临时打开密码登录，未回收\n"
+              }
+            }
+          },
+          "cron.d": {
+            "type": "dir", "mode": 493, "owner": "root",
+            "children": {
+              "backup": {
+                "type": "file", "mode": 420, "owner": "root",
+                "content": "*/30 * * * * root /usr/local/bin/backup.sh >/dev/null 2>&1"
+              }
+            }
+          }
+        }
+      },
+      "home": {
+        "type": "dir", "mode": 493, "owner": "root",
+        "children": {
+          "hunter": {
+            "type": "dir", "mode": 493, "owner": "hunter",
+            "children": {
+              "notes.txt": {
+                "type": "file", "mode": 420, "owner": "hunter",
+                "content": "接手记录\n- 这台是中继机，外面的作业全靠它转发。\n- admin 的密码是季度轮换的，九月那批还没换完。\n- 别在 auth.log 之外的地方留指纹。"
+              },
+              ".bash_history": {
+                "type": "file", "mode": 384, "owner": "hunter",
+                "content": "ls -la /srv/relay\ncat /srv/relay/relay.conf\nssh admin@10.20.4.11\nsudo -l\nexit"
+              },
+              "recon.sh": {
+                "type": "file", "mode": 493, "owner": "hunter",
+                "content": "# 每台机器都跑一遍\nfor h in relay-01 relay-02 gw; do\n  echo \"== $h\"\n  nc -zv $h 22 8089 3306\ndone"
+              }
+            }
+          },
+          "admin": {
+            "type": "dir", "mode": 448, "owner": "admin",
+            "children": {
+              ".ssh": {
+                "type": "dir", "mode": 448, "owner": "admin",
+                "children": {
+                  "authorized_keys": {
+                    "type": "file", "mode": 384, "owner": "admin",
+                    "content": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... admin@ops-ws"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "srv": {
+        "type": "dir", "mode": 493, "owner": "root",
+        "children": {
+          "relay": {
+            "type": "dir", "mode": 493, "owner": "root",
+            "children": {
+              "relay.conf": {
+                "type": "file", "mode": 416, "owner": "root",
+                "content": "listen = 0.0.0.0:8089\nauth = token\nupstream = 10.20.4.11:9001\nadmin_token_file = /srv/relay/.token\n"
+              },
+              "logs": {
+                "type": "dir", "mode": 493, "owner": "root",
+                "children": {
+                  "access.log": {
+                    "type": "file", "mode": 420, "owner": "root",
+                    "content": "10.20.4.1 - - [22/Nov/2026:03:12:40] \"GET /health\" 200\n10.20.4.77 - - [22/Nov/2026:03:12:55] \"POST /relay\" 401\n10.20.4.77 - - [22/Nov/2026:03:13:02] \"POST /relay\" 401\n10.20.4.1 - - [22/Nov/2026:03:14:10] \"GET /health\" 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "var": {
+        "type": "dir", "mode": 493, "owner": "root",
+        "children": {
+          "log": {
+            "type": "dir", "mode": 493, "owner": "root",
+            "children": {
+              "auth.log": {
+                "type": "file", "mode": 416, "owner": "root",
+                "content": "Nov 22 02:58:11 relay-01 sshd[1201]: Failed password for admin from 10.20.4.88 port 51422 ssh2\nNov 22 02:58:29 relay-01 sshd[1201]: Failed password for admin from 10.20.4.88 port 51422 ssh2\nNov 22 03:01:02 relay-01 sshd[1337]: Accepted password for admin from 10.20.4.88 port 51498 ssh2\nNov 22 03:01:09 relay-01 sshd[1337]: pam_unix(sshd:session): session opened for user admin by (uid=0)\nNov 22 03:04:41 relay-01 sudo[1402]:   admin : TTY=pts/0 ; PWD=/home/admin ; USER=root ; COMMAND=/bin/bash\nNov 22 03:12:40 relay-01 cron[991]: (root) CMD (/usr/local/bin/backup.sh)"
+              },
+              "syslog": {
+                "type": "file", "mode": 420, "owner": "root",
+                "content": "Nov 22 02:00:01 relay-01 CRON[881]: (root) CMD (/usr/local/bin/backup.sh)\nNov 22 03:00:01 relay-01 postfix/qmgr[776]: 4F2A1B: from=<relay@darkport.internal>, size=2048, nrcpt=1 (queue active)"
+              }
+            }
+          },
+          "www": {
+            "type": "dir", "mode": 493, "owner": "root",
+            "children": {
+              "index.html": {
+                "type": "file", "mode": 420, "owner": "root",
+                "content": "<h1>Relay status</h1><p>operational</p>"
+              }
+            }
+          }
+        }
+      },
+      "tmp": {
+        "type": "dir", "mode": 511, "owner": "root",
+        "children": {}
+      }
+    }
+  },
+  "ports": [
+    {"port": 22, "service": "ssh", "version": "OpenSSH_9.6p1", "state": "open"},
+    {"port": 8089, "service": "http-alt", "version": "relayd/0.4.2", "state": "open"},
+    {"port": 3306, "service": "mysql", "version": "MySQL 8.0.36", "state": "filtered"}
+  ],
+  "processes": [
+    {"pid": 1, "user": "root", "cmd": "/sbin/init"},
+    {"pid": 776, "user": "root", "cmd": "/usr/lib/postfix/bin/qmgr -l"},
+    {"pid": 991, "user": "root", "cmd": "/usr/sbin/cron -f"},
+    {"pid": 1201, "user": "root", "cmd": "sshd: admin [priv]"},
+    {"pid": 1337, "user": "admin", "cmd": "sshd: admin@pts/0"},
+    {"pid": 1402, "user": "root", "cmd": "sudo bash"},
+    {"pid": 2140, "user": "root", "cmd": "/usr/local/sbin/relayd --config /srv/relay/relay.conf"}
+  ],
+  "creds": [
+    {"user": "admin", "source": "auth.log", "note": "03:01 有一次成功的密码登录，来自 10.20.4.88"}
+  ]
+}

@@ -1,0 +1,638 @@
+extends Node
+
+## 局域网联机管理器（autoload: Net）。
+## 只负责连接、房间信息与主机种子广播；实时战斗同步在 NetRuntime 里。
+## 用 ENetMultiplayerPeer，不引入 Steam 或任何外部插件。
+
+signal peer_joined(id: int)
+signal peer_left(id: int)
+signal seed_ready
+signal connected
+signal connection_failed(reason: String)
+signal night_changed(night: bool)
+## 主机改了任务时段（day/night/cycle）；客户端更新按钮状态与轮换。
+signal time_mode_changed(mode: String, night: bool)
+## 主机开始昼夜切换过渡；所有端一起冻住、黑屏、换时段。
+signal time_transition_started(next_night: bool)
+signal scores_changed
+## 主机掷出的空投：所有端用同一份位置和清单各自生成箱子，拾取只进本地背包。
+signal airdrop_spawned(pos: Vector3, loot: Array)
+## 主机在部署台改地图/敌人数/派系后广播；客户端据此重建同种子地图。
+signal world_params_changed(map_id: String, map_size: String, enemy_count: int,
+	win_gap: int, respawn: float, faction: String)
+## PVP/死亡竞赛分出胜负。所有端显示同一个获胜者。
+signal match_over(winner_id: int, kills: int, gap: int)
+## 玩家阵亡掉落：所有端按同一份清单生成本地箱子。
+signal death_loot_spawned(pos: Vector3, items: Array)
+## 主机受理了一次支援呼叫：客户端据此做纯视觉复刻（不结算伤害）。
+signal support_called(kind: String, pos: Vector3, from_player: bool)
+## 主机算好的无人机侦察名单（敌人下标），客户端按同一份名单挂标。
+signal recon_targets(center: Vector3, indices: PackedInt32Array)
+## 直升机机体位置（主机每 0.5 秒一包）。客户端只按它摆模型，不自己算航线。
+signal heli_state(pos: Vector3, yaw: float)
+## 对局真正开打。部署界面等它，收到才切场景进战场。
+signal match_started
+## 房间成员显示名变了（有人改名或新人报到）。大厅与队友头顶标签据此刷新。
+signal names_changed
+
+const PORT := 7777
+const MAX_PLAYERS := 4
+
+## 对局是否已经开始。主机开局时置真；后加入的客户端连上就补发一次开局，
+## 这样它们跳过部署界面直接进战场。
+var match_running := false
+## 部署页上点了"准备"的玩家。主机最后按这一份判断能不能开局。
+var deploy_ready: Array[int] = []
+## peer id -> 显示名。主机权威：客户端报到时把名字报给主机，主机存好后广播整份。
+## 没收到名字的 peer 回退成"玩家 N"，所以这张表为空也不影响联机。
+var peer_names: Dictionary = {}
+
+## 主机生成、客户端通过 reliable RPC 收到。两边必须用同一个种子建图，
+## 否则敌人出生顺序不同，按 squad.enemies 下标同步会全部错位。
+var world_seed := 0
+var world_faction := "irregular"
+## 对局模式：coop 合作清剿 / pvp 玩家对抗。主机在大厅决定，客户端跟随主机同步。
+var game_mode := "coop"
+## 世界时段由主机决定；客户端在部署台不能改。
+var world_night := false
+## 任务时段模式：day / night / cycle。
+var world_time_mode := "day"
+## 地图种类：ruined 废墟街区 / district 临城街区。两张都是随包分发的（临城街区按尺寸读
+## assets/maps/presets/临城街区_*.json），两端文件一致、建图又是纯数据驱动，
+## 所以联机可以直接选临城街区，不需要额外同步布局——同步的只是"选哪一张"。
+var world_map_id := "ruined"
+## 地图大小：主机在开局前确定，客户端建图前读取。
+var world_map_size := "medium"
+## 联机开局参数：晚加入的客户端也拿到当前地图规模/敌人数/胜负规则。
+var world_enemy_count := -1
+var world_win_gap := 10
+var world_respawn := 5.0
+## PVP/死亡竞赛计分：peer id -> {"kills": int, "deaths": int}，主机权威。
+var scores: Dictionary = {}
+## 最近一次直升机机体状态；客户端复刻时读它做插值。
+var heli_last_pos := Vector3.ZERO
+var heli_last_yaw := 0.0
+var last_attacker_id := 0
+var last_attacker_msec := 0
+## 主机分配 0..MAX_PLAYERS-1 的固定槽位，避免随机 peer id 取模后撞位。
+var player_slot := 0
+var _peer_slots: Dictionary = {}
+
+# 已经进入对局（NetRuntime 就绪）的 peer。主机的状态只发给这些 peer，
+# 否则客户端还在建图时每 15Hz 都会打一条"节点不存在"的报错。
+var _runtime_peers: Array[int] = []
+var host_runtime_ready := false
+
+
+func _ready() -> void:
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected_to_server)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
+
+
+func host(port: int = PORT, mode: String = "coop") -> Error:
+	leave()
+	game_mode = _valid_mode(mode)
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(port, MAX_PLAYERS)
+	if err != OK:
+		peer.close()
+		return err
+	multiplayer.multiplayer_peer = peer
+	world_seed = randi()
+	world_faction = _current_faction()
+	world_night = GameState.night_mode
+	world_time_mode = GameState.time_mode
+	world_map_id = GameState.map_id
+	world_map_size = GameState.map_size
+	world_enemy_count = GameState.enemy_count_override
+	world_win_gap = GameState.win_kill_gap
+	world_respawn = GameState.respawn_time
+	scores = {1: {"kills": 0, "deaths": 0}}
+	player_slot = 0
+	# 房主没有"准备"按钮：开始行动就是房主的态度，所以开局判定的名单里先放上自己。
+	# 之前房主永远不在 deploy_ready 里，all_ready 恒为假，"开始行动"永久禁用。
+	deploy_ready = [1]
+	peer_names = {1: GameState.player_name}
+	# 主机本地也发一次，让"世界已确定"只有一个出口，主机不等待。
+	seed_ready.emit()
+	return OK
+
+
+func join(ip: String, port: int = PORT) -> Error:
+	leave()
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, port)
+	if err != OK:
+		peer.close()
+		return err
+	multiplayer.multiplayer_peer = peer
+	return OK
+
+
+## 断开并清空 multiplayer_peer。只 close 不置空的话 online() 会误判成仍在房间。
+func leave() -> void:
+	var peer := multiplayer.multiplayer_peer
+	if peer != null and not (peer is OfflineMultiplayerPeer):
+		peer.close()
+	multiplayer.multiplayer_peer = null
+	_runtime_peers.clear()
+	_peer_slots.clear()
+	host_runtime_ready = false
+	match_running = false
+	deploy_ready.clear()
+	peer_names.clear()
+	player_slot = 0
+	game_mode = "coop"
+
+
+func online() -> bool:
+	var peer := multiplayer.multiplayer_peer
+	return peer != null and not (peer is OfflineMultiplayerPeer)
+
+
+func is_client() -> bool:
+	return online() and not multiplayer.is_server()
+
+
+func local_id() -> int:
+	return multiplayer.get_unique_id() if online() else 1
+
+
+## 客户端必须在加载 main 之前拿到种子、派系和模式，否则地图/规则对不上。
+@rpc("authority", "call_remote", "reliable")
+func _sync_world(seed_value: int, faction: String, slot: int, mode: String,
+		night := false, map_size := "medium", enemy_count := -1,
+		win_gap := 10, respawn := 5.0, time_mode := "day", map_id := "ruined") -> void:
+	world_seed = seed_value
+	world_faction = faction
+	player_slot = clampi(slot, 0, MAX_PLAYERS - 1)
+	# 客户端不能自选模式/时段/地图尺寸，一律跟主机。
+	game_mode = _valid_mode(mode)
+	world_night = night
+	world_time_mode = time_mode if time_mode in GameState.TIME_MODES else "day"
+	world_map_id = map_id
+	world_map_size = map_size
+	world_enemy_count = enemy_count
+	world_win_gap = win_gap
+	world_respawn = respawn
+	seed_ready.emit()
+
+
+## 主机在部署台改了白天/夜晚后广播；客户端更新环境与敌人夜视装备。
+@rpc("authority", "call_remote", "reliable")
+func _recv_world_night(night: bool) -> void:
+	world_night = night
+	GameState.night_mode = night
+	night_changed.emit(night)
+
+
+func broadcast_world_night(night: bool) -> void:
+	world_night = night
+	if online() and multiplayer.is_server():
+		_recv_world_night.rpc(night)
+
+
+## 主机在部署台改了任务时段：把模式（day/night/cycle）和当前昼夜一起下发。
+@rpc("authority", "call_remote", "reliable")
+func _recv_world_time(mode: String, night: bool) -> void:
+	world_time_mode = mode if mode in GameState.TIME_MODES else "day"
+	world_night = night
+	GameState.time_mode = world_time_mode
+	GameState.night_mode = night
+	time_mode_changed.emit(world_time_mode, night)
+
+
+func broadcast_world_time(mode: String, night: bool) -> void:
+	world_time_mode = mode
+	world_night = night
+	if online() and multiplayer.is_server():
+		_recv_world_time.rpc(mode, night)
+
+
+## 昼夜切换过渡：主机负责计时，到点通知所有端一起黑屏换时段。
+@rpc("authority", "call_remote", "reliable")
+func _recv_time_transition(next_night: bool) -> void:
+	time_transition_started.emit(next_night)
+
+
+func broadcast_time_transition(next_night: bool) -> void:
+	if online() and multiplayer.is_server():
+		_recv_time_transition.rpc(next_night)
+
+
+## 替身命中后由开枪端发到目标玩家：目标本地 Player 沿用原有护甲/受击/死亡流程。
+## 合作与 PVP 都允许友伤，不做开关；amount=0 表示这一发被护甲挡下，也会打断治疗。
+@rpc("any_peer", "call_remote", "reliable")
+func apply_player_damage(amount: float, part: String,
+		ammo_id := "", armor_part := "") -> void:
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	last_attacker_id = sender
+	last_attacker_msec = Time.get_ticks_msec()
+	# 数值做一次上限钳制：旧客户端/异常包不能一发打出天文数字。
+	var safe_amount := clampf(amount, 0.0, 500.0)
+	var player = get_tree().get_first_node_in_group("player")
+	if player != null and player.has_method("take_hit"):
+		player.take_hit(safe_amount, part, ammo_id, armor_part)
+
+
+## 本地玩家死亡时调用：把击杀归属交给主机累计，再广播给所有端。
+func report_death(killer_id: int) -> void:
+	if not online():
+		return
+	# 超过 8 秒的旧攻击者视为环境死亡，避免失血/摔死算到上一个射击者头上。
+	if Time.get_ticks_msec() - last_attacker_msec > 8000:
+		killer_id = 0
+	if multiplayer.is_server():
+		_host_report_death(multiplayer.get_unique_id(), killer_id)
+	else:
+		_host_report_death.rpc_id(1, multiplayer.get_unique_id(), killer_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _host_report_death(victim_id: int, killer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not scores.has(victim_id):
+		scores[victim_id] = {"kills": 0, "deaths": 0}
+	scores[victim_id]["deaths"] = int(scores[victim_id].get("deaths", 0)) + 1
+	if killer_id != 0 and killer_id != victim_id:
+		if not scores.has(killer_id):
+			scores[killer_id] = {"kills": 0, "deaths": 0}
+		scores[killer_id]["kills"] = int(scores[killer_id].get("kills", 0)) + 1
+	_recv_scores.rpc(scores)
+	_recv_scores(scores)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_scores(data: Dictionary) -> void:
+	scores = data.duplicate(true)
+	scores_changed.emit()
+
+
+## 主机调用；客户端收到后由 AirdropManager 生成本地箱子。
+@rpc("authority", "call_remote", "reliable")
+func _recv_airdrop(pos: Vector3, loot: Array) -> void:
+	airdrop_spawned.emit(pos, loot)
+
+
+func broadcast_airdrop(pos: Vector3, loot: Array) -> void:
+	if online() and multiplayer.is_server():
+		_recv_airdrop.rpc(pos, loot)
+
+
+## 部署台只有主机能改地图种类/大小/敌人数/派系；广播后客户端重建同一张图。
+func broadcast_world_params(map_size: String, enemy_count: int,
+		win_gap: int, respawn: float, faction := "", map_id := "") -> void:
+	if map_id != "":
+		world_map_id = map_id
+	world_map_size = map_size
+	world_enemy_count = enemy_count
+	world_win_gap = win_gap
+	world_respawn = respawn
+	if faction != "":
+		world_faction = faction
+	if online() and multiplayer.is_server():
+		_recv_world_params.rpc(world_map_id, map_size, enemy_count, win_gap, respawn,
+			world_faction)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_world_params(map_id: String, map_size: String, enemy_count: int,
+		win_gap: int, respawn: float, faction := "") -> void:
+	if map_id != "":
+		world_map_id = map_id
+	world_map_size = map_size
+	world_enemy_count = enemy_count
+	world_win_gap = win_gap
+	world_respawn = respawn
+	if faction != "":
+		world_faction = faction
+	world_params_changed.emit(world_map_id, map_size, enemy_count, win_gap, respawn,
+		world_faction)
+
+
+func broadcast_match_over(winner_id: int, kills: int, gap: int) -> void:
+	match_over.emit(winner_id, kills, gap)
+	if online() and multiplayer.is_server():
+		_recv_match_over.rpc(winner_id, kills, gap)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_match_over(winner_id: int, kills: int, gap: int) -> void:
+	match_over.emit(winner_id, kills, gap)
+
+
+## 阵亡者的客户端把背包清单广播给所有人，各端在相同位置生成箱子。
+func broadcast_death_loot(pos: Vector3, items: Array) -> void:
+	death_loot_spawned.emit(pos, items)
+	if online():
+		_recv_death_loot.rpc(pos, items)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _recv_death_loot(pos: Vector3, items: Array) -> void:
+	death_loot_spawned.emit(pos, items)
+
+
+## ---- 呼叫式支援（主机权威）----
+## 客户端投出标记弹后只把「种类 + 落点」发给主机；打击与伤害全部在主机执行，
+## 客户端收到广播后只复刻模型/曳光/光柱。这样支援伤害天然只结算一次，
+## 也不用为它再开一条伤害广播。
+## 两个信号必须分开：support_requested 只在主机、给真正执行用；
+## support_called 只在客户端、给纯视觉复刻用。主机如果也接 support_called，
+## 就会「自己执行一遍 + 复刻一遍」，模型重影、伤害翻倍。
+## 冷却保持「投出方本地计时」：主机不替别人算冷却，避免两端各自计时互相打架。
+signal support_requested(kind: String, pos: Vector3, from_player: bool)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _host_support_call(kind: String, pos: Vector3, from_player: bool) -> void:
+	# 收到客户端请求：交给主机的 Support 真正执行（它会自己再广播一次给客户端）。
+	support_requested.emit(kind, pos, from_player)
+
+
+## 返回 false 表示这一发没发出去（peer 还没握手完/已断开），
+## 调用方据此退化成「本地只放视觉」，避免玩家点了没反应。
+## multiplayer.online() 本身不保证连接已建立，漏了这道检查就会在
+## 刚进房间时刷 "Trying to call an RPC via a multiplayer peer which is not connected"。
+func request_support_on_host(kind: String, pos: Vector3, from_player: bool) -> bool:
+	if not online() or multiplayer.is_server():
+		return false
+	var peer := multiplayer.multiplayer_peer
+	if peer == null or peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return false
+	_host_support_call.rpc_id(1, kind, pos, from_player)
+	return true
+
+
+## 主机执行后广播给客户端复刻。call_remote：主机本地不会再收到，不会重复执行。
+func broadcast_support_call(kind: String, pos: Vector3, from_player: bool) -> void:
+	if not online() or not multiplayer.is_server():
+		return
+	_recv_support_call.rpc(kind, pos, from_player)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_support_call(kind: String, pos: Vector3, from_player: bool) -> void:
+	support_called.emit(kind, pos, from_player)
+
+
+## 无人机侦察名单：主机按 squad.enemies 的下标算好半径内的敌人，两端按同一份下标挂标。
+func broadcast_recon_targets(center: Vector3, indices: PackedInt32Array) -> void:
+	recon_targets.emit(center, indices)
+	if online() and multiplayer.is_server():
+		_recv_recon_targets.rpc(center, indices)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_recon_targets(center: Vector3, indices: PackedInt32Array) -> void:
+	recon_targets.emit(center, indices)
+
+
+## 直升机机体位置：航线由主机算，客户端只按这包数据摆模型，
+## 避免两端各飞一条随机航线（看起来像两架飞机）。
+@rpc("authority", "call_remote", "unreliable")
+func _recv_heli_state(pos: Vector3, yaw: float) -> void:
+	heli_last_pos = pos
+	heli_last_yaw = yaw
+	heli_state.emit(pos, yaw)
+
+
+func broadcast_heli_state(pos: Vector3, yaw: float) -> void:
+	if not online() or not multiplayer.is_server():
+		return
+	_recv_heli_state.rpc(pos, yaw)
+
+
+func _valid_mode(mode: String) -> String:
+	if mode == "pvp" or mode == "deathmatch":
+		return mode
+	return "coop"
+
+
+## 主机的 NetRuntime 就绪后调用：只通知已经 load 完 main 的客户端。
+func mark_host_runtime_ready() -> void:
+	host_runtime_ready = true
+	for id in _runtime_peers:
+		rpc_id(id, "_host_runtime_ready")
+
+
+func runtime_peer_ids() -> Array[int]:
+	return _runtime_peers.duplicate()
+
+
+## 客户端在自己的 NetRuntime 就绪后调用。打在 /root/Net 上，
+## 这个节点两边永远存在，所以不会出现"找不到节点"的报错。
+@rpc("any_peer", "call_remote", "reliable")
+func announce_runtime() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	if not _runtime_peers.has(sender):
+		_runtime_peers.append(sender)
+	print("NET: 客户端 %d 报运行时就绪（主机 id=%d 模式=%s 已就绪=%s）" % [
+		sender, multiplayer.get_unique_id(), game_mode, str(_runtime_peers)])
+	if host_runtime_ready:
+		rpc_id(sender, "_host_runtime_ready")
+
+
+@rpc("authority", "call_remote", "reliable")
+func _host_runtime_ready() -> void:
+	host_runtime_ready = true
+
+
+## 部署页里"已就绪的客户端"。主机用它判断能不能开局。
+func runtime_ready_peers() -> Array:
+	return _runtime_peers.duplicate()
+
+
+## 部署页的"准备"：主机自己直接记，客户端报给主机，主机再把整份名单广播回去。
+func set_deploy_ready() -> void:
+	if multiplayer.is_server():
+		var me := multiplayer.get_unique_id()
+		if not deploy_ready.has(me):
+			deploy_ready.append(me)
+		rpc("_recv_deploy_state", deploy_ready)
+	else:
+		rpc_id(1, "_recv_deploy_ready")
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _recv_deploy_ready() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0 or deploy_ready.has(sender):
+		return
+	deploy_ready.append(sender)
+	rpc("_recv_deploy_state", deploy_ready)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_deploy_state(list: Array) -> void:
+	deploy_ready = []
+	for raw in list:
+		deploy_ready.append(int(raw))
+
+
+## 房间成员：主机（peer 1）+ 其他所有连接 + 自己。部署界面照这个列表画玩家行。
+## 注意客户端视角下 get_peers() 里本来就有主机 1，所以不能无条件再补一个 1——
+## 旧写法在客户端得到 [1, 1]，两行都写成"主机"，就是"所有人都显示主机"的来源。
+func room_members() -> Array:
+	var me := multiplayer.get_unique_id() if online() else 0
+	var out: Array = [1]
+	for raw_id in multiplayer.get_peers():
+		var id := int(raw_id)
+		if id != 1 and not out.has(id):
+			out.append(id)
+	if me != 0 and not out.has(me):
+		out.append(me)
+	# 自己排最后：主机 1 永远在最上，其他人按 id 升序。
+	var others: Array = []
+	for id in out:
+		if int(id) != 1:
+			others.append(int(id))
+	others.sort()
+	var sorted: Array = [1]
+	sorted.append_array(others)
+	return sorted
+
+
+## 房间成员显示名：优先用同步过来的名字，没收到时退回"玩家 N"。
+func display_name_for(id: int) -> String:
+	var text := String(peer_names.get(id, "")).strip_edges()
+	if text == "":
+		return "玩家 %d" % id
+	return text
+
+
+## 本机显示名。改名字只有这一个入口：先写本地配置，再同步给房间里其他人。
+func set_player_name(value: String) -> void:
+	GameState.set_player_name(value)
+	if online():
+		var me := multiplayer.get_unique_id()
+		peer_names[me] = GameState.player_name
+		if multiplayer.is_server():
+			_broadcast_names()
+		else:
+			_client_send_name.rpc_id(1, GameState.player_name)
+	names_changed.emit()
+
+
+## 客户端报到时把名字发给主机；主机收到后写表并广播整份。
+@rpc("any_peer", "call_remote", "reliable")
+func _client_send_name(display_name: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	peer_names[sender] = GameState.sanitize_player_name(display_name)
+	_broadcast_names()
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_names(table: Dictionary) -> void:
+	peer_names.clear()
+	for raw_id in table.keys():
+		peer_names[int(raw_id)] = String(table[raw_id])
+	names_changed.emit()
+
+
+func _broadcast_names() -> void:
+	if multiplayer.get_peers().is_empty():
+		return
+	rpc("_recv_names", peer_names)
+
+
+## 主机按"开始行动"。广播给所有客户端后自己也开始。
+func begin_match() -> void:
+	if not multiplayer.is_server():
+		return
+	match_running = true
+	rpc("_recv_start_match")
+	match_started.emit()
+
+
+## 对局结束后回到大厅时清掉，否则下一局会被当成"已经在跑"。
+func clear_match_running() -> void:
+	match_running = false
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_start_match() -> void:
+	match_running = true
+	match_started.emit()
+
+
+func _on_peer_connected(id: int) -> void:
+	if multiplayer.is_server():
+		var slot := _free_slot()
+		_peer_slots[id] = slot
+		rpc_id(id, "_sync_world", world_seed, world_faction, slot, game_mode,
+			world_night, world_map_size, world_enemy_count,
+			world_win_gap, world_respawn, world_time_mode, world_map_id)
+		# 对局已经在跑：后加入的人跳过部署界面，直接进战场。
+		if match_running:
+			rpc_id(id, "_recv_start_match")
+		if not scores.has(id):
+			scores[id] = {"kills": 0, "deaths": 0}
+		_recv_scores.rpc(scores)
+	peer_joined.emit(id)
+
+
+func _free_slot() -> int:
+	for slot in range(1, MAX_PLAYERS):
+		if not _peer_slots.values().has(slot):
+			return slot
+	return 1
+
+
+func _on_peer_disconnected(id: int) -> void:
+	_peer_slots.erase(id)
+	_runtime_peers.erase(id)
+	peer_names.erase(id)
+	if multiplayer.is_server() and deploy_ready.has(id):
+		deploy_ready.erase(id)
+		rpc("_recv_deploy_state", deploy_ready)
+	# 断线玩家的击杀不能继续参与胜负判定，否则可能把已离开的人判成赢家。
+	if multiplayer.is_server() and scores.has(id):
+		scores.erase(id)
+		_recv_scores.rpc(scores)
+		_recv_scores(scores)
+	peer_left.emit(id)
+
+
+func _on_connected_to_server() -> void:
+	# 连上就报名字：房间列表在主机那边是照 peer_names 画的，晚报会先显示"玩家 N"。
+	var me := multiplayer.get_unique_id()
+	peer_names[me] = GameState.player_name
+	_client_send_name.rpc_id(1, GameState.player_name)
+	connected.emit()
+
+
+func _on_connection_failed() -> void:
+	connection_failed.emit("无法连接主机（检查 IP、端口和防火墙）")
+
+
+func _on_server_disconnected() -> void:
+	connection_failed.emit("与主机的连接已断开")
+	# 引擎已把 ENet 置为失效，但 multiplayer_peer 还挂着；
+	# 不延迟清理的话 online() 仍为真，NetRuntime 会每帧刷 RPC 报错。
+	call_deferred("leave")
+
+
+## 主机的派系要和 GameState 当前选择一致；非法值回退非正规军，保证一定有敌人。
+func _current_faction() -> String:
+	var value: Variant = GameState.get("faction_id")
+	if value is String or value is StringName:
+		var wanted := str(value)
+		if not Factions.by_id(wanted).is_empty():
+			return wanted
+	return "irregular"

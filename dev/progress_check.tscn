@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://c1progchk0"]
+
+[ext_resource type="Script" path="res://dev/progress_check.gd" id="1_prog"]
+
+[node name="ProgressCheck" type="Node"]
+script = ExtResource("1_prog")

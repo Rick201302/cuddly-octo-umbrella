@@ -1,0 +1,23 @@
+*.lnk
+.godot/
+*.import
+__pycache__/
+*.pyc
+*.log
+*.zip
+*.7z
+*.rar
+
+# IDE
+.idea/
+
+# 开发调试产物（截图、日志、临时输出）
+dev/**/*.png
+dev/**/*.err
+dev/**/*.txt
+
+# 音频原始素材（成品已放在 audio/ 根目录）
+audio/raw/
+
+# Windows 保留名文件，git 无法索引
+nul

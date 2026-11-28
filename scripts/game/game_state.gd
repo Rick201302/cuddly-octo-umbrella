@@ -1,0 +1,2483 @@
+extends Node
+
+## 全局状态（autoload）。
+## 难度不再缩放敌人伤害，而是决定这个派系能组织哪些协同战术、养得起多少兵。
+## 玩家的装备挂在 player_loadout 上；敌人各自持有自己的 Loadout。
+
+const DIFFICULTY_LABELS := ["简单", "普通", "困难"]
+const EQUIP_LABELS := ["无", "1 级", "2 级", "3 级"]
+
+# 截图/测试场景设为 true，跳过存档读写，避免测试反复部署扣款污染真实余额。
+var skip_save_load := false
+var difficulty := 1
+# 敌人派系：bandit 土匪 / irregular 非正规军 / taliban 塔利班。Squad 生成时读取。
+var faction_id := "irregular"
+var player_loadout := Loadout.new()
+
+# PVP 出生点选择（0..5，南端 A/B/C = 0/1/2，北端 A/B/C = 3/4/5）。
+# 只影响本地玩家，由部署台写入、main 部署完成时读取，不做联机同步。
+var pvp_spawn_index := 0
+# 玩家是否手动选过出生点；没选过时主机默认南端、客户端默认北端，先分开两边。
+var pvp_spawn_chosen := false
+## 训练场：主菜单进入，不生成敌人、不扣费用，只搭射击区和钢靶。
+var training_range := false
+## 地图类型：ruined 随机废墟街区 / custom 地图编辑器保存的瓦片地图。
+## 联机时 main 会回退到 ruined：布局尚未做网络同步。
+var map_id := "ruined"
+## 自定义地图布局名（user://maps/<名称>.json）；部署台与编辑器共用。
+var custom_map_name := "custom"
+## 旧路径字段保留兼容；新代码优先用 custom_map_name。
+var custom_map_path := "user://maps/custom.json"
+## 任务行动：2–3 个必做目标 + 1 个可选目标，全部必做完成后撤离。
+## 默认关闭；只有单机、非训练场、非教程局才会生效（main 负责门控）。
+var mission_op := false
+## 任务行动详细日志；只增加打印，不改变玩法。
+var mission_debug := false
+## Boss 战：单机专属。开时强制派系 boss_squad（1 精英 Boss + 3 护卫），
+## Boss 半血召唤支援、残血狂暴。与 mission_op 一致：不写存档，不污染上次的选择。
+var boss_wars := false
+
+## 任务时段：day 白天 / night 夜晚 / cycle 昼夜更替（每 10 分钟切换）。
+## 由部署台任务页写入，main 负责应用环境与轮换计时。
+const TIME_MODES := ["day", "night", "cycle"]
+var time_mode := "day"
+## 场景灯光总开关：由部署台设定（局外），局内不再提供切换键。
+## 关掉后夜里只剩手电和门缝光，配合夜视仪是潜入打法；不写存档，跟 mission_op 一致。
+var lights_enabled := true
+## 垂直同步：默认关。50Hz 屏幕上开 vsync 时，渲染一旦压在 20ms 边缘就会
+## 一半的帧错过 vblank、直接掉到 25fps——关掉后同一份渲染能跑 40~50fps。
+## 用暂停菜单的「垂直同步」切回开，配置写进 settings.cfg。
+var vsync_enabled := false
+## 当前实际是白天还是夜晚；cycle 模式下由 main 定期翻转。
+var night_mode := false
+## 昼夜切换过渡期间为 true：角色与投掷物暂停，物品不能激活。
+var world_frozen := false
+## 地图大小：small / medium / large，部署后重建关卡时生效。
+var map_size := "medium"
+## 敌人数量覆盖：-1 用派系默认；死亡竞赛默认少量。
+var enemy_count_override := -1
+## 死亡竞赛空投参数：每次件数、价值档（1~3）、刷新间隔秒。
+var supply_count := 4
+var supply_value := 2
+var supply_interval := 60.0
+## PVP/死亡竞赛：第一名与第二名击杀差达到这个值就结束对局。
+var win_kill_gap := 10
+## PVP/死亡竞赛复活等待秒数。
+var respawn_time := 5.0
+## PVP/死亡竞赛不收费；由 main 在开局时按模式打开，不写入存档。
+var infinite_funds := false
+## 本局携带弹药的总重（kg）。部署台按弹种/弹匣数重算，Loadout 计入总负重。
+var carried_ammo_weight := 0.0
+## 死亡竞赛的夜视仪/热成像解锁状态，只能靠空投获得，不继承仓库。
+## 对局规则开关：只在 PVP / 死亡竞赛显示并生效，PVE 永远走默认（都补员、都能复活）。
+## 放在 GameState 而不是 Net：单机也要能设置，而且读档时不需要跨机同步。
+var rule_no_ai_reinforce := false
+var rule_no_player_reinforce := false
+var dm_nvg_unlocked := false
+var dm_thermal_unlocked := false
+
+# ---- 按武器位的弹药配置 ----
+# 键是槽位名（large1 / large2 / sidearm），值形如：
+#   {"type": "ammo_556_m855", "magazines": 5}
+# type 是真实弹种 id（Items.ammo_def 的键），不再是 fmj/ap/hp 抽象类型。
+# 弹匣类型不再写在这里：统一由配件系统的 mag 槽决定。
+# 部署时由 DeployScreen 写入；当前武器的 type 由 DeployScreen._process
+# 同步到 player_loadout.ammo_type，供 WeaponController 计算伤害/音效。
+var ammo_per_slot: Dictionary = {}
+# 部署后实际携带的槽位顺序（已过滤"无"）。下标与 WeaponController.defs 对齐，
+# 背包界面用它在 weapons 槽被压缩后仍显示正确的主武器/手枪标签。
+var deployed_slot_keys: Array[String] = []
+
+# type 留空表示还没选过，读取时由 resolve_slot_ammo() 按武器口径补成默认弹种。
+const DEFAULT_SLOT_AMMO := {"type": "", "magazines": 5}
+# 旧存档/旧暂停菜单可能还在用的 5 种抽象弹药类型，读取时映射到真实弹种。
+const LEGACY_AMMO_TYPES := ["fmj", "ap", "hp", "tracer", "subsonic"]
+# 开局按口径发默认弹种：数量按通用程度递减（5.56/9mm 最多，凸缘弹最少）。
+const STARTER_AMMO := {
+	"556": 120,
+	"762x39": 60,
+	"545": 60,
+	"762x51": 40,
+	"762x54r": 20,
+	"127x99": 20,
+	"9mm": 120,
+	"45": 40,
+	"46": 40,
+	"12ga": 40,
+}
+
+# ---- 物品与配件 ----
+# 物品 id → 数量。消耗品、弹药与购买过的装备都记在这里。
+var inventory: Dictionary = {}
+## 本局任务道具（C4 / 侦察相机 / 情报箱）：只能局内拾取，和常驻库存完全分开。
+var mission_items: Dictionary = {}
+# 武器 id → {槽位: 配件 id}。缺失的槽位就是原厂状态。
+var attachments_by_weapon: Dictionary = {}
+# 已购买的配件 id。配件可以拆下来装到另一把枪上，不需要重复购买。
+var equipped_attachments: Array[String] = []
+# 本局背包里携带的备用瞄具（不含已经装在枪上的那一件）。
+# 部署台勾选，局内换镜时从这里取出/放回；单局有效，死亡竞赛重置时清空。
+var carried_optics: Array[String] = []
+const CARRIED_OPTIC_LIMIT := 3
+const CARRIED_OPTIC_WEIGHT := 0.35
+# 当前胸挂。真正的数据存在 player_loadout.rig_id（Loadout 新字段），
+# 这里做成别名，旧存档 / 旧部署台 / 背包界面继续读写 GameState.rig_id 也不会脱节。
+var rig_id: String:
+	get:
+		return player_loadout.rig_id
+	set(value):
+		if player_loadout != null:
+			player_loadout.rig_id = value
+
+# 开局每把枪装一个瞄具，避免配置界面里全是空槽。
+# 基础三把枪一律机瞄：瞄具要解锁 + 买断，开局不能白送（新档从机瞄起步）。
+const DEFAULT_OPTICS := {
+	"ar15": "iron_ar",
+	"hk416": "reddot_micro",
+	"smg": "iron_ar",
+	"m4s90": "iron_ar",
+	"dmr": "scope4x",
+	"m110": "scope4x",
+	"rpk": "reddot_tube",
+	"fal": "reddot_tube",
+	"pistol": "iron_pistol", "p320": "iron_pistol", "deagle": "iron_pistol",
+}
+## 开局送的通用配件。扩容弹匣是升级树节点（mag_extended）的目标，不能白送。
+const STARTER_ATTACHMENTS := ["flash_hider", "vertical", "heavy"]
+# 全部可选武器 id。equip_attachment 用它校验，缺一把新枪就装不了配件。
+const WEAPON_IDS := [
+	"ar15", "hk416", "akm", "ak74", "scar_l", "g36c", "dmr", "svd", "m110",
+	"m24", "m249", "rpk", "fal",
+	"smg", "mp7", "ump45", "m4s90",
+	"pistol", "glock17", "m1911", "p320", "deagle",
+]
+
+# 部署界面是否正在显示。PauseMenu 据此忽略 ESC。
+var deploying := false
+
+# 终端界面是否正在显示。终端会吃掉 F/ESC 并且玩家不再移动，
+# MissionDirector 要据此停掉 hold 型目标的进度（F 是每帧轮询的，不挡会白涨）。
+var terminal_open := false
+
+# ---- 视觉设备 ----
+# "" = 裸眼；"nvg_standard" / "nvg_mono" / "nvg_highgain" / "nvg_wide" 是四种夜视仪，
+# "thermal" 是热成像。夜视仪与热成像互斥，切换和表现由 HUD 负责；
+# 其它系统只读这个字段判断表现（例如热成像时 HUD 会强制关掉 ADS 和倍镜遮罩）。
+var optic_device := ""
+
+# ---- 测试模式开关（F1 面板控制） ----
+var test_invincible := false
+var test_infinite_ammo := false
+## 调试面板：无限体力（冲刺/跳跃/开枪不扣体力，并持续回满）。
+var test_infinite_stamina := false
+## 调试面板：移动速度倍率，作用于走路/冲刺/蹲行。
+var test_speed_mult := 1.0
+## 调试面板：隐身，敌人视觉与听觉都感知不到玩家。
+var test_invisible := false
+## F1 面板是否打开。HUD 只在作弊模式下显示"剩余敌人"这类元信息。
+var cheat_mode := false
+
+# ---- 经济系统 ----
+# 收入：击杀奖励实时入账 + 任务结算（清剿奖励）。
+# 支出：每次部署收一次部署费 = 武器 + 弹药 + 护甲/插板 + 头盔；
+# 消耗品与配件购买时单独扣款。
+# 战斗结算直接改 credits，不走 earn()：earn() 受 economy_enabled 限制，
+# 而玩家打出来的收益不应该因为测试开关而消失。
+var credits := 18000
+
+## 局外成长与每日任务。用 preload 而不是 class_name：
+## 新脚本的全局类缓存要等一次扫描才生效，期间直接写类型名会 Parse Error。
+const ProgressionScript := preload("res://scripts/game/progression.gd")
+const DailyTasksScript := preload("res://scripts/game/daily_tasks.gd")
+var profile = ProgressionScript.new()
+var daily = DailyTasksScript.new()
+var economy_enabled := true
+# 部署台当前选的武器 id（按 主武器1/主武器2/手枪 顺序，跳过"无"）。
+# 部署费要按武器收费，但真正的枪在点部署时才装到玩家身上，所以选择先记在这里。
+var deployed_weapon_ids: Array[String] = []
+## 每个弹匣收多少部署费。弹种价格差异不细分，统一按"整备一箱弹药"结算。
+## 2026-11-17 起从 15 提到 40：弹药不再是免费补给，长局要算着打。
+const AMMO_DEPLOY_PRICE := 40
+
+# ---- 投掷物 ----
+## 可购买携带的投掷物。数量和总上限由胸挂决定（Items.RIGS.max_throwables）。
+const THROWABLE_IDS := ["grenade", "smoke", "flash", "impact"]
+const THROWABLE_NAMES := {
+	"grenade": "M67 破片手雷",
+	"smoke": "M18 烟雾弹",
+	"flash": "M84 闪光弹",
+	"impact": "M68 碰炸手雷",
+}
+const THROWABLE_PRICES := {"grenade": 250, "smoke": 180, "flash": 200, "impact": 300}
+## 部署台选择的携带数量，部署时直接写进库存（不是累加，避免刷物品）。
+## 开局一颗都不带：投掷物要先在「购买」页买断，才谈得上携带。
+var deployed_throwables := {"grenade": 0, "smoke": 0, "flash": 0, "impact": 0}
+## 装备整备费率：枪、防弹衣、插板、头盔按标价的这个比例收每次部署的费用。
+## 不是买断价：一局打完的收益大约 2000，按标价全额收会直接把玩家卡死，
+## 而按一成收，一套满配大约 1000，打完一局还能剩钱换装备。
+const DEPLOY_UPKEEP_RATE := 0.10
+
+# ---- 医疗物资 ----
+## 可购买携带的四类医疗消耗品。单价与叠加上限都从 Items.CONSUMABLES 读取。
+const MEDICAL_IDS := [
+	"medkit", "bandage", "hemostatic", "tourniquet", "bloodbag",
+	"splint", "painkiller", "morphine", "adrenaline",
+]
+## 部署台选择的携带数量，和投掷物一样是"这一趟带几件"，部署时覆盖库存而不是累加。
+## 开局只有绷带：急救包、止血粉、夹板这些要先解锁再买断（见下面的军械库）。
+var deployed_medical := {
+	"medkit": 1, "bandage": 2, "hemostatic": 0, "tourniquet": 0, "bloodbag": 0,
+	"splint": 0, "painkiller": 0, "morphine": 0, "adrenaline": 0,
+}
+
+# ---- 军械库：解锁 → 买断 ----
+## 升级树只给"有资格买"的资格；能不能带进部署台，还看这里有没有买断。
+## 买断给的是购买权，不是免费使用：枪、护甲仍然按标价一成收每次部署费。
+const STARTER_WEAPONS: Array[String] = ["ar15", "smg", "pistol"]
+const STARTER_MEDICAL: Array[String] = ["medkit", "bandage"]
+## 支援标记弹 id 全集。marker_smoke 是唯一默认送的，其余要解锁 + 买断。
+const SUPPORT_MARKER_IDS := [
+	"marker_smoke", "marker_ir", "marker_ir_recon", "marker_supply", "marker_heli",
+]
+## 每带一枚支援标记弹额外收的部署费。标记弹是叫一次支援的入场券，
+## 收得比手雷狠得多——不然带满四枚等于白嫖四轮炮火支援。
+const SUPPORT_CARRY_DEPLOY_FEE := 600
+## F1 调试面板「解锁全部物品」：临时绕过解锁与买断（训练场也走这条）。
+var unlock_all := false
+var owned_weapons: Array[String] = []
+var owned_medical: Array[String] = []
+var owned_throwables: Array[String] = []
+const ARMORY_PATH := "user://armory.cfg"
+
+# 本局统计。mission_reward 记录已经实时入账的击杀奖励，结算时不再重复加钱。
+var kills := 0
+var mission_reward := 0
+## 任务目标奖金（可选目标当场入账）。和击杀奖一样是即时入账，结算只做汇总展示。
+var objective_bonus := 0
+# 任务开始时间（毫秒），留给以后的时间奖励结算。
+var mission_started_msec := 0
+
+## 每日任务「限时 3 分钟」词条的判定线（秒）。
+const DAILY_TIMED_LIMIT := 180.0
+
+## 每日任务词条用的本局过程量：begin_mission() 清零，各触发点打标。
+## 这里记的是"这一局有没有做过"，不是某一帧的瞬时状态。
+var daily_reload_used := false      # 按过 R 换弹
+var daily_support_used := false     # 叫过支援
+var daily_nvg_used := false         # 开过夜视仪
+## 最近一次开火的武器位与射击条件，击杀 / 爆头结算时读。
+var daily_shot_pistol := false      # 手枪位开火
+var daily_shot_moving := false      # 开火瞬间在移动
+var daily_shot_distance := -1.0     # 这一发到命中点的距离（米），没打中记 -1
+## 死亡竞赛：昼夜轮换翻过面（无论换成白天还是黑夜）。每日任务的
+## 「换天后击杀」按这个标记计数，只靠 night_mode 判断会把"从夜换到昼"漏掉。
+var dm_cycle_flipped := false
+## Boss 狂暴（三阶段）起点毫秒时间戳；0 表示还没进三阶段。每日任务
+## 「狂暴下存活」按这个起点计秒，倒地/阵亡会清零重来。
+var boss_enrage_msec := 0
+
+## 单机局模式：联机看 Net.game_mode，单机在这里声明（coop / deathmatch）。
+## 大厅每个入口在切场景前写一次，main._ready() 读它决定这局是不是死亡竞赛。
+var session_mode := "coop"
+## 单人死亡竞赛的本地比分：玩家击杀数 / 敌方小队击杀玩家的次数。
+var dm_player_kills := 0
+var dm_ai_kills := 0
+
+## 已经结算过击杀的敌人实例 id。击杀有两条上报路径（敌人 _die 当场结算 +
+## main._poll_kills 按帧补扫），同一具尸体只能计一次账。
+var _settled_kill_ids: Dictionary = {}
+
+## 击杀奖励按兵种区分：越难对付的敌人给得越多。
+const KILL_REWARD := {
+	"rifleman": 120,
+	"rusher": 100,
+	"sniper": 200,
+	"grenadier": 140,
+	"heavy": 180,
+	"commander": 350,
+}
+
+## 部署费：插板价格取自 Items.PLATES，头盔仍按 0~3 级。
+## ARMOR_DEPLOY_COST 是被插板取代的旧等级费用，保留供旧代码参考。
+const ARMOR_DEPLOY_COST := [0, 1000, 2000, 3200]
+const HELMET_DEPLOY_COST := [0, 800, 1600, 2800]
+
+## 画质 / 优化档位：0 性能、1 均衡、2 高、3 极高。
+## 建图期生效的项（楼梯台阶、树木数量、室内灯阴影）要重开一局才看得到；
+## 运行时项（体积雾、SSR、敌人可见距离）立即生效。
+## 存在 user://settings.cfg 的 [video] 段，与暂停菜单的按键绑定各占一段，互不影响。
+const QUALITY_LABELS := ["性能", "均衡", "高", "极高"]
+const QUALITY_HINTS := [
+	"楼梯用整块斜面、树减半、关室内灯阴影、关体积雾与 SSR、敌人 90 米淡出",
+	"楼梯用斜面、树减半、关室内灯阴影、敌人 120 米淡出",
+	"标准细节（推荐）：16 级台阶、全量树、最低层室内灯投影",
+	"全细节：16 级台阶、全量树、每层室内灯都投影、体积雾更浓",
+]
+var quality_level := 2
+
+## 操作设置：鼠标灵敏度倍率（1.0 = 默认）与基础视野角度。
+## 两者都只影响手感，不参与任何数值计算。
+var mouse_sens_mult := 1.0
+var fov_setting := 80.0
+
+## 联机显示名：存在 user://settings.cfg 的 [player] name，最长 PLAYER_NAME_MAX 个字符。
+## 只用于大厅房间列表 / 计分板 / 队友头顶标签，不参与任何结算。
+const PLAYER_NAME_MAX := 12
+const PLAYER_NAME_DEFAULT := "指挥官"
+var player_name := PLAYER_NAME_DEFAULT
+
+
+func _ready() -> void:
+	_load_armory()
+	_grant_starting_kit()
+	_ensure_ammo_stock()
+	_ensure_medical_stock()
+	_load_devices()
+	load_quality()
+	load_player_name()
+	load_bindings()
+	profile.load_from_disk()
+	daily.load_or_roll()
+
+
+## 画质档位：读 user://settings.cfg 的 [video] quality。测试场景可跳读写。
+func load_quality() -> void:
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	if cfg.load("user://settings.cfg") == OK:
+		quality_level = clampi(int(cfg.get_value("video", "quality", 2)), 0, 3)
+		vsync_enabled = bool(cfg.get_value("video", "vsync", false))
+		mouse_sens_mult = clampf(float(cfg.get_value("input", "sensitivity", 1.0)), 0.4, 2.5)
+		fov_setting = clampf(float(cfg.get_value("video", "fov", 80.0)), 70.0, 100.0)
+
+
+func set_quality(level: int) -> void:
+	quality_level = clampi(level, 0, 3)
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("video", "quality", quality_level)
+	cfg.set_value("video", "vsync", vsync_enabled)
+	cfg.save("user://settings.cfg")
+
+
+## 垂直同步开关：切换后立刻生效，并写进 settings.cfg。
+func set_vsync(enabled: bool) -> void:
+	vsync_enabled = enabled
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("video", "vsync", vsync_enabled)
+	cfg.save("user://settings.cfg")
+
+
+## 显示名清洗：去掉首尾空白与换行/制表符，超长截断。
+## 空名字回退默认名——房间列表里不允许出现空行。
+static func sanitize_player_name(raw: String) -> String:
+	var clean := raw.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+	clean = clean.strip_edges()
+	if clean.length() > PLAYER_NAME_MAX:
+		clean = clean.substr(0, PLAYER_NAME_MAX)
+	if clean == "":
+		return PLAYER_NAME_DEFAULT
+	return clean
+
+
+## 读 settings.cfg 里的 [player] name；没有就保持默认名。
+func load_player_name() -> void:
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	if cfg.load("user://settings.cfg") == OK:
+		player_name = sanitize_player_name(
+				String(cfg.get_value("player", "name", PLAYER_NAME_DEFAULT)))
+
+
+## 改显示名并落盘。联机时的广播由 Net.set_player_name 负责，这里只管本地状态。
+func set_player_name(value: String) -> void:
+	player_name = sanitize_player_name(value)
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("player", "name", player_name)
+	cfg.save("user://settings.cfg")
+
+
+func set_mouse_sens(value: float) -> void:
+	mouse_sens_mult = clampf(value, 0.4, 2.5)
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("input", "sensitivity", mouse_sens_mult)
+	cfg.save("user://settings.cfg")
+
+
+func set_fov(value: float) -> void:
+	fov_setting = clampf(value, 70.0, 100.0)
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("video", "fov", fov_setting)
+	cfg.save("user://settings.cfg")
+
+
+## 按键映射落盘：每个 action 存一行 "key:87" / "mouse:1"。
+## 只存玩家改过的动作，没改过的继续用 project.godot 里的默认值。
+func save_binding(action: String, binding: String) -> void:
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("bindings", action, binding)
+	cfg.save("user://settings.cfg")
+
+
+## 启动时把存过的绑定盖回 InputMap。必须在任何读取输入的节点之前跑，
+## 所以放在 autoload 的 _ready 里。
+func load_bindings() -> void:
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	if cfg.load("user://settings.cfg") != OK:
+		return
+	if not cfg.has_section("bindings"):
+		return
+	for action in cfg.get_section_keys("bindings"):
+		if not InputMap.has_action(action):
+			continue
+		var event := _decode_binding(String(cfg.get_value("bindings", action, "")))
+		if event == null:
+			continue
+		InputMap.action_erase_events(action)
+		InputMap.action_add_event(action, event)
+
+
+func _decode_binding(raw: String) -> InputEvent:
+	var parts := raw.split(":", true, 1)
+	if parts.size() != 2:
+		return null
+	var value := int(parts[1])
+	if parts[0] == "key":
+		var key := InputEventKey.new()
+		key.physical_keycode = value
+		return key
+	if parts[0] == "mouse":
+		var button := InputEventMouseButton.new()
+		button.button_index = value
+		return button
+	return null
+
+
+## 当前档位是否允许"省细节"的简化（楼梯斜面、少树、无室内灯阴影）。
+func quality_is_low() -> bool:
+	return quality_level <= 1
+
+
+## 旧存档里只有 ammo_556 / ammo_762 这类旧 id，_grant_starting_kit 因为 inventory
+## 非空会直接返回，导致升级后玩家一把枪都没子弹。
+## 只要背包里一件 ammo_* 都没有，就按口径补一份默认弹种。
+func _ensure_ammo_stock() -> void:
+	for raw_id in inventory:
+		if String(raw_id).begins_with("ammo_"):
+			return
+	_grant_starter_ammo()
+
+
+## 旧存档（医疗系统上线前创建）的背包里一件医疗品都没有，背包里点不到任何药。
+## 和 _ensure_ammo_stock 同一套思路：只在四种医疗品全空时补一份最小配额。
+## 代价是玩家把药全用光后重开一局会重新领到，属于刻意的保底，不当作漏洞修。
+func _ensure_medical_stock() -> void:
+	for id: String in ["medkit", "bandage", "splint", "painkiller"]:
+		if item_count(id) > 0:
+			return
+	add_item("medkit", 1)
+	add_item("bandage", 2)
+
+
+## 按 STARTER_AMMO 发默认弹种。真实弹种 id 由 Items 负责，这里不写死型号。
+func _grant_starter_ammo() -> void:
+	for raw_caliber in STARTER_AMMO:
+		var caliber_id: String = String(raw_caliber)
+		var ammo_id: String = String(Items.default_ammo_for_caliber(caliber_id))
+		if ammo_id == "":
+			continue
+		add_item(ammo_id, int(STARTER_AMMO[caliber_id]))
+
+
+func can_afford(cost: int) -> bool:
+	if not economy_enabled or infinite_funds:
+		return true
+	return credits >= cost
+
+
+func spend(cost: int) -> bool:
+	if not can_afford(cost):
+		return false
+	# 无限资金模式（PVP/死亡竞赛/训练场）只解锁不扣真实余额，
+	# 否则 HUD 显示 ¥∞ 但账户在后台被扣空。
+	if economy_enabled and not infinite_funds:
+		credits -= cost
+	return true
+
+
+func earn(amount: int) -> void:
+	if economy_enabled:
+		credits += amount
+
+
+func equipment_cost() -> int:
+	# 配置台在部署前调用 spend(equipment_cost())；装备费用改由
+	# charge_deployment() 统一按最终配装收取，这里保持 0 避免重复扣款。
+	return 0
+
+
+# ================================================================ 任务与结算
+
+## 新任务开始时清零本局统计，资金、库存和配装保留。
+func begin_mission() -> void:
+	kills = 0
+	mission_reward = 0
+	objective_bonus = 0
+	mission_items.clear()
+	mission_started_msec = Time.get_ticks_msec()
+	# 每日任务的词条全部按"本局"算，新一局必须从零开始。
+	daily_reload_used = false
+	daily_support_used = false
+	daily_nvg_used = false
+	daily_shot_pistol = false
+	daily_shot_moving = false
+	daily_shot_distance = -1.0
+	dm_cycle_flipped = false
+	boss_enrage_msec = 0
+	dm_player_kills = 0
+	dm_ai_kills = 0
+	_settled_kill_ids.clear()
+	# 新一局重新领插板/面罩：上一局打碎的板和裂开的面罩不带进下一局。
+	player_loadout.reset_durability()
+	normalize_ammo_stacks()
+
+
+## 死亡竞赛初始配装：只有一把手枪 + 两个弹匣，其余装备全部清空。
+## 空投里的枪/甲/盔靠捡取获得，部署台不参与配装。
+func reset_deathmatch_loadout() -> void:
+	optic_device = ""
+	equipped_device = ""
+	carried_ammo_weight = 0.0
+	player_loadout.ammo_type = ""
+	dm_nvg_unlocked = false
+	dm_thermal_unlocked = false
+	inventory.clear()
+	attachments_by_weapon.clear()
+	equipped_attachments.clear()
+	carried_optics.clear()
+	player_loadout.set_carrier("carrier_none")
+	player_loadout.set_helmet("helmet_none")
+	player_loadout.set_mask("mask_none")
+	player_loadout.set_headset("headset_none")
+	player_loadout.set_plate_parts([])
+	player_loadout.set_rig("rig_none")
+	for id in THROWABLE_IDS:
+		deployed_throwables[id] = 0
+	for id in MEDICAL_IDS:
+		deployed_medical[id] = 0
+	deployed_weapon_ids = ["pistol"]
+	deployed_slot_keys = ["sidearm"]
+	ammo_per_slot = {
+		"sidearm": {"type": Items.default_ammo_for_caliber("9mm"), "magazines": 1},
+	}
+
+
+## 当前这局是不是死亡竞赛：联机按房间模式，单机按 session_mode。
+## 单人死亡竞赛跑在同一套 main.tscn 里，靠这个判定换开局配装、重生规则与胜负。
+func is_deathmatch() -> bool:
+	if Net.online():
+		return Net.game_mode == "deathmatch"
+	return session_mode == "deathmatch"
+
+
+## 本局已进行的秒数，留给以后的时间奖励。
+func mission_elapsed() -> float:
+	if mission_started_msec <= 0:
+		return 0.0
+	return (Time.get_ticks_msec() - mission_started_msec) / 1000.0
+
+
+## 击杀一名敌人并按兵种发奖。奖励当场入账，结算时不再重复计算。
+## 每日任务的击杀计数也挂在这里：所有击杀都走这一个入口，不会漏也不会重复。
+## source_id 传敌人实例 id：敌人 _die 与 main._poll_kills 都会上报同一次死亡，
+## 靠这个 id 去重；不需要去重的调用点可以不传（0 表示不参与去重）。
+func on_enemy_killed(kind: String, at: Vector3 = Vector3.ZERO, source_id: int = 0) -> int:
+	if source_id != 0:
+		if _settled_kill_ids.has(source_id):
+			return 0
+		_settled_kill_ids[source_id] = true
+	var reward := int(KILL_REWARD.get(kind, 100))
+	kills += 1
+	mission_reward += reward
+	credits += reward
+	var ctx := _daily_ctx()
+	daily.report("kills", 1, ctx)
+	# 细分统计：蹲姿击杀、未受伤击杀、远距离击杀。都从这一次击杀的上下文里取，
+	# 不需要再加额外的事件通道。
+	var p := get_tree().get_first_node_in_group("player")
+	if p != null:
+		if p.has_method("is_crouched") and p.is_crouched():
+			daily.report("crouch_kills", 1, ctx)
+		if not bool(p.get("took_damage_session")):
+			daily.report("no_damage_kills", 1, ctx)
+		if at != Vector3.ZERO and (p as Node3D).global_position.distance_to(at) >= 55.0:
+			daily.report("long_range_kills", 1, ctx)
+		# 夜战 / 夜视仪 / 8 米内裸眼：同样只看这一次击杀的现场状态。
+		if night_mode:
+			daily.report("night_kills", 1, ctx)
+		var nvg_on := optic_device.begins_with("nvg_")
+		if nvg_on:
+			daily.report("nvg_kills", 1, ctx)
+		elif at != Vector3.ZERO and (p as Node3D).global_position.distance_to(at) <= 8.0:
+			daily.report("naked_close_kills", 1, ctx)
+		# 手枪击杀：只看最后一枪的枪位（开火瞬间登记，切枪会跟着改）。
+		if daily_shot_pistol:
+			daily.report("pistol_kills", 1, ctx)
+		# 死亡竞赛：昼夜轮换翻面之后的击杀才算。
+		if dm_cycle_flipped:
+			daily.report("dm_night_kills", 1, ctx)
+	return reward
+
+
+## 每日任务计数用的上下文：全部 14 条词条的判定都在这里一次算完。
+## report() 的调用点只拿这个字典，不各自拼条件——以后加词条只扩这一个方法。
+## 缺键的词条在 daily_tasks._entry_ok 里按不成立处理，任务不会被判定卡死。
+func _daily_ctx() -> Dictionary:
+	var p := get_tree().get_first_node_in_group("player")
+	var took_damage := false
+	if p != null:
+		took_damage = bool(p.get("took_damage_session"))
+	return {
+		"night": night_mode,
+		"low_hp": health_is_low(),
+		# 无瑕：这一局到现在一次都没掉血。
+		"no_damage": not took_damage,
+		# 急令：开局到现在没超过 180 秒。
+		"timed": mission_started_msec > 0 and mission_elapsed() <= DAILY_TIMED_LIMIT,
+		# 冷枪：这一枪到命中点 ≥ 55 米，没打中按不够远算。
+		"long_shot": daily_shot_distance >= 55.0,
+		# 单手 / 行进：最近一次开火的枪位与移动状态。
+		"pistol": daily_shot_pistol,
+		"moving": daily_shot_moving,
+		# 弹尽 / 孤军 / 盲行：本局有没有破过这些约束。
+		"no_reload": not daily_reload_used,
+		"no_support": not daily_support_used,
+		"no_nvg": not daily_nvg_used,
+		# 炼狱：项目只有简单 / 普通 / 困难三档，"极限"取最高档。
+		"max_diff": difficulty >= DIFFICULTY_LABELS.size() - 1,
+	}
+
+
+## 供每日任务的"半血以下"修饰判定；玩家不存在时按 false。
+func health_is_low() -> bool:
+	var p := get_tree().get_first_node_in_group("player")
+	if p == null:
+		return false
+	var hp: Variant = p.get("health")
+	if hp == null:
+		return false
+	# MAX_HEALTH 是脚本常量，不是属性，get("MAX_HEALTH") 取不到，得走常量表。
+	var max_hp := 100.0
+	var script: Script = p.get_script()
+	if script != null:
+		var consts: Dictionary = script.get_script_constant_map()
+		if consts.has("MAX_HEALTH"):
+			max_hp = float(consts["MAX_HEALTH"])
+	return float(hp) < max_hp * 0.5
+
+
+## 可选目标的奖金：完成即入账，返回实际到账金额（0 表示没给）。
+## 以前可选目标完成只弹一句"完成"，不给任何收益，玩家没有理由绕路去做。
+func award_objective_bonus(amount: int) -> int:
+	var reward := maxi(0, amount)
+	if reward <= 0:
+		return 0
+	objective_bonus += reward
+	credits += reward
+	return reward
+
+
+## 任务结算。击杀奖在战斗中已经入账，这里只补清剿奖励和时间奖励。
+## total 是本局总收益（含已入账的击杀奖），供结算横幅展示。
+func settle_mission(cleared: bool, time_bonus: float) -> Dictionary:
+	var kill_reward := mission_reward
+	var clear_bonus := 0
+	if cleared:
+		clear_bonus = 500 + kills * 50
+	var time_reward := int(round(time_bonus))
+	credits += clear_bonus + time_reward
+	return {
+		"kills": kills,
+		"kill_reward": kill_reward,
+		"clear_bonus": clear_bonus,
+		"objective_bonus": objective_bonus,
+		"total": kill_reward + clear_bonus + time_reward + objective_bonus,
+		"credits_after": credits,
+	}
+
+
+## 标价 → 本次部署整备费。枪、防弹衣、插板、头盔统一按同一比例折算，
+## 部署台按钮显示的数字也走这里，保证和 deployment_cost() 一分不差。
+func gear_deploy_fee(price: int) -> int:
+	return int(round(float(maxi(price, 0)) * DEPLOY_UPKEEP_RATE))
+
+
+## 一把枪本次部署的整备费。部署台武器按钮直接显示这个值，而不是买断标价。
+func weapon_deploy_fee(weapon_id: String) -> int:
+	return gear_deploy_fee(weapon_price_of(weapon_id))
+
+
+## 本次部署费 = 武器/防弹衣/插板/头盔的整备费 + 弹药 + 投掷物 + 医疗。
+## 装备类逐件取整后再相加，和部署台每个按钮显示的整备费完全对得上。
+func deployment_cost() -> int:
+	sync_armor_from_legacy()
+	var lo := player_loadout
+	var carrier_fee := gear_deploy_fee(
+		int(Items.armor_carrier(lo.carrier_id).get("price", 0)))
+	var plate_fee := gear_deploy_fee(
+		Items.plate_price(lo.plate_material, lo.plate_level))
+	var helmet_fee := gear_deploy_fee(
+		int(Items.helmet_def(lo.helmet_id).get("price", 0)))
+	var mask_fee := gear_deploy_fee(int(Items.mask_def(lo.mask_id).get("price", 0)))
+	var headset_fee := gear_deploy_fee(
+		int(Items.headset_def(lo.headset_id).get("price", 0)))
+	# 枪和弹药才是花钱的大头。旧版只算护甲，全部选"无"时部署费是 0，
+	# 玩家看到的"根本不扣钱"就是这么来的。
+	var weapon_fee := 0
+	for wid in deployed_weapon_ids:
+		weapon_fee += weapon_deploy_fee(String(wid))
+	var ammo_price := 0
+	for slot_key in deployed_slot_keys:
+		var cfg := slot_ammo_config(String(slot_key))
+		ammo_price += int(cfg.get("magazines", 5)) * AMMO_DEPLOY_PRICE
+		# 散装弹药按每 30 发一箱计价，和弹匣整备同一个单价档。
+		ammo_price += int(ceil(float(cfg.get("loose", 0)) / 30.0)) * AMMO_DEPLOY_PRICE
+	# 投掷物按购买价单独结算，不享受装备整备折扣。
+	var throwable_price := 0
+	for id in THROWABLE_IDS:
+		throwable_price += int(deployed_throwables.get(id, 0)) * throwable_price_of(String(id))
+	# 医疗物资同样按购买价单独结算，不享受装备整备折扣。
+	var medical_price := 0
+	for id in MEDICAL_IDS:
+		medical_price += int(deployed_medical.get(id, 0)) * medical_price_of(String(id))
+	var gear_fee := carrier_fee + plate_fee * lo.plate_parts.size() \
+		+ helmet_fee + mask_fee + headset_fee
+	# 支援标记弹按枚收固定携带费；备用瞄具按标价一成整备。
+	# 这两项以前完全不计价，等于白带——现在带得越多部署越贵。
+	var support_fee := support_carry_deploy_fee()
+	var optic_fee := carried_optic_deploy_fee()
+	return gear_fee + weapon_fee + ammo_price + throwable_price + medical_price \
+		+ support_fee + optic_fee
+
+
+## 投掷物单价。
+func throwable_price_of(id: String) -> int:
+	return int(THROWABLE_PRICES.get(id, 0))
+
+
+## 医疗消耗品单价。Items 里没有这个 id 时返回 0，调用方不必再判空。
+func medical_price_of(id: String) -> int:
+	return int(Items.consumable(id).get("price", 0))
+
+
+## 医疗消耗品单次可携带上限。数据缺失时回退 6，保证部署台加号总能按一个有限值禁用。
+func medical_stack_max(id: String) -> int:
+	var stack := int(Items.consumable(id).get("stack_max", 6))
+	return stack if stack > 0 else 6
+
+
+## 胸挂能带的投掷物总数。
+func max_throwables() -> int:
+	var rig := Items.rig(rig_id)
+	return int(rig.get("max_throwables", 2))
+
+
+## 直接设定某件物品的数量（部署时按购买数量覆盖库存，不做累加）。
+func set_item_count(id: String, count: int) -> void:
+	var key := Items.canonical_ammo_id(id)
+	if count <= 0:
+		inventory.erase(key)
+	else:
+		inventory[key] = count
+
+
+# ================================================================ 军械库：解锁与买断
+
+## 训练场与 F1 调试开关跳过一切解锁/买断限制。
+func armory_active() -> bool:
+	return unlock_all or training_range
+
+
+## 升级树门禁。required=false 表示这类物品没有对应节点（原厂枪、投掷物），
+## 只要买断就行；ok=false 时 text 是给按钮 tooltip 的原因说明。
+func tree_gate(kind: String, target: String) -> Dictionary:
+	if armory_active():
+		return {"required": false, "ok": true, "text": ""}
+	var node := profile.unlock_node_for(kind, target)
+	if node.is_empty():
+		return {"required": false, "ok": true, "text": ""}
+	var node_id := String(node["id"])
+	if profile.has(node_id):
+		return {"required": true, "ok": true, "text": ""}
+	return {
+		"required": true,
+		"ok": false,
+		"text": "升级树解锁：%s（%s）" % [
+			String(node.get("name", node_id)),
+			profile.unlock_requirement_text(node_id),
+		],
+	}
+
+
+func weapon_unlocked(weapon_id: String) -> bool:
+	return bool(tree_gate("weapon", weapon_id)["ok"])
+
+
+## 是否已买断。开局三把枪视为自带，其余空手就是空手。
+func weapon_owned(weapon_id: String) -> bool:
+	return armory_active() or STARTER_WEAPONS.has(weapon_id) or owned_weapons.has(weapon_id)
+
+
+## 部署台可以选它：升级树点过 + 已经买断。
+func weapon_available(weapon_id: String) -> bool:
+	return WEAPON_IDS.has(weapon_id) and weapon_unlocked(weapon_id) and weapon_owned(weapon_id)
+
+
+## 买断一把枪。钱不够返回 false 且不扣款。
+func buy_weapon(weapon_id: String) -> bool:
+	if not WEAPON_IDS.has(weapon_id) or weapon_owned(weapon_id):
+		return false
+	if not weapon_unlocked(weapon_id):
+		return false
+	if not spend(weapon_price_of(weapon_id)):
+		return false
+	owned_weapons.append(weapon_id)
+	_save_armory()
+	return true
+
+
+func medical_unlocked(id: String) -> bool:
+	return bool(tree_gate("consumable", id)["ok"])
+
+
+func medical_owned(id: String) -> bool:
+	return armory_active() or STARTER_MEDICAL.has(id) or owned_medical.has(id)
+
+
+func medical_available(id: String) -> bool:
+	return MEDICAL_IDS.has(id) and medical_unlocked(id) and medical_owned(id)
+
+
+## 买断一种医疗物资。买断后仍按件收部署费（背包里带几件算几件）。
+func buy_medical(id: String) -> bool:
+	if not MEDICAL_IDS.has(id) or medical_owned(id):
+		return false
+	if not medical_unlocked(id):
+		return false
+	if not spend(medical_price_of(id)):
+		return false
+	owned_medical.append(id)
+	_save_armory()
+	return true
+
+
+func throwable_owned(id: String) -> bool:
+	return armory_active() or owned_throwables.has(id)
+
+
+func throwable_available(id: String) -> bool:
+	return THROWABLE_IDS.has(id) and throwable_owned(id)
+
+
+## 买断一种投掷物。开局手上一颗都没有。
+func buy_throwable(id: String) -> bool:
+	if not THROWABLE_IDS.has(id) or throwable_owned(id):
+		return false
+	if not spend(throwable_price_of(id)):
+		return false
+	owned_throwables.append(id)
+	_save_armory()
+	return true
+
+
+# ================================================================ 护甲与装具（解锁 + 买断）
+
+## 开局自带的装具：一副轻型携板背心 + 一块复合 I 级插板 + 一顶老钢盔。
+## 其余每一件都要先在升级树点开、再在购买页买断；买断只是购买权，部署费照收。
+const STARTER_GEAR := ["carrier_light", "plate_composite_1", "helmet_ssh68"]
+
+## 头盔按价位分四档，升级树每档一个节点；买断仍按具体型号逐件进行。
+const HELMET_TIERS := {
+	"helmet_ssh68": 1, "helmet_steel": 1, "helmet_mich": 1,
+	"helmet_kevlar": 2, "helmet_fast": 2, "helmet_uhmwpe": 2,
+	"helmet_fast_xp": 3, "helmet_airframe": 3, "helmet_ulach": 3,
+	"helmet_titan": 4, "helmet_rys": 4, "helmet_altyn": 4,
+}
+
+## 已买断的单件装具。插板按「材质 + 等级」逐块买断，id 形如 plate_ceramic_3。
+var owned_gear: Array[String] = []
+
+
+func plate_gear_id(material_id: String, level: int) -> String:
+	return "plate_%s_%d" % [material_id, level]
+
+
+## 是插板 id 就解析出材质与等级，否则返回空字典。
+func parse_plate_gear_id(id: String) -> Dictionary:
+	var parts := id.split("_")
+	if parts.size() < 3 or String(parts[0]) != "plate":
+		return {}
+	var material_id := String(parts[1])
+	var level := int(parts[2])
+	if Items.plate_material(material_id).is_empty() or Items.plate_level(level).is_empty():
+		return {}
+	return {"material": material_id, "level": level}
+
+
+## 装具 id 属于哪一类门禁：carrier / plate / helmet / mask / headset。
+func gear_kind(id: String) -> String:
+	if not Items.armor_carrier(id).is_empty():
+		return "carrier"
+	if not parse_plate_gear_id(id).is_empty():
+		return "plate"
+	if not Items.helmet_def(id).is_empty():
+		return "helmet"
+	if not Items.mask_def(id).is_empty():
+		return "mask"
+	if not Items.headset_def(id).is_empty():
+		return "headset"
+	return ""
+
+
+## 升级树按什么 target 解锁这一类：插板按材质、头盔按档位、其余按自身 id。
+func gear_unlock_target(id: String) -> String:
+	var plate := parse_plate_gear_id(id)
+	if not plate.is_empty():
+		return String(plate["material"])
+	if gear_kind(id) == "helmet":
+		return "tier%d" % int(HELMET_TIERS.get(id, 0))
+	return id
+
+
+func gear_price(id: String) -> int:
+	var plate := parse_plate_gear_id(id)
+	if not plate.is_empty():
+		return Items.plate_price(String(plate["material"]), int(plate["level"]))
+	var def := Items.armor_carrier(id)
+	if def.is_empty():
+		def = Items.helmet_def(id)
+	if def.is_empty():
+		def = Items.mask_def(id)
+	if def.is_empty():
+		def = Items.headset_def(id)
+	return int(def.get("price", 0))
+
+
+func gear_label(id: String) -> String:
+	var plate := parse_plate_gear_id(id)
+	if not plate.is_empty():
+		var material := Items.plate_material(String(plate["material"]))
+		var level_def := Items.plate_level(int(plate["level"]))
+		return "%s %s插板" % [String(material.get("name", "")), String(level_def.get("name", ""))]
+	for def in [Items.armor_carrier(id), Items.helmet_def(id), Items.mask_def(id), Items.headset_def(id)]:
+		if not def.is_empty():
+			return String(def.get("name", id))
+	return id
+
+
+## 升级树点过才能用。开局配发的三件（轻型背心 / 复合 I 级板 / SSh-68）与"无"档直接放行，
+## 否则 1 级新档连一件护具都穿不上。
+func gear_unlocked(id: String) -> bool:
+	var kind := gear_kind(id)
+	if kind == "":
+		return false
+	if gear_price(id) <= 0 or STARTER_GEAR.has(id):
+		return true
+	return bool(tree_gate(kind, gear_unlock_target(id))["ok"])
+
+
+## 已买断。标价 0 的东西（无甲 / 无盔 / 无面罩 / 无耳机）视为自带。
+func gear_owned(id: String) -> bool:
+	if armory_active() or STARTER_GEAR.has(id) or gear_price(id) <= 0:
+		return true
+	return owned_gear.has(id)
+
+
+func gear_available(id: String) -> bool:
+	return gear_kind(id) != "" and gear_unlocked(id) and gear_owned(id)
+
+
+## 买断一件装具。钱不够或升级树没点返回 false 且不扣款。
+func buy_gear(id: String) -> bool:
+	if gear_kind(id) == "" or gear_owned(id) or gear_price(id) <= 0:
+		return false
+	if not gear_unlocked(id):
+		return false
+	if not spend(gear_price(id)):
+		return false
+	owned_gear.append(id)
+	_save_armory()
+	return true
+
+
+## 把当前配装里没买断 / 没解锁的件换成可用的最低配。
+## 老存档、手改过升级树的档、以及 headless 直接进部署台都靠它兜底。
+func sanitize_gear() -> void:
+	var lo := player_loadout
+	# 插板组合：当前这一块没买断就换最便宜的可用组合（部位与数量不动）。
+	if not gear_available(plate_gear_id(lo.plate_material, lo.plate_level)):
+		var best := {}
+		for material_id in Items.plate_material_ids():
+			for level_def: Dictionary in Items.plate_levels():
+				var gid := plate_gear_id(material_id, int(level_def["level"]))
+				if not gear_available(gid):
+					continue
+				if best.is_empty() or gear_price(gid) < int(best["price"]):
+					best = {"price": gear_price(gid),
+						"material": material_id, "level": int(level_def["level"])}
+		if best.is_empty():
+			lo.plate_parts.clear()
+		else:
+			lo.set_plate_material(String(best["material"]))
+			lo.set_plate_level(int(best["level"]))
+	# 载体：当前这身没买断就往下退；退到无甲时 set_carrier 会清掉插板。
+	if not gear_available(lo.carrier_id):
+		var fallback := "carrier_none"
+		for cid in ["carrier_light", "carrier_assault", "carrier_heavy"]:
+			if gear_available(cid):
+				fallback = cid
+				break
+		lo.set_carrier(fallback)
+	if not gear_available(lo.helmet_id):
+		lo.set_helmet(_cheapest_gear(Items.helmet_ids(), "helmet_none"))
+	if not gear_available(lo.mask_id):
+		lo.set_mask(_cheapest_gear(Items.mask_ids(), "mask_none"))
+	if not gear_available(lo.headset_id):
+		lo.set_headset(_cheapest_gear(Items.headset_ids(), "headset_none"))
+
+
+## 全部可买断装具 id（载体 / 16 种插板 / 头盔 / 面罩 / 耳机），调试与探针共用。
+func gear_catalog_ids() -> Array[String]:
+	var out: Array[String] = []
+	for def: Dictionary in Items.armor_carriers():
+		if int(def.get("price", 0)) > 0:
+			out.append(String(def.get("id", "")))
+	for material_id in Items.plate_material_ids():
+		for level_def: Dictionary in Items.plate_levels():
+			out.append(plate_gear_id(material_id, int(level_def["level"])))
+	for def: Dictionary in Items.helmets():
+		if int(def.get("price", 0)) > 0:
+			out.append(String(def.get("id", "")))
+	for def: Dictionary in Items.masks():
+		if int(def.get("price", 0)) > 0:
+			out.append(String(def.get("id", "")))
+	for def: Dictionary in Items.headsets():
+		if int(def.get("price", 0)) > 0:
+			out.append(String(def.get("id", "")))
+	return out
+
+
+## 在候选里挑一件已买断且最便宜的；一件都没有就返回 none_id。
+func _cheapest_gear(ids: Array[String], none_id: String) -> String:
+	var best := none_id
+	var best_price := -1
+	for raw in ids:
+		var gid := String(raw)
+		if not gear_available(gid):
+			continue
+		var price := gear_price(gid)
+		if price <= 0:
+			return gid
+		if best_price < 0 or price < best_price:
+			best = gid
+			best_price = price
+	return best
+
+
+func device_unlocked(device_id: String) -> bool:
+	return bool(tree_gate("device", device_id)["ok"])
+
+
+func support_unlocked(marker_id: String) -> bool:
+	return bool(tree_gate("support", marker_id)["ok"])
+
+
+## 支援标记弹携带费：每枚固定 600，不分弹种。
+func support_carry_deploy_fee() -> int:
+	return clampi(support_carry, 0, 4) * SUPPORT_CARRY_DEPLOY_FEE
+
+
+## 背包里每件备用瞄具按标价一成收整备费，和枪/护甲同一个费率。
+func carried_optic_deploy_fee() -> int:
+	var fee := 0
+	for raw_id in carried_optics:
+		var aid := String(raw_id)
+		fee += gear_deploy_fee(int(Items.attachment(aid).get("price", 0)))
+	return fee
+
+
+## 枪的出厂瞄具都写的是付费镜（红点/4 倍），没买断就得退回机瞄，
+## 否则升级树与买断形同虚设。部署装枪前调用。
+func ensure_weapon_optic(weapon_id: String) -> void:
+	var optic := effective_optic(weapon_id)
+	if optic == "" or owned_attachment(optic):
+		return
+	var iron := "iron_pistol"
+	if not weapon_id in ["pistol", "glock17", "m1911", "p320", "deagle"]:
+		iron = "iron_ak" if weapon_id in ["akm", "ak74", "rpk", "m4s90"] else "iron_ar"
+	_set_slot(weapon_id, "optic", iron)
+
+
+## F1 面板「解锁全部物品」：点亮全部升级树节点并买断全部商品。
+## 只影响解锁与买断，部署费照收——买断给的是购买权，不是免费使用。
+func debug_unlock_everything() -> void:
+	unlock_all = true
+	for n: Dictionary in ProgressionScript.NODES:
+		var node_id := String(n["id"])
+		if not profile.has(node_id):
+			profile.unlocked.append(node_id)
+	# 探针里 skip_save_load 为真，别把测试解锁写进真实成长存档。
+	if not skip_save_load:
+		profile.save()
+	for id in WEAPON_IDS:
+		if not owned_weapons.has(String(id)):
+			owned_weapons.append(String(id))
+	for id in MEDICAL_IDS:
+		if not owned_medical.has(String(id)):
+			owned_medical.append(String(id))
+	for id in THROWABLE_IDS:
+		if not owned_throwables.has(String(id)):
+			owned_throwables.append(String(id))
+	for id in DEVICE_PRICES:
+		owned_devices[String(id)] = true
+	for id in SUPPORT_PRICES:
+		owned_supports[String(id)] = true
+	for id: String in gear_catalog_ids():
+		if not owned_gear.has(id):
+			owned_gear.append(id)
+	_save_armory()
+	_save_devices()
+
+
+## 军械库存档单独一个文件：删 user://profile.cfg 重置成长时，
+## 不该把已经花钱买断的东西一起清掉。
+func _save_armory() -> void:
+	# PVP/死亡竞赛是无限资金的临时对局，免费买断不能写进永久解锁。
+	if skip_save_load or infinite_funds:
+		return
+	var cfg := ConfigFile.new()
+	cfg.set_value("armory", "weapons", PackedStringArray(owned_weapons))
+	cfg.set_value("armory", "medical", PackedStringArray(owned_medical))
+	cfg.set_value("armory", "throwables", PackedStringArray(owned_throwables))
+	cfg.set_value("armory", "gear", PackedStringArray(owned_gear))
+	cfg.set_value("armory", "unlock_all", unlock_all)
+	cfg.save(ARMORY_PATH)
+
+
+func _load_armory() -> void:
+	owned_weapons.clear()
+	owned_medical.clear()
+	owned_throwables.clear()
+	owned_gear.clear()
+	for id in STARTER_WEAPONS:
+		if not owned_weapons.has(id):
+			owned_weapons.append(id)
+	for id in STARTER_MEDICAL:
+		if not owned_medical.has(id):
+			owned_medical.append(id)
+	if skip_save_load:
+		return
+	var cfg := ConfigFile.new()
+	if cfg.load(ARMORY_PATH) != OK:
+		return
+	for raw in cfg.get_value("armory", "weapons", PackedStringArray()):
+		var wid := String(raw)
+		if WEAPON_IDS.has(wid) and not owned_weapons.has(wid):
+			owned_weapons.append(wid)
+	for raw in cfg.get_value("armory", "medical", PackedStringArray()):
+		var mid := String(raw)
+		if MEDICAL_IDS.has(mid) and not owned_medical.has(mid):
+			owned_medical.append(mid)
+	for raw in cfg.get_value("armory", "throwables", PackedStringArray()):
+		var tid := String(raw)
+		if THROWABLE_IDS.has(tid) and not owned_throwables.has(tid):
+			owned_throwables.append(tid)
+	for raw in cfg.get_value("armory", "gear", PackedStringArray()):
+		var gid := String(raw)
+		if gear_kind(gid) != "" and not owned_gear.has(gid):
+			owned_gear.append(gid)
+	unlock_all = bool(cfg.get_value("armory", "unlock_all", false))
+
+
+# ================================================================ 光学设备
+
+## 夜视仪与热成像属于"装备"，买断后永久拥有；部署时不再收费。
+## 默认给一副最基础的双管夜视，热成像和两个高配型号要花钱。
+const DEVICE_PATH := "user://devices.cfg"
+const DEVICE_PRICES := {
+	"nvg_standard": 2500,
+	"nvg_mono": 3200,
+	"nvg_highgain": 4500,
+	"nvg_wide": 3800,
+	"thermal": 9000,
+}
+const DEVICE_NAMES := {
+	"nvg_standard": "夜视仪 · 标准 Gen2",
+	"nvg_mono": "AN/PVS-14 单筒夜视仪",
+	"nvg_highgain": "夜视仪 · 高拾光 Gen3",
+	"nvg_wide": "夜视仪 · 大范围",
+	"thermal": "热成像仪",
+}
+var owned_devices := {
+	"nvg_standard": true,
+	"nvg_mono": false,
+	"nvg_highgain": false,
+	"nvg_wide": false,
+	"thermal": false,
+}
+## 本局佩戴的光学设备："" / nvg_xxx（只能一种夜视）/ thermal。
+## 买断只是解锁，真正戴哪一个由这里决定；N/T 也只看这个字段。
+var equipped_device := ""
+
+
+func device_owned(id: String) -> bool:
+	return bool(owned_devices.get(id, false))
+
+
+# ================================================================ 支援标记弹（买断）
+
+## 五种支援标记弹：买断制，跟光学设备同一套逻辑——永久拥有、部署时自带、
+## 不写整备费、不随局作废。价格只在这里改，部署台与 README 都读这张表。
+const SUPPORT_NAMES := {
+	"marker_smoke": "烟雾弹迫击炮标记（黄烟）",
+	"marker_ir": "导弹标记弹（红外）",
+	"marker_supply": "补给标记弹（绿烟）",
+	"marker_heli": "直升机标记弹（蓝烟）",
+	"marker_ir_recon": "侦察标记弹（红外）",
+}
+const SUPPORT_PRICES := {
+	"marker_smoke": 900,
+	"marker_ir": 1800,
+	"marker_supply": 1500,
+	"marker_heli": 2600,
+	"marker_ir_recon": 1200,
+}
+## 黄烟迫击炮默认送，玩家一进游戏就有一种可用支援，不会“全灰以为没做”。
+var owned_supports := {
+	"marker_smoke": true,
+	"marker_ir": false,
+	"marker_supply": false,
+	"marker_heli": false,
+	"marker_ir_recon": false,
+}
+
+
+func support_owned(id: String) -> bool:
+	return bool(owned_supports.get(id, false))
+
+
+## 本局真能投出去：买断过 + 升级树点过。
+## 老存档在旧版本买过 ir / heli，但新门禁没点节点时不算数——这正是玩家
+## 「一开局就能用支援」的原因，使用侧统一走这里。
+func support_available(id: String) -> bool:
+	return SUPPORT_PRICES.has(id) and support_owned(id) and support_unlocked(id)
+
+
+func support_price(id: String) -> int:
+	return int(SUPPORT_PRICES.get(id, 0))
+
+
+func support_name(id: String) -> String:
+	return String(SUPPORT_NAMES.get(id, id))
+
+
+## 已买断的标记弹 id，按 SUPPORT_PRICES 的声明顺序返回。V 键循环就按这个顺序。
+func owned_support_ids() -> Array[String]:
+	var out: Array[String] = []
+	for raw in SUPPORT_PRICES.keys():
+		var id := String(raw)
+		if support_available(id):
+			out.append(id)
+	return out
+
+
+## 买断一枚标记弹。钱不够或升级树没点返回 false 且不扣款。
+func buy_support(id: String) -> bool:
+	if support_owned(id) or not SUPPORT_PRICES.has(id):
+		return false
+	if not support_unlocked(id):
+		return false
+	if not spend(support_price(id)):
+		return false
+	owned_supports[id] = true
+	if not infinite_funds:
+		_save_devices()
+	return true
+
+
+## ---- 本局携带枚数（共用槽位）----
+## 不分弹种，一共带几枚；上限由胸挂决定：无 1 / 轻 2 / 重 3。
+## 带得越多走得越慢——多揣两发支援是有代价的，不是白拿。
+const SUPPORT_CARRY_BY_RIG := {"rig_none": 1, "rig_light": 2, "rig_heavy": 4}
+## 携带越多越慢：4 枚再压一档（重型胸挂多揣的那两枚是有代价的）。
+const SUPPORT_CARRY_SPEED := {0: 1.0, 1: 1.0, 2: 0.96, 3: 0.92, 4: 0.88}
+## 本局携带枚数（含已投出的）。部署台改，进图后由 Player 复制一份倒计数。
+## 默认 0：每枚要收 600 部署费，不能让玩家一进部署台就背上一千多的隐形开销。
+var support_carry := 0
+
+
+## 当前胸挂能带几枚。
+func support_carry_limit() -> int:
+	var rig := String(player_loadout.rig_id)
+	return int(SUPPORT_CARRY_BY_RIG.get(rig, 1))
+
+
+## 携带量带来的移动速度倍率：1 枚不罚，2 枚 ×0.96，3 枚 ×0.92。
+func support_carry_speed_mult() -> float:
+	return float(SUPPORT_CARRY_SPEED.get(clampi(support_carry, 0, 4), 1.0))
+
+
+## 部署台改携带数量：夹在 0..上限之间。
+func set_support_carry(count: int) -> void:
+	support_carry = clampi(count, 0, support_carry_limit())
+
+
+## 换胸挂后收敛：重型换轻型时不能还留着 3 枚的配额。
+func clamp_support_carry() -> void:
+	support_carry = clampi(support_carry, 0, support_carry_limit())
+
+
+## 选择本局佩戴的设备。没买过的不能选；空字符串表示不戴。
+func set_equipped_device(id: String) -> bool:
+	if id != "" and not DEVICE_PRICES.has(id):
+		return false
+	if id != "" and not device_owned(id):
+		return false
+	# 换/摘设备时强制关掉当前光学状态，保证场上永远只有一件设备生效。
+	equipped_device = id
+	optic_device = ""
+	return true
+
+
+func device_price(id: String) -> int:
+	return int(DEVICE_PRICES.get(id, 0))
+
+
+func device_name(id: String) -> String:
+	return String(DEVICE_NAMES.get(id, id))
+
+
+## 买断一件设备。钱不够或升级树没点返回 false 且不扣款。
+func buy_device(id: String) -> bool:
+	if device_owned(id) or not DEVICE_PRICES.has(id):
+		return false
+	if not device_unlocked(id):
+		return false
+	if not spend(device_price(id)):
+		return false
+	owned_devices[id] = true
+	# PVP/死亡竞赛是无限资金的临时对局，不能把免费买到的设备写进单机永久解锁。
+	if not infinite_funds:
+		_save_devices()
+	return true
+
+
+## 佩戴的夜视型号：只返回当前选中的这一种，不再按 N 在多款之间轮换。
+func owned_nvg_modes() -> Array[String]:
+	var out: Array[String] = []
+	if equipped_device.begins_with("nvg_") and device_owned(equipped_device):
+		out.append(equipped_device)
+	return out
+
+
+func has_thermal() -> bool:
+	return equipped_device == "thermal" and device_owned("thermal")
+
+
+## 无头测试用独立的文件，避免冒烟测试买设备/存配装把玩家的真实数据覆盖掉。
+func _devices_path() -> String:
+	if DisplayServer.get_name() == "headless":
+		return "user://devices_test.cfg"
+	return DEVICE_PATH
+
+
+func _save_devices() -> void:
+	var cfg := ConfigFile.new()
+	for id in DEVICE_PRICES:
+		cfg.set_value("devices", String(id), device_owned(String(id)))
+	# 支援标记弹的买断状态跟设备存在同一个文件里，两者都是“永久解锁”。
+	for id in SUPPORT_PRICES:
+		cfg.set_value("supports", String(id), support_owned(String(id)))
+	cfg.save(_devices_path())
+
+
+func _load_devices() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(_devices_path()) != OK:
+		return
+	for id in DEVICE_PRICES:
+		var key := String(id)
+		owned_devices[key] = bool(cfg.get_value("devices", key, device_owned(key)))
+	for id in SUPPORT_PRICES:
+		var skey := String(id)
+		owned_supports[skey] = bool(cfg.get_value("supports", skey, support_owned(skey)))
+
+
+# ================================================================ 配装预设
+
+## 一键保存/读取当前配装：三格武器、每格弹药、护甲插板、头盔、胸挂、投掷物。
+## 存在 user:// 下，和正式存档分开：玩家可以保存多套命名配装，不影响进度。
+const LOADOUT_PRESET_PATH := "user://loadout_presets.json"
+## 旧版单套预设，只在第一次读不到新文件时迁移一次。
+const LEGACY_LOADOUT_PRESET_PATH := "user://loadout_preset.cfg"
+
+
+func _preset_path() -> String:
+	if DisplayServer.get_name() == "headless":
+		return "user://loadout_presets_test.json"
+	return LOADOUT_PRESET_PATH
+
+
+func _legacy_preset_path() -> String:
+	if DisplayServer.get_name() == "headless":
+		return "user://loadout_preset_test.cfg"
+	return LEGACY_LOADOUT_PRESET_PATH
+
+
+## 把当前配装写进一份字典。多套预设共用同一套字段，读取时逐项校验。
+func _build_preset_entry(preset_name: String, weapons: Dictionary) -> Dictionary:
+	return {
+		"name": preset_name,
+		"weapons": weapons.duplicate(true),
+		"ammo": ammo_per_slot.duplicate(true),
+		"throwables": deployed_throwables.duplicate(true),
+		"medical": deployed_medical.duplicate(true),
+		"carrier_id": player_loadout.carrier_id,
+		"plate_material": player_loadout.plate_material,
+		"plate_level": player_loadout.plate_level,
+		"plate_parts": player_loadout.plate_parts.duplicate(),
+		"helmet_id": player_loadout.helmet_id,
+		"mask_id": player_loadout.mask_id,
+		"headset_id": player_loadout.headset_id,
+		"rig_id": rig_id,
+		# 每把枪的配件槽也存下来：只存枪名不存瞄具/枪口，读回来手感会变。
+		"attachments": attachments_by_weapon.duplicate(true),
+	}
+
+
+## 保存一套配装。同名会覆盖，新名字追加到列表末尾。
+func save_loadout_preset(weapons: Dictionary, preset_name := "默认") -> bool:
+	var clean_name := preset_name.strip_edges()
+	if clean_name == "":
+		clean_name = "默认"
+	var presets := _read_presets()
+	var entry := _build_preset_entry(clean_name, weapons)
+	var replaced := false
+	for i in presets.size():
+		var item: Variant = presets[i]
+		if typeof(item) == TYPE_DICTIONARY and String(item.get("name", "")) == clean_name:
+			presets[i] = entry
+			replaced = true
+			break
+	if not replaced:
+		presets.append(entry)
+	return _write_presets(presets)
+
+
+## 已保存的配装名，顺序稳定，供部署台列按钮。
+func list_loadout_presets() -> Array[String]:
+	var out: Array[String] = []
+	for item in _read_presets():
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		var name := String(item.get("name", ""))
+		if name != "" and not name in out:
+			out.append(name)
+	return out
+
+
+func has_loadout_preset() -> bool:
+	return not list_loadout_presets().is_empty()
+
+
+## 读取指定配装并立刻作用到全局状态，返回三格武器选择（部署台据此重建界面）。
+## 名字为空或找不到时读取列表第一套；没有可用配装时返回空字典。
+func load_loadout_preset(preset_name := "") -> Dictionary:
+	var presets := _read_presets()
+	var entry: Dictionary = {}
+	for item in presets:
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		var item_dict: Dictionary = item
+		if preset_name == "" or String(item_dict.get("name", "")) == preset_name:
+			entry = item_dict
+			break
+	if entry.is_empty():
+		return {}
+
+	var weapons: Variant = entry.get("weapons", {})
+	if typeof(weapons) != TYPE_DICTIONARY:
+		return {}
+
+	var ammo: Variant = entry.get("ammo", {})
+	if typeof(ammo) == TYPE_DICTIONARY:
+		ammo_per_slot = _ammo_slot_map(ammo)
+
+	var throwables: Variant = entry.get("throwables", {})
+	if typeof(throwables) == TYPE_DICTIONARY:
+		for id in THROWABLE_IDS:
+			deployed_throwables[id] = int(throwables.get(id, 0))
+
+	var medical: Variant = entry.get("medical", {})
+	if typeof(medical) == TYPE_DICTIONARY:
+		for id in MEDICAL_IDS:
+			deployed_medical[id] = int(medical.get(id, 0))
+
+	set_rig(String(entry.get("rig_id", rig_id)))
+	set_carrier(String(entry.get("carrier_id", player_loadout.carrier_id)))
+	set_plate_material(String(entry.get(
+		"plate_material", player_loadout.plate_material)))
+	set_plate_level(int(entry.get("plate_level", player_loadout.plate_level)))
+	var parts: Array[String] = []
+	var raw_parts: Variant = entry.get("plate_parts", [])
+	if typeof(raw_parts) == TYPE_ARRAY:
+		for part in raw_parts:
+			parts.append(String(part))
+	set_plate_parts(parts)
+	set_helmet(String(entry.get("helmet_id", player_loadout.helmet_id)))
+	set_mask(String(entry.get("mask_id", player_loadout.mask_id)))
+	set_headset(String(entry.get("headset_id", player_loadout.headset_id)))
+	sync_armor_from_legacy()
+
+	# 配件按存档覆盖；equip_attachment 会校验枪型兼容和是否已拥有，
+	# 预设里引用了没买过的配件时直接跳过，不会白送。
+	attachments_by_weapon.clear()
+	var attachments: Variant = entry.get("attachments", {})
+	if typeof(attachments) == TYPE_DICTIONARY:
+		var attachment_map := _attachment_map(attachments)
+		for raw_wid in attachment_map:
+			var slots: Dictionary = attachment_map[raw_wid]
+			for raw_slot in slots:
+				equip_attachment(String(raw_wid), String(raw_slot), String(slots[raw_slot]))
+	return weapons.duplicate(true)
+
+
+## 删除一套配装。名字不存在时返回 false，文件保持原样。
+func delete_loadout_preset(preset_name: String) -> bool:
+	var presets := _read_presets()
+	var kept: Array = []
+	var removed := false
+	for item in presets:
+		if typeof(item) == TYPE_DICTIONARY \
+				and String(item.get("name", "")) == preset_name:
+			removed = true
+			continue
+		kept.append(item)
+	if not removed:
+		return false
+	return _write_presets(kept)
+
+
+func _read_presets() -> Array:
+	var path := _preset_path()
+	if not FileAccess.file_exists(path):
+		return _migrate_legacy_presets()
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return []
+	var parsed: Variant = JSON.parse_string(file.get_as_text())
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return []
+	var raw: Variant = (parsed as Dictionary).get("presets", [])
+	if typeof(raw) != TYPE_ARRAY:
+		return []
+	var out: Array = []
+	for item in raw:
+		if typeof(item) == TYPE_DICTIONARY:
+			out.append(item)
+	return out
+
+
+func _write_presets(presets: Array) -> bool:
+	var file := FileAccess.open(_preset_path(), FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(JSON.stringify({"version": 1, "presets": presets}, "  "))
+	return true
+
+
+## 旧存档只有一套 loadout_preset.cfg：第一次读取新格式时搬成名为“默认”的配装。
+func _migrate_legacy_presets() -> Array:
+	var legacy := _legacy_preset_path()
+	if not FileAccess.file_exists(legacy):
+		return []
+	var cfg := ConfigFile.new()
+	if cfg.load(legacy) != OK:
+		return []
+	var weapons: Variant = cfg.get_value("kit", "weapons", {})
+	if typeof(weapons) != TYPE_DICTIONARY:
+		return []
+	var entry := {
+		"name": "默认",
+		"weapons": (weapons as Dictionary).duplicate(true),
+		"ammo": cfg.get_value("kit", "ammo", {}),
+		"throwables": cfg.get_value("kit", "throwables", {}),
+		"medical": cfg.get_value("kit", "medical", {}),
+		"carrier_id": cfg.get_value("kit", "carrier_id", player_loadout.carrier_id),
+		"plate_material": cfg.get_value(
+			"kit", "plate_material", player_loadout.plate_material),
+		"plate_level": cfg.get_value("kit", "plate_level", player_loadout.plate_level),
+		"plate_parts": cfg.get_value("kit", "plate_parts", []),
+		"helmet_id": cfg.get_value("kit", "helmet_id", player_loadout.helmet_id),
+		"mask_id": cfg.get_value("kit", "mask_id", "mask_none"),
+		"headset_id": cfg.get_value("kit", "headset_id", "headset_none"),
+		"rig_id": cfg.get_value("kit", "rig_id", rig_id),
+	}
+	var migrated: Array = [entry]
+	_write_presets(migrated)
+	return migrated
+
+
+## 一把枪的部署价。空串 / "无" / 未知 id 都算 0。
+func weapon_price_of(weapon_id: String) -> int:
+	if weapon_id == "":
+		return 0
+	for def: WeaponDef in WeaponDefs.all():
+		if def.id == weapon_id:
+			return def.price
+	return 0
+
+
+## 收取部署费。钱不够返回 false 且不扣款，由调用方决定怎么提示。
+func charge_deployment() -> bool:
+	return spend(deployment_cost())
+
+
+## 敌人对玩家的伤害倍率。难度不再靠 TTK 区分：高难度是"用更少的兵打出更复杂的战术"，
+## 单发伤害保持 EnemyTypes 原值，这个接口留着只为不改所有调用点。
+func enemy_damage_mult() -> float:
+	return 1.0
+
+
+func difficulty_label() -> String:
+	return DIFFICULTY_LABELS[difficulty]
+
+
+func cycle_difficulty() -> void:
+	difficulty = (difficulty + 1) % DIFFICULTY_LABELS.size()
+
+
+func armor_label() -> String:
+	sync_armor_from_legacy()
+	var lo := player_loadout
+	var carrier_name := String(Items.armor_carrier(lo.carrier_id).get("name", "无防弹衣"))
+	if lo.carrier_id == "carrier_none" or lo.plate_parts.is_empty():
+		return carrier_name
+	var material_name := String(Items.plate_material(lo.plate_material).get("name", ""))
+	var level_name := String(Items.plate_level(lo.plate_level).get("name", ""))
+	return "%s %s ×%d（%s）" % [
+		material_name, level_name, lo.plate_parts.size(), carrier_name]
+
+
+func helmet_label() -> String:
+	if player_loadout.helmet_id != "helmet_none":
+		var helmet := Items.helmet_def(player_loadout.helmet_id)
+		if not helmet.is_empty():
+			return String(helmet.get("name", "无头盔"))
+	var legacy: int = clampi(player_loadout.helmet_level, 0, EQUIP_LABELS.size() - 1)
+	return EQUIP_LABELS[legacy]
+
+
+## 当前手持武器的弹种展示名，如 "5.56×45mm M855"。暂停菜单与结算用。
+## 优先用 Loadout.AMMO_LABELS（口径 + 弹种全名），旧 id 再退回 Items 的短名。
+func ammo_label() -> String:
+	var ammo_id: String = String(player_loadout.ammo_type)
+	if ammo_id == "":
+		return "无"
+	var label: String = String(Loadout.AMMO_LABELS.get(ammo_id, ""))
+	if label != "":
+		return label
+	return String(Items.ammo_def(ammo_id).get("name", ammo_id))
+
+
+## 暂停菜单用：按 ARMOR_CARRIERS 顺序切换防弹衣载体，并自动装满插板。
+func cycle_armor() -> void:
+	var ids := Items.armor_carrier_ids()
+	var index := ids.find(player_loadout.carrier_id)
+	var next_id: String = ids[(index + 1) % ids.size()] if index >= 0 else ids[0]
+	player_loadout.set_carrier(next_id)
+	if player_loadout.carrier_id != "carrier_none":
+		player_loadout.fill_plates()
+
+
+## 暂停菜单用：按 HELMETS 顺序切换头盔。
+func cycle_helmet() -> void:
+	var ids := Items.helmet_ids()
+	var index := ids.find(player_loadout.helmet_id)
+	var next_id: String = ids[(index + 1) % ids.size()] if index >= 0 else ids[0]
+	player_loadout.set_helmet(next_id)
+
+
+# ================================================================ 护甲 2.0 配置入口
+# 部署台（deploy_screen.gd）请优先调用这些方法；直接改 player_loadout 字段
+# 也可以，但要记得调用 player_loadout.sanitize() / refresh_legacy_mirrors()。
+
+## 旧接口：按旧插板 id 设置护甲。转换成新系统的材质+等级+轻型载体。
+func set_plate(id: String) -> void:
+	if id == "" or id == "plate_none":
+		player_loadout.carrier_id = "carrier_none"
+		player_loadout.plate_parts.clear()
+		player_loadout.armor_level = 0
+		player_loadout.plate_id = "plate_none"
+		player_loadout.armor_parts.clear()
+		return
+	var mapping := Items.plate_legacy_mapping(id)
+	if mapping.is_empty():
+		return
+	player_loadout.plate_material = String(mapping.get("material", "composite"))
+	player_loadout.plate_level = int(mapping.get("level", 3))
+	player_loadout.carrier_id = "carrier_light"
+	player_loadout.plate_parts.clear()
+	player_loadout.plate_parts.append("chest")
+	player_loadout.plate_parts.append("back")
+	player_loadout.sanitize()
+	player_loadout.refresh_legacy_mirrors()
+
+
+func set_carrier(id: String) -> void:
+	player_loadout.set_carrier(id)
+
+
+func set_plate_material(id: String) -> void:
+	player_loadout.set_plate_material(id)
+
+
+func set_plate_level(level: int) -> void:
+	player_loadout.set_plate_level(level)
+
+
+func set_plate_parts(parts: Array[String]) -> void:
+	player_loadout.set_plate_parts(parts)
+
+
+func toggle_plate_part(part: String) -> void:
+	player_loadout.toggle_plate_part(part)
+
+
+func set_helmet(id: String) -> void:
+	player_loadout.set_helmet(id)
+
+
+func set_mask(id: String) -> void:
+	player_loadout.set_mask(id)
+
+
+func set_headset(id: String) -> void:
+	player_loadout.set_headset(id)
+
+
+func set_night(enabled: bool) -> void:
+	night_mode = enabled
+
+
+## 切换任务时段。cycle 固定从白天开始，之后由 main 每 10 分钟翻转。
+func set_time_mode(mode: String) -> void:
+	time_mode = mode if mode in TIME_MODES else "day"
+	night_mode = time_mode == "night"
+
+
+func set_rig(id: String) -> void:
+	if Items.rig(id).is_empty():
+		return
+	rig_id = id
+
+
+func max_plates() -> int:
+	return player_loadout.max_plates()
+
+
+func plate_slots() -> Array[String]:
+	return player_loadout.plate_slots()
+
+
+func max_magazines() -> int:
+	return player_loadout.max_magazines()
+
+
+## 旧存档 / 旧部署台迁移：把 plate_id、armor_level、armor_parts 搬到新字段。
+## 已经有新配置时不覆盖，只刷新兼容镜像。
+func sync_plate_from_legacy() -> void:
+	var lo := player_loadout
+	if lo.carrier_id == "carrier_none" and not lo.plate_parts.is_empty():
+		lo.carrier_id = Items.carrier_for_parts(lo.plate_parts)
+	if lo.carrier_id != "carrier_none" or not lo.plate_parts.is_empty():
+		lo.sanitize()
+		lo.refresh_legacy_mirrors()
+		return
+
+	var legacy_plate := lo.plate_id
+	if legacy_plate == "":
+		legacy_plate = "plate_none"
+	if legacy_plate == "plate_none" and lo.armor_level > 0:
+		legacy_plate = Items.plate_from_legacy_level(lo.armor_level)
+	if legacy_plate == "plate_none":
+		lo.carrier_id = "carrier_none"
+		lo.plate_parts.clear()
+		lo.refresh_legacy_mirrors()
+		return
+
+	var mapping := Items.plate_legacy_mapping(legacy_plate)
+	if mapping.is_empty():
+		return
+	lo.plate_material = String(mapping.get("material", "composite"))
+	lo.plate_level = int(mapping.get("level", 3))
+	# 旧存档没写部位时按前后两块板处理。
+	var parts: Array[String] = []
+	for raw_part in lo.armor_parts:
+		parts.append(String(raw_part))
+	if parts.is_empty():
+		parts.append("chest")
+		parts.append("back")
+	lo.carrier_id = Items.carrier_for_parts(parts)
+	lo.plate_parts.clear()
+	for part in parts:
+		lo.plate_parts.append(part)
+	lo.sanitize()
+	lo.refresh_legacy_mirrors()
+
+
+## 新增：处理 carrier_id 与旧存档字段的兼容。
+## - carrier_id 非法 → 无防弹衣；
+## - 只有旧护甲字段时转成新配置；
+## - 旧 helmet_level > 0 且 helmet_id 还是 none → 映射到对应头盔；
+## - 最后裁剪 plate_parts 并刷新旧字段镜像。
+func sync_armor_from_legacy() -> void:
+	var lo := player_loadout
+	if Items.armor_carrier(lo.carrier_id).is_empty():
+		lo.carrier_id = "carrier_none"
+	# 部署台直接写 plate_parts、忘了先设载体时，按部位推断一个载体，
+	# 避免 sanitize() 把插板全部清掉。
+	if lo.carrier_id == "carrier_none" and not lo.plate_parts.is_empty():
+		lo.carrier_id = Items.carrier_for_parts(lo.plate_parts)
+	if lo.carrier_id == "carrier_none" and lo.plate_parts.is_empty() \
+			and (lo.armor_level > 0 or (lo.plate_id != "" and lo.plate_id != "plate_none")):
+		sync_plate_from_legacy()
+	if lo.helmet_id == "helmet_none" and lo.helmet_level > 0:
+		lo.helmet_id = Items.helmet_from_legacy_level(lo.helmet_level)
+	lo.sanitize()
+	lo.refresh_legacy_mirrors()
+
+
+func cycle_ammo() -> void:
+	player_loadout.cycle_ammo()
+
+
+# ================================================================ 物品与配件
+
+## 开局配装：每把枪一个瞄具、几件通用配件和基础物资。
+func _grant_starting_kit() -> void:
+	if not inventory.is_empty():
+		return
+	for raw_wid in DEFAULT_OPTICS:
+		var wid: String = String(raw_wid)
+		var aid: String = String(DEFAULT_OPTICS[raw_wid])
+		# 付费瞄具不白送：DEFAULT_OPTICS 里写的是"推荐配置"，
+		# 开局没买断就退回机瞄（ensure_weapon_optic 负责兜底）。
+		if int(Items.attachment(aid).get("price", 0)) <= 0:
+			_grant_attachment(aid)
+			attachments_by_weapon[wid] = {"optic": aid}
+		else:
+			ensure_weapon_optic(wid)
+	for aid: String in STARTER_ATTACHMENTS:
+		_grant_attachment(aid)
+	# 开局弹药按口径发默认弹种：5.56/9mm 最通用给最多，狙击口径给最少。
+	# 旧存档里的 ammo_556 等旧 id 会继续留在 inventory 里但不影响新配装。
+	_grant_starter_ammo()
+	# 开局只给急救包 1 + 绷带 2：其余医疗与全部投掷物都要在「购买」页解锁并买断。
+	add_item("medkit", 1)
+	add_item("bandage", 2)
+
+
+func _grant_attachment(id: String) -> void:
+	if Items.attachment(id).is_empty():
+		return
+	if not id in equipped_attachments:
+		equipped_attachments.append(id)
+	add_item(id, 1)
+
+
+func add_item(id: String, count: int = 1) -> void:
+	if id == "" or count <= 0:
+		return
+	var key := Items.canonical_ammo_id(id)
+	inventory[key] = int(inventory.get(key, 0)) + count
+
+
+func remove_item(id: String, count: int = 1) -> void:
+	var key := Items.canonical_ammo_id(id)
+	var left := int(inventory.get(key, 0)) - count
+	if left > 0:
+		inventory[key] = left
+	else:
+		inventory.erase(key)
+
+
+func item_count(id: String) -> int:
+	return int(inventory.get(Items.canonical_ammo_id(id), 0))
+
+
+# ---- 任务道具（只能局内拾取，不进商店/配装/存档）----
+
+## 本局拿到的任务道具：id → 件数。换局清空，从不写存档。
+func add_mission_item(id: String, count: int = 1) -> void:
+	if not Items.is_mission_item(id) or count <= 0:
+		return
+	mission_items[id] = int(mission_items.get(id, 0)) + count
+
+
+func remove_mission_item(id: String, count: int = 1) -> void:
+	var left := int(mission_items.get(id, 0)) - count
+	if left > 0:
+		mission_items[id] = left
+	else:
+		mission_items.erase(id)
+
+
+func mission_item_count(id: String) -> int:
+	return int(mission_items.get(id, 0))
+
+
+## 任务道具的总重量（kg）。情报箱 8kg 要压在移速上，不能"凭空自己走"。
+func mission_carry_weight() -> float:
+	var total := 0.0
+	for id in mission_items.keys():
+		total += Items.mission_item_weight(String(id)) * float(mission_items[id])
+	return total
+
+
+## 任务道具负重对移速的惩罚：情报箱 8kg 约 -18%，C4 1.6kg 约 -3.5%。
+## 和护甲一样按"重量换速度"，任务道具不能凭空无重量地跟着你走。
+func mission_carry_speed_mult() -> float:
+	return clampf(1.0 - mission_carry_weight() * 0.022, 0.72, 1.0)
+
+
+## 旧存档/旧掉落里的弹药键合并到真实弹种 id，避免同一种子弹分成两堆。
+func normalize_ammo_stacks() -> void:
+	var merged := {}
+	for raw_id in inventory.keys():
+		var key := Items.canonical_ammo_id(String(raw_id))
+		merged[key] = int(merged.get(key, 0)) + int(inventory[raw_id])
+	inventory = merged
+
+
+## 部署会按配装重发满匣，上一趟退弹留下的散装弹不能带进新任务。
+## 否则"退弹 → 重新部署"会在满匣之外再多出一套子弹。
+func clear_loose_ammo() -> void:
+	for id in inventory.keys():
+		if Items.is_ammo(String(id)):
+			inventory.erase(id)
+
+
+## 配件是否已拥有。价格为零的原厂配件恒可用。
+func owned_attachment(id: String) -> bool:
+	var a := Items.attachment(id)
+	if a.is_empty():
+		return false
+	if int(a.get("price", 0)) <= 0:
+		return true
+	return equipped_attachments.has(id)
+
+
+## 某把枪当前槽位上的配件 id；空串表示原厂状态。
+## 弹匣槽没配过时按 standard 处理，WeaponController 的容量计算不需要再判空。
+func get_attachment(weapon_id: String, slot: String) -> String:
+	var map: Dictionary = attachments_by_weapon.get(weapon_id, {})
+	var aid := String(map.get(slot, ""))
+	if aid == "" and slot == "mag":
+		return "standard"
+	return aid
+
+
+## 某把枪实际生效的瞄具：配件槽优先，没配过就回退出厂 optic。
+## 部署台判断“这个镜是不是已经装在枪上”必须用它，不能只看配件槽——
+## AKM/SCAR/M249 这类枪的原厂瞄具没有写进 attachments_by_weapon。
+func effective_optic(weapon_id: String) -> String:
+	var aid := String(get_attachment(weapon_id, "optic"))
+	if aid != "":
+		return aid
+	var def: WeaponDef = WeaponDefs.by_id(weapon_id)
+	return def.optic if def != null else ""
+
+
+## 把配件装到武器的指定槽位。传 none 或空串表示卸下。
+func equip_attachment(weapon_id: String, slot: String, attachment_id: String) -> bool:
+	if not Items.SLOTS.has(slot) or not weapon_id in WEAPON_IDS:
+		return false
+	if attachment_id == "" or attachment_id == "none":
+		_clear_slot(weapon_id, slot)
+		return true
+
+	var valid := false
+	for a: Dictionary in Items.attachments_for_slot(slot):
+		if String(a.get("id", "")) == attachment_id:
+			valid = true
+			break
+	if not valid or not owned_attachment(attachment_id):
+		return false
+	# 枪型兼容性：霰弹枪不装 mag，手枪不装枪托/握把等，统一由 Items 裁决。
+	if not Items.attachment_allowed(attachment_id, weapon_id, slot):
+		return false
+	_set_slot(weapon_id, slot, attachment_id)
+	return true
+
+
+## 能否把某件瞄具放进背包：必须是已购买的付费瞄具。
+## 原厂机瞄价格为零、也已经装在各枪上，不需要再占背包位。
+func can_carry_optic(id: String) -> bool:
+	var a := Items.attachment_in_slot("optic", id)
+	if a.is_empty():
+		return false
+	if int(a.get("price", 0)) <= 0:
+		return false
+	return owned_attachment(id)
+
+
+## 部署台/空投拾取时把瞄具放进背包。已带过返回 true，超过上限返回 false。
+func carry_optic(id: String) -> bool:
+	if not can_carry_optic(id):
+		return false
+	if carried_optics.has(id):
+		return true
+	if carried_optics.size() >= CARRIED_OPTIC_LIMIT:
+		return false
+	carried_optics.append(id)
+	return true
+
+
+func uncarry_optic(id: String) -> bool:
+	var at := carried_optics.find(id)
+	if at < 0:
+		return false
+	carried_optics.remove_at(at)
+	return true
+
+
+## 换镜完成后把拆下来的旧镜放回背包；原厂机瞄不回包，背包满了也不再塞。
+## 从枪上拆下来的付费镜视为实体物品：即便玩家没单独买过（枪的原厂镜），
+## 也一并记入已拥有，否则它会从枪上消失且之后再也装不回去。
+func stash_optic(id: String) -> void:
+	var a := Items.attachment_in_slot("optic", id)
+	if a.is_empty() or int(a.get("price", 0)) <= 0:
+		return
+	if not equipped_attachments.has(id):
+		equipped_attachments.append(id)
+	if not carried_optics.has(id) and carried_optics.size() < CARRIED_OPTIC_LIMIT:
+		carried_optics.append(id)
+
+
+## 剔除已不再拥有/重复/超限的条目，读档与部署前各校验一次。
+func sanitize_carried_optics() -> void:
+	var kept: Array[String] = []
+	for raw_id in carried_optics:
+		var id := String(raw_id)
+		if can_carry_optic(id) and not kept.has(id) \
+				and kept.size() < CARRIED_OPTIC_LIMIT:
+			kept.append(id)
+	carried_optics = kept
+
+
+func _set_slot(weapon_id: String, slot: String, attachment_id: String) -> void:
+	if not attachments_by_weapon.has(weapon_id):
+		attachments_by_weapon[weapon_id] = {}
+	attachments_by_weapon[weapon_id][slot] = attachment_id
+
+
+func _clear_slot(weapon_id: String, slot: String) -> void:
+	var map: Dictionary = attachments_by_weapon.get(weapon_id, {})
+	map.erase(slot)
+	if not attachments_by_weapon.has(weapon_id):
+		attachments_by_weapon[weapon_id] = map
+
+
+## 通用购买入口。经济未启用时 spend() 直接放行且不扣款。
+func buy_item(id: String) -> bool:
+	if id == "":
+		return false
+	var item := Items.item(id)
+	if item.is_empty():
+		return false
+	# 配件与装备是买断制，重复点击不应重复计费。
+	if Items.is_attachment(id) and owned_attachment(id):
+		return true
+	if Items.is_gear(id) and item_count(id) > 0:
+		return true
+	# 护甲/头盔只在配置台里选择，费用统一由 charge_deployment() 按最终配装收取。
+	# 这里只记录选择结果，否则部署时和购买时会对同一件装备各扣一次。
+	var gear_slot := String(item.get("slot", ""))
+	if Items.is_gear(id) and (gear_slot == "armor" or gear_slot == "helmet"):
+		add_item(id, 1)
+		return true
+	if not spend(int(item.get("price", 0))):
+		return false
+	if Items.is_attachment(id) and not id in equipped_attachments:
+		equipped_attachments.append(id)
+	add_item(id, 1)
+	return true
+
+
+# ================================================================ 按武器位的弹药配置
+
+## 取某个武器位的弹药配置；缺失或字段非法时补默认值并写回。
+## 返回的 Dictionary 就是 ammo_per_slot 里的那一份，改它即改全局配置。
+## type 不在这里校验口径：GameState 不知道槽位里是哪把枪，
+## 由 resolve_slot_ammo() 带着武器口径做最终校验与换算。
+## 弹匣数量白名单是 1..8（Loadout.MAGAZINES），1/2/4/6/8 不再被改回 5。
+func slot_ammo_config(slot_key: String) -> Dictionary:
+	var cfg_value: Variant = ammo_per_slot.get(slot_key, {})
+	var cfg: Dictionary = {}
+	if typeof(cfg_value) == TYPE_DICTIONARY:
+		cfg = cfg_value
+	if typeof(cfg.get("type", "")) != TYPE_STRING:
+		cfg["type"] = ""
+	if not (int(cfg.get("magazines", 5)) in Loadout.MAGAZINES):
+		cfg["magazines"] = 5
+	ammo_per_slot[slot_key] = cfg
+	return cfg
+
+
+## 把某个槽位的弹药配置解析成"该武器口径下真实存在的弹种 id"。
+## 旧存档的 fmj/ap/hp/tracer/subsonic 会映射到最接近的真实弹种：
+## ap → 穿甲最高，hp → 伤害倍率最高，tracer → 曳光弹，其余用口径默认弹。
+## 换武器后口径变了，原来的弹种也会自动落到新口径的默认弹。
+## 结果会写回 ammo_per_slot，重复调用没有副作用。
+func resolve_slot_ammo(slot_key: String, caliber_id: String) -> String:
+	var cfg := slot_ammo_config(slot_key)
+	var current: String = String(cfg.get("type", ""))
+	var current_def: Dictionary = Items.ammo_def(current)
+	if not current_def.is_empty():
+		# 旧按枪弹药 id 会映射到真实弹种，这里统一落成映射后的规范 id。
+		var canonical: String = String(current_def.get("id", current))
+		# 口径一致就保留，换了枪才重新选默认弹。
+		if caliber_id == "" or String(current_def.get("caliber_id", "")) == caliber_id:
+			cfg["type"] = canonical
+			return canonical
+		cfg["type"] = String(Items.default_ammo_for_caliber(caliber_id))
+		return String(cfg.get("type", ""))
+	# 空值 / 旧抽象类型 / 未知 id：按口径重新挑一个。
+	var mapped: String = _legacy_ammo_id(current, caliber_id)
+	if mapped == "":
+		mapped = String(Items.default_ammo_for_caliber(caliber_id))
+	cfg["type"] = mapped
+	return mapped
+
+
+## 旧抽象弹药类型 → 当前口径里最接近的真实弹种。找不到返回空串。
+func _legacy_ammo_id(legacy_type: String, caliber_id: String) -> String:
+	if caliber_id == "":
+		return ""
+	var options: Array[Dictionary] = []
+	options.assign(Items.ammo_for_caliber(caliber_id))
+	if options.is_empty():
+		return ""
+	match legacy_type:
+		"ap":
+			var ap_id: String = ""
+			var ap_pen: float = -INF
+			for option: Dictionary in options:
+				var pen: float = float(option.get("armor_pen", 0.0))
+				if pen > ap_pen:
+					ap_pen = pen
+					ap_id = String(option.get("id", ""))
+			return ap_id
+		"hp":
+			var hp_id: String = ""
+			var hp_dmg: float = -INF
+			for option: Dictionary in options:
+				var dmg: float = float(option.get("damage_mult", 1.0))
+				if dmg > hp_dmg:
+					hp_dmg = dmg
+					hp_id = String(option.get("id", ""))
+			return hp_id
+		"tracer":
+			for option: Dictionary in options:
+				if bool(option.get("tracer", false)):
+					return String(option.get("id", ""))
+			return ""
+	return ""
+
+
+## 真实弹种 id 或旧抽象类型都算"认识的弹药"，供存档/联机状态校验用。
+func _is_known_ammo(id: String) -> bool:
+	if id == "":
+		return false
+	if not Items.ammo_def(id).is_empty():
+		return true
+	return id in LEGACY_AMMO_TYPES
+
+
+func set_slot_ammo_type(slot_key: String, ammo_id: String) -> void:
+	if not _is_known_ammo(ammo_id):
+		return
+	var cfg := slot_ammo_config(slot_key)
+	cfg["type"] = ammo_id
+
+
+func set_slot_magazines(slot_key: String, count: int) -> void:
+	if not (count in Loadout.MAGAZINES):
+		return
+	var cfg := slot_ammo_config(slot_key)
+	cfg["magazines"] = count
+
+
+## 绕过"必须已购买"的校验，用于部署/测试直接写入配件槽。
+## 枪型不兼容时返回 false，调用方据此给玩家反馈。
+func force_attachment(weapon_id: String, slot: String, attachment_id: String) -> bool:
+	if not Items.SLOTS.has(slot) or not weapon_id in WEAPON_IDS:
+		return false
+	if attachment_id == "":
+		_clear_slot(weapon_id, slot)
+		return true
+	if not Items.attachment_allowed(attachment_id, weapon_id, slot):
+		return false
+	_set_slot(weapon_id, slot, attachment_id)
+	return true
+
+
+# ================================================================ 联机预留
+# 主机权威模型：所有玩家状态由主机结算后广播。
+# 序列化只包含"需要同步的玩家状态"，不含场景/敌人（由主机各自生成）。
+#
+# 接入点：
+#   - 玩家位置/朝向：每 0.05 秒同步一次，客户端插值表现
+#   - 射击事件：广播开火请求，命中判定在主机做，客户端只放枪口效果
+#   - 敌人状态：由主机生成和结算，客户端只做表现
+#   - 掉落物/商店：主机权威，客户端只展示主机下发的列表与结果
+
+## 玩家状态版本号，用于检测不兼容。
+const NET_STATE_VERSION := 1
+
+
+## 导出可同步的玩家状态。联机时由主机收集后广播。
+func serialize_player_state() -> Dictionary:
+	return {
+		"version": NET_STATE_VERSION,
+		"credits": credits,
+		"armor_level": player_loadout.armor_level,
+		"plate_id": player_loadout.plate_id,
+		"helmet_level": player_loadout.helmet_level,
+		"armor_parts": player_loadout.armor_parts.duplicate(),
+		"helmet_parts": player_loadout.helmet_parts.duplicate(),
+		# 护甲系统 2.0 字段（旧字段仍一起写，兼容旧客户端）
+		"carrier_id": player_loadout.carrier_id,
+		"plate_material": player_loadout.plate_material,
+		"plate_level": player_loadout.plate_level,
+		"plate_parts": player_loadout.plate_parts.duplicate(),
+		"plate_durability": player_loadout.plate_durability.duplicate(),
+		"helmet_id": player_loadout.helmet_id,
+		"mask_id": player_loadout.mask_id,
+		"mask_hits": player_loadout.mask_hits,
+		"headset_id": player_loadout.headset_id,
+		"night_mode": night_mode,
+		"time_mode": time_mode,
+		"ammo_type": player_loadout.ammo_type,
+		"ammo_per_slot": ammo_per_slot.duplicate(true),
+		"inventory": inventory.duplicate(true),
+		"attachments_by_weapon": attachments_by_weapon.duplicate(true),
+		"carried_optics": carried_optics.duplicate(),
+		"rig_id": rig_id,
+	}
+
+
+## 应用来自主机的玩家状态。客户端收到后调用。逐个字段容错，坏字段直接跳过。
+func apply_player_state(data: Dictionary) -> void:
+	if data.is_empty():
+		return
+	var version := int(data.get("version", NET_STATE_VERSION))
+	if version != NET_STATE_VERSION:
+		# 版本不同仍然尝试套用已知字段：新增字段会被忽略，缺少字段沿用本地值。
+		push_warning("GameState: 玩家状态版本不一致（%d != %d）" % [version, NET_STATE_VERSION])
+
+	if data.has("credits"):
+		var credits_value: Variant = data["credits"]
+		if typeof(credits_value) == TYPE_INT or typeof(credits_value) == TYPE_FLOAT:
+			credits = int(credits_value)
+
+	if data.has("armor_level"):
+		var armor_value: Variant = data["armor_level"]
+		if typeof(armor_value) == TYPE_INT or typeof(armor_value) == TYPE_FLOAT:
+			player_loadout.armor_level = clampi(
+				int(armor_value), 0, EQUIP_LABELS.size() - 1)
+	if data.has("plate_id") and typeof(data["plate_id"]) == TYPE_STRING:
+		var plate_value := String(data["plate_id"])
+		if Items.is_plate(plate_value):
+			set_plate(plate_value)
+	if data.has("helmet_level"):
+		var helmet_value: Variant = data["helmet_level"]
+		if typeof(helmet_value) == TYPE_INT or typeof(helmet_value) == TYPE_FLOAT:
+			player_loadout.helmet_level = clampi(
+				int(helmet_value), 0, EQUIP_LABELS.size() - 1)
+
+	if data.has("armor_parts") and typeof(data["armor_parts"]) == TYPE_ARRAY:
+		player_loadout.armor_parts = _string_array(data["armor_parts"])
+	if data.has("helmet_parts") and typeof(data["helmet_parts"]) == TYPE_ARRAY:
+		player_loadout.helmet_parts = _string_array(data["helmet_parts"])
+
+	# 护甲系统 2.0：新字段优先。缺失时保留上面读到的旧字段，由
+	# sync_armor_from_legacy() 在后续调用中迁移。
+	var has_new_armor := false
+	if data.has("carrier_id") and typeof(data["carrier_id"]) == TYPE_STRING:
+		var carrier_value := String(data["carrier_id"])
+		if Items.is_armor_carrier(carrier_value):
+			player_loadout.carrier_id = carrier_value
+			has_new_armor = true
+	if data.has("plate_material") and typeof(data["plate_material"]) == TYPE_STRING:
+		var material_value := String(data["plate_material"])
+		if not Items.plate_material(material_value).is_empty():
+			player_loadout.plate_material = material_value
+			has_new_armor = true
+	if data.has("plate_level"):
+		var plate_level_value: Variant = data["plate_level"]
+		if typeof(plate_level_value) == TYPE_INT or typeof(plate_level_value) == TYPE_FLOAT:
+			player_loadout.plate_level = clampi(int(plate_level_value), 1, 4)
+			has_new_armor = true
+	if data.has("plate_parts") and typeof(data["plate_parts"]) == TYPE_ARRAY:
+		player_loadout.plate_parts = _string_array(data["plate_parts"])
+		has_new_armor = true
+	if data.has("helmet_id") and typeof(data["helmet_id"]) == TYPE_STRING:
+		var helmet_id_value := String(data["helmet_id"])
+		if Items.is_helmet(helmet_id_value):
+			player_loadout.set_helmet(helmet_id_value)
+			has_new_armor = true
+	if data.has("mask_id") and typeof(data["mask_id"]) == TYPE_STRING:
+		player_loadout.set_mask(String(data["mask_id"]))
+	if data.has("headset_id") and typeof(data["headset_id"]) == TYPE_STRING:
+		player_loadout.set_headset(String(data["headset_id"]))
+	if data.has("mask_hits"):
+		player_loadout.mask_hits = maxi(0, int(data["mask_hits"]))
+	if data.has("plate_durability") and typeof(data["plate_durability"]) == TYPE_DICTIONARY:
+		player_loadout.plate_durability = (data["plate_durability"] as Dictionary).duplicate()
+		has_new_armor = true
+	if data.has("night_mode"):
+		night_mode = bool(data["night_mode"])
+	if data.has("time_mode") and String(data["time_mode"]) in TIME_MODES:
+		time_mode = String(data["time_mode"])
+	elif data.has("night_mode"):
+		# 旧客户端只发 night_mode：按当时时段还原成两态。
+		time_mode = "night" if night_mode else "day"
+	if has_new_armor:
+		player_loadout.sanitize()
+		player_loadout.refresh_legacy_mirrors()
+
+	if data.has("ammo_type") and typeof(data["ammo_type"]) == TYPE_STRING:
+		var ammo := String(data["ammo_type"])
+		if _is_known_ammo(ammo):
+			player_loadout.ammo_type = ammo
+
+	if data.has("ammo_per_slot") and typeof(data["ammo_per_slot"]) == TYPE_DICTIONARY:
+		ammo_per_slot = _ammo_slot_map(data["ammo_per_slot"])
+
+	if data.has("inventory") and typeof(data["inventory"]) == TYPE_DICTIONARY:
+		inventory = _int_dict(data["inventory"])
+	if data.has("attachments_by_weapon") \
+			and typeof(data["attachments_by_weapon"]) == TYPE_DICTIONARY:
+		attachments_by_weapon = _attachment_map(data["attachments_by_weapon"])
+
+	if data.has("carried_optics") and typeof(data["carried_optics"]) == TYPE_ARRAY:
+		carried_optics = _string_array(data["carried_optics"])
+		sanitize_carried_optics()
+
+	if data.has("rig_id") and typeof(data["rig_id"]) == TYPE_STRING:
+		var new_rig := String(data["rig_id"])
+		if new_rig != "":
+			rig_id = new_rig
+
+
+func _string_array(raw: Variant) -> Array[String]:
+	var out: Array[String] = []
+	if typeof(raw) != TYPE_ARRAY:
+		return out
+	for item in raw:
+		if typeof(item) == TYPE_STRING:
+			out.append(String(item))
+	return out
+
+
+func _int_dict(raw: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if typeof(raw) != TYPE_DICTIONARY:
+		return out
+	var src: Dictionary = raw
+	for key in src:
+		if typeof(key) != TYPE_STRING:
+			continue
+		var value: Variant = src[key]
+		if typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT:
+			out[String(key)] = int(value)
+	return out
+
+
+func _attachment_map(raw: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if typeof(raw) != TYPE_DICTIONARY:
+		return out
+	var src: Dictionary = raw
+	for raw_wid in src:
+		if typeof(raw_wid) != TYPE_STRING:
+			continue
+		var slots_value: Variant = src[raw_wid]
+		if typeof(slots_value) != TYPE_DICTIONARY:
+			continue
+		var slots: Dictionary = slots_value
+		var clean: Dictionary = {}
+		for raw_slot in slots:
+			if typeof(raw_slot) != TYPE_STRING:
+				continue
+			var slot_name := String(raw_slot)
+			# 旧存档的独立激光槽已并入 light（配件）槽，加载时迁移而不是丢弃。
+			if slot_name == "laser":
+				continue
+			var aid: Variant = slots[raw_slot]
+			if typeof(aid) == TYPE_STRING:
+				clean[slot_name] = String(aid)
+		if slots.has("laser"):
+			var old_laser := String(slots["laser"])
+			if old_laser != "" and old_laser != "laser_none":
+				if not clean.has("light") or String(clean["light"]) == "light_none":
+					clean["light"] = old_laser
+		out[String(raw_wid)] = clean
+	return out
+
+
+## 校验并复制从主机/存档收到的按槽位弹药配置。
+func _ammo_slot_map(raw: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if typeof(raw) != TYPE_DICTIONARY:
+		return out
+	var src: Dictionary = raw
+	for raw_key in src:
+		if typeof(raw_key) != TYPE_STRING:
+			continue
+		var raw_cfg: Variant = src[raw_key]
+		if typeof(raw_cfg) != TYPE_DICTIONARY:
+			continue
+		var cfg: Dictionary = raw_cfg
+		var clean: Dictionary = DEFAULT_SLOT_AMMO.duplicate()
+		var ammo := String(cfg.get("type", ""))
+		# 真实弹种 id 与旧抽象类型都保留，口径换算留给 resolve_slot_ammo()。
+		if _is_known_ammo(ammo):
+			clean["type"] = ammo
+		var magazines := int(cfg.get("magazines", 5))
+		if magazines in Loadout.MAGAZINES:
+			clean["magazines"] = magazines
+		# 旧存档/旧联机包里的 mag_type 直接丢弃：弹匣类型只认配件系统的 mag 槽。
+		out[String(raw_key)] = clean
+	return out

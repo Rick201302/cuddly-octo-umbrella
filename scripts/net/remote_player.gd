@@ -1,0 +1,559 @@
+class_name RemotePlayer
+extends StaticBody3D
+
+## 联机队友/对手替身：复用 EnemyAgent 的人形模型 + layer 4 命中胶囊。
+## 不实例化完整 Player，避免把相机、武器、输入和 AI 带进联机同步。
+## 根节点本身就是被武器射线命中的 StaticBody3D，weapon_controller 直接 call take_hit。
+
+# 用 preload 而不是全局类名：新脚本还没进编辑器类缓存时，headless 也能直接加载。
+const EnemyAgentScript := preload("res://scripts/ai/enemy.gd")
+const FactionsScript := preload("res://scripts/ai/factions.gd")
+const EnemyTypesScript := preload("res://scripts/ai/enemy_types.gd")
+const WeaponDefsScript := preload("res://scripts/weapons/weapon_defs.gd")
+
+## 命中层：武器射线/手雷靠 layer 4 找到替身，这一层不能动。
+const HIT_LAYER := 4
+## 玩家胶囊半径 0.4 + 替身胶囊 0.42 = 0.82 米，所以身体碰撞在 0.82 就把人挡住了。
+## 低于 OVERLAP_DIST 说明网络同步把替身塞进了玩家身体（StaticBody 不会把角色顶开）。
+const OVERLAP_DIST := 0.72
+## 推开到这个距离才停：比接触距离 0.82 稍大一点，避免推一下又被碰撞顶回来来回抖。
+const CLEAR_DIST := 0.86
+## 脱困位移的速度：起步 0.9 m/s，嵌得越深越快，最多 3 m/s（走路是 6 m/s，推得动但不猛）。
+const ESCAPE_MIN_SPEED := 0.9
+const ESCAPE_SPEED := 3.0
+const ESCAPE_MAX_STEP := 0.2
+## 四面都是墙时的兜底：临时挂碰撞例外 0.3 秒，让玩家自己走出去。
+## 例外只影响刚体与刚体之间的碰撞，不影响 layer 4 的射线命中。
+const GHOST_TIME := 0.3
+## 出生时和玩家重合：先给 0.5 秒免碰撞，别一进局就把人顶开。
+const SPAWN_GRACE_TIME := 0.5
+const SPAWN_GRACE_DIST := 0.95
+## 推开方向：先直推，被墙挡住就往两侧斜推，顺着墙面滑出去。
+const PUSH_TURNS := [0.0, 0.6, -0.6, 1.2, -1.2]
+## 探针碰撞层：墙 1 / 玩家 2 / 替身 4，替身自己由 exclude 排除。
+const PUSH_MASK := 1 | 2 | 4
+## 比玩家胶囊（0.4/1.8）小一圈：贴着墙站时探针不该误判成"四面被堵"。
+const PUSH_PROBE_RADIUS := 0.36
+const PUSH_PROBE_HEIGHT := 1.74
+const PUSH_PROBE_CENTER := 0.9
+## 全蹲时的髋关节折叠角。和 enemy.gd 的蹲姿一致，约 75 度。
+const MAX_CROUCH_THETA := 1.309
+## 侧身到满时整具模型横向挪出的距离（米）。
+const LEAN_SHIFT := 0.28
+## 倒地趴姿：整具模型绕 X 轴几乎放平（-87 度，留一点肩背弧度），
+## 再整体抬起一点，免得胸甲和枪埋进地面。旧版只压 73 度，看上去像斜插在地上。
+const DOWNED_PRONE_TILT := -1.52
+const DOWNED_PRONE_LIFT := 0.10
+
+var peer_id := 0
+var target_position := Vector3.ZERO
+var target_yaw := 0.0
+var target_lean := 0.0
+var target_crouch := 0.0
+var health := 100.0
+var dead := false
+## 倒地（被放倒、等救）：模型扑倒、头顶显示救治进度。
+var downed := false
+var revive_progress := 0.0
+var _revive_bar: MeshInstance3D
+var weapon_id := ""
+
+var _display_name := ""
+var _label: Label3D
+var _visual: Node3D
+var _gun: Node3D
+var _upper_body: Node3D
+## 人形骨架（HumanoidRig）。蹲姿靠它做真屈膝。
+var _rig
+var _left_leg: Node3D
+var _right_leg: Node3D
+var _shape_node: CollisionShape3D
+var _capsule: CapsuleShape3D
+var _lean := 0.0
+var _crouch := 0.0
+var _has_state := false
+var _last_label := ""
+
+## 对方激光的最近一帧状态：{on, ir, origin, end}。可见激光画落点，红外画光束。
+## 两者都不该由本地再射线算一次：落点必须和开枪的人看到的完全一致。
+var _laser_state: Dictionary = {}
+var _laser_beam: MeshInstance3D
+var _laser_dot: MeshInstance3D
+
+## 本地玩家（组 "player"）。重生会换节点，发现失效就重新取。
+var _local_player: Node3D
+## 是否正在把嵌进身体里的玩家往外推；只在重叠期间为真，避免每帧算距离。
+var _pushing := false
+var _ghost_time := 0.0
+var _ghost_player: PhysicsBody3D
+var _spawn_grace_checked := false
+var _push_shape := CapsuleShape3D.new()
+var _push_query := PhysicsShapeQueryParameters3D.new()
+var _push_exclude: Array[RID] = []
+
+
+func _ready() -> void:
+	add_to_group("remote_players")
+	# layer 4 是命中层：挡子弹/手雷，同时也参与玩家 CharacterBody3D 的移动碰撞。
+	# 玩家 mask 含 4，所以这里不再对本地玩家 add_collision_exception_with——
+	# 贴脸重叠（替身被网络同步塞进玩家身体）改由 _physics_process 的脱困逻辑处理。
+	collision_layer = HIT_LAYER
+	collision_mask = 0
+	_push_shape.radius = PUSH_PROBE_RADIUS
+	_push_shape.height = PUSH_PROBE_HEIGHT
+	_shape_node = CollisionShape3D.new()
+	_capsule = CapsuleShape3D.new()
+	_capsule.radius = 0.42
+	_capsule.height = 1.8
+	_shape_node.shape = _capsule
+	_shape_node.position = Vector3(0, 0.9, 0)
+	add_child(_shape_node)
+
+	_build_visual()
+	_build_label()
+	_build_laser()
+
+
+## 用 EnemyAgent 当"建模器"：它不进场景树，_ready/_process/AI 都不会跑，
+## 建完人形后立即释放空壳，所有网格都已挂在 _visual 下。
+func _build_visual() -> void:
+	_visual = Node3D.new()
+	_visual.name = "Visual"
+	add_child(_visual)
+	var type_def: Dictionary = FactionsScript.apply_modifiers(
+		"irregular", EnemyTypesScript.by_kind("rifleman"))
+	var builder = EnemyAgentScript.new()
+	var parts: Dictionary = builder.build_proxy_visual(_visual, type_def)
+	builder.free()
+	_gun = parts.get("gun", null) as Node3D
+	_left_leg = parts.get("left_leg", null) as Node3D
+	_right_leg = parts.get("right_leg", null) as Node3D
+	_upper_body = _visual.find_child("UpperBody", true, false) as Node3D
+	# 骨架：蹲姿走真屈膝要用它，没有它就退回旧摆法。
+	_rig = parts.get("rig", null)
+	# 救治进度条：贴在倒地的替身头顶，只有有人按着 F 时才出现。
+	_revive_bar = MeshInstance3D.new()
+	var bar_mesh := BoxMesh.new()
+	bar_mesh.size = Vector3(1.0, 0.06, 0.04)
+	_revive_bar.mesh = bar_mesh
+	var bar_mat := StandardMaterial3D.new()
+	bar_mat.albedo_color = Color(0.95, 0.72, 0.25)
+	bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_revive_bar.material_override = bar_mat
+	_revive_bar.position = Vector3(-0.5, 1.9, 0.0)
+	_revive_bar.visible = false
+	_visual.add_child(_revive_bar)
+
+
+## 替身看到的对方激光：可见激光只有准星落点的一个亮点（和本人一致，不画线）；
+## 红外激光画整条光束，而且只有本地戴着夜视仪时才可见。
+func _build_laser() -> void:
+	var laser_mat := StandardMaterial3D.new()
+	laser_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	laser_mat.albedo_color = Color(1.0, 0.12, 0.12)
+	laser_mat.emission_enabled = true
+	laser_mat.emission = Color(1.0, 0.1, 0.1)
+	laser_mat.emission_energy_multiplier = 3.0
+
+	var beam_mesh := BoxMesh.new()
+	beam_mesh.size = Vector3(0.018, 0.018, 1.0)
+	_laser_beam = MeshInstance3D.new()
+	_laser_beam.mesh = beam_mesh
+	_laser_beam.material_override = laser_mat
+	_laser_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_laser_beam.top_level = true
+	_laser_beam.visible = false
+	add_child(_laser_beam)
+
+	var dot_mat := StandardMaterial3D.new()
+	dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	dot_mat.albedo_color = Color(1.0, 0.16, 0.14)
+	dot_mat.emission_enabled = true
+	dot_mat.emission = Color(1.0, 0.12, 0.10)
+	dot_mat.emission_energy_multiplier = 4.0
+	var dot_mesh := SphereMesh.new()
+	dot_mesh.radius = 1.0
+	dot_mesh.height = 2.0
+	dot_mesh.radial_segments = 12
+	dot_mesh.rings = 6
+	_laser_dot = MeshInstance3D.new()
+	_laser_dot.mesh = dot_mesh
+	_laser_dot.material_override = dot_mat
+	_laser_dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_laser_dot.top_level = true
+	_laser_dot.visible = false
+	add_child(_laser_dot)
+
+
+func _build_label() -> void:
+	_label = Label3D.new()
+	_label.position = Vector3(0, 2.08, 0)
+	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_label.font_size = 64
+	_label.pixel_size = 0.0035
+	# PVP 里替身是敌人，标签用暖红色；合作模式保持队友绿。
+	_label.modulate = Color(1.0, 0.45, 0.4) if _is_pvp() else Color(0.82, 1.0, 0.86)
+	_label.outline_size = 10
+	_label.no_depth_test = true
+	add_child(_label)
+	_refresh_label()
+
+
+func _is_pvp() -> bool:
+	return Net.online() and (Net.game_mode == "pvp" or Net.game_mode == "deathmatch")
+
+
+func setup(id: int, display_name: String) -> void:
+	peer_id = id
+	_display_name = display_name
+	_refresh_label()
+
+
+## 名字后来才同步到时（改名/晚加入）换上新的，头顶标签不用重建整个替身。
+func set_display_name(display_name: String) -> void:
+	if _display_name == display_name:
+		return
+	_display_name = display_name
+	_refresh_label()
+
+
+## pos/yaw 每 66ms 到一次，这里只记目标值，_process 做插值。
+## health/dead/weapon_id/lean/crouch 随同一个包下发；旧调用缺少新参数时保留当前状态。
+func apply_state(pos: Vector3, yaw: float, new_health := -1.0,
+		is_dead := false, new_weapon := "", new_lean := 0.0,
+		new_crouch := 0.0, new_downed := false, laser := {}) -> void:
+	# 第一个状态包直接落位，避免替身从世界原点滑过来。
+	if not _has_state:
+		global_position = pos
+		rotation.y = yaw
+	target_position = pos
+	target_yaw = yaw
+	target_lean = clampf(new_lean, -1.0, 1.0)
+	target_crouch = clampf(new_crouch, 0.0, 1.0)
+	if new_health >= 0.0:
+		health = new_health
+	dead = is_dead or health <= 0.0
+	downed = new_downed and not dead
+	if new_weapon != weapon_id:
+		set_weapon(new_weapon)
+	if laser is Dictionary:
+		_laser_state = laser
+	_refresh_death()
+	_refresh_label()
+	_has_state = true
+	# 只在第一个状态包落位后判一次：两个人生在同一个点时先免碰撞 0.5 秒。
+	if not _spawn_grace_checked:
+		_spawn_grace_checked = true
+		_grant_spawn_grace()
+
+
+## 头顶标签：名字 · 武器 · 血量/阵亡。
+func set_weapon(id: String) -> void:
+	weapon_id = id
+	_apply_gun_scale()
+	_refresh_label()
+
+
+## 枪模长度按 WeaponDef.model_len 粗略缩放，至少能看出长短枪差别。
+func _apply_gun_scale() -> void:
+	if _gun == null or not is_instance_valid(_gun):
+		return
+	if weapon_id == "":
+		_gun.scale = Vector3.ONE
+		return
+	var def = WeaponDefsScript.by_id(weapon_id)
+	if def == null:
+		_gun.scale = Vector3.ONE
+		return
+	var factor := clampf(float(def.model_len), 0.85, 1.2)
+	_gun.scale = Vector3(1.0, 1.0, factor)
+
+
+## 武器射线走到这里：把伤害可靠地发给替身所属玩家，由目标本地 Player 结算护甲/死亡。
+func take_hit(amount: float, part: String, hit_dir := Vector3.ZERO) -> void:
+	if dead or peer_id == 0:
+		return
+	if Net.online():
+		Net.rpc_id(peer_id, "apply_player_damage", amount, part,
+			GameState.player_loadout.ammo_type, "")
+
+
+## 精确护甲部位版本：chest/back/left_side 等由开枪端射线算好，
+## 目标端按真实插板和真实弹种挡弹，避免 PVP 里 torso 永远打不中插板。
+func take_hit_with_armor_part(amount: float, part: String, armor_part: String) -> void:
+	if dead or peer_id == 0:
+		return
+	if Net.online():
+		Net.rpc_id(peer_id, "apply_player_damage", amount, part,
+			GameState.player_loadout.ammo_type, armor_part)
+
+
+## 手雷等直接伤害的兜底：没有部位信息，一律按躯干转给所属玩家。
+func take_damage(amount: float, hit_dir := Vector3.ZERO) -> void:
+	take_hit(amount, "torso", hit_dir)
+
+
+## 供命中判定换算蹲姿用（0=站立，1=全蹲）。
+func get_crouch() -> float:
+	return _crouch
+
+
+func is_dead() -> bool:
+	return dead
+
+
+func is_alive() -> bool:
+	return not dead
+
+
+func _refresh_death() -> void:
+	if _visual != null:
+		_visual.visible = not dead
+	var want_layer := 0 if dead else HIT_LAYER
+	if collision_layer != want_layer:
+		collision_layer = want_layer
+	# 死了就不再挡人，临时例外也没必要留着。
+	if dead and _ghost_time > 0.0:
+		_end_ghost()
+
+
+func _refresh_label() -> void:
+	if _label == null:
+		return
+	var bits := PackedStringArray()
+	bits.append(_display_name if _display_name != "" else "队友")
+	if weapon_id != "":
+		var def = WeaponDefsScript.by_id(weapon_id)
+		if def != null:
+			bits.append(def.display_name)
+	# 血量不显示数字：只给"受伤/重伤"的粗略状态，和本地隐藏血量保持一致。
+	if dead:
+		bits.append("阵亡")
+	elif health < 30.0:
+		bits.append("重伤")
+	elif health < 70.0:
+		bits.append("受伤")
+	var text := " · ".join(bits)
+	if text != _last_label:
+		_last_label = text
+		_label.text = text
+
+
+## 15Hz 的粗同步 + 插值：对手看到的是连续移动而不是每帧跳一格。
+func _process(delta: float) -> void:
+	if not _has_state:
+		return
+	var weight := clampf(delta * 12.0, 0.0, 1.0)
+	global_position = global_position.lerp(target_position, weight)
+	rotation.y = lerp_angle(rotation.y, target_yaw, weight)
+	_lean = lerpf(_lean, target_lean, weight)
+	_crouch = lerpf(_crouch, target_crouch, weight)
+	_apply_pose()
+	_refresh_laser()
+
+
+## 对方激光：可见光谁都能看见落点，红外光只有本地戴夜视仪时才画。
+## 落点和方向都来自对方本机的射线结果，这里只负责画，不重新求交。
+func _refresh_laser() -> void:
+	if _laser_beam == null or _laser_dot == null:
+		return
+	var on := bool(_laser_state.get("on", false)) and not dead and not downed
+	if not on:
+		_laser_beam.visible = false
+		_laser_dot.visible = false
+		return
+	var ir := bool(_laser_state.get("ir", false))
+	if ir and not GameState.optic_device.begins_with("nvg_"):
+		_laser_beam.visible = false
+		_laser_dot.visible = false
+		return
+	var origin: Vector3 = _laser_state.get("origin", Vector3.ZERO)
+	var end: Vector3 = _laser_state.get("end", Vector3.ZERO)
+	var offset := end - origin
+	var dist := offset.length()
+	if dist < 0.05:
+		_laser_beam.visible = false
+		_laser_dot.visible = false
+		return
+	if ir:
+		# 红外只画光束：夜视里看红外激光就是一条亮线，没有明显落点。
+		var dir := offset / dist
+		var up := Vector3.UP if absf(dir.dot(Vector3.UP)) < 0.99 else Vector3.RIGHT
+		var basis := Basis.looking_at(dir, up)
+		_laser_beam.global_transform = Transform3D(
+			basis.scaled_local(Vector3(1.0, 1.0, dist)), origin + offset * 0.5)
+		_laser_beam.visible = true
+		_laser_dot.visible = false
+	else:
+		var size := clampf(dist * 0.0024, 0.008, 0.26)
+		_laser_dot.scale = Vector3(size, size, size)
+		_laser_dot.global_position = end
+		_laser_dot.visible = true
+		_laser_beam.visible = false
+
+
+## 联机时替身是真实碰撞体（玩家 mask 含 layer 4），但替身位置由网络同步驱动：
+## 别人走到你身上时两个胶囊会重叠，StaticBody 不会把角色顶开，玩家就被卡在替身里。
+## 这里每帧检查一次水平间距：重叠期间沿"替身→玩家"方向把玩家温和推出去；
+## 四面都是墙（墙角）时临时挂 0.3 秒碰撞例外，让玩家自己走出去。
+func _physics_process(delta: float) -> void:
+	# 出生/兜底免碰撞窗口：只跳过推人，命中层没动，子弹照样能打中替身。
+	if _ghost_time > 0.0:
+		_ghost_time = maxf(0.0, _ghost_time - delta)
+		if _ghost_time <= 0.0:
+			_end_ghost()
+		return
+	if dead or not _has_state:
+		_pushing = false
+		return
+	var player := _resolve_player()
+	if player == null or not _player_alive(player):
+		_pushing = false
+		return
+	# 楼上下（不同层）不算重叠，不能把人往上/往下推。
+	if absf(player.global_position.y - global_position.y) > 1.8:
+		_pushing = false
+		return
+	var to_player := player.global_position - global_position
+	to_player.y = 0.0
+	var dist := to_player.length()
+	# 迟滞：0.72 以下开始推，推到 0.86 才停；否则刚推出接触面就被碰撞顶回来会来回抖。
+	if not _pushing:
+		if dist >= OVERLAP_DIST:
+			return
+		_pushing = true
+	elif dist >= CLEAR_DIST:
+		_pushing = false
+		return
+	_escape_player(player, to_player, dist, delta)
+
+
+func _resolve_player() -> Node3D:
+	if _local_player != null and is_instance_valid(_local_player) \
+			and _local_player.is_inside_tree():
+		return _local_player
+	_local_player = get_tree().get_first_node_in_group("player") as Node3D
+	return _local_player
+
+
+func _player_alive(player: Node3D) -> bool:
+	# player.gd 有自己的 is_alive()；不硬依赖类名，免得和 player.gd 的改动互相绑死。
+	if not player.has_method("is_alive"):
+		return true
+	return bool(player.call("is_alive"))
+
+
+func _flat_gap(player: Node3D) -> float:
+	var d := player.global_position - global_position
+	return Vector2(d.x, d.z).length()
+
+
+## 出生时和本地玩家重合：先免碰撞 0.5 秒，别一进局就把人顶开。
+func _grant_spawn_grace() -> void:
+	var player := _resolve_player()
+	if player == null or not (player is PhysicsBody3D):
+		return
+	if _flat_gap(player) < SPAWN_GRACE_DIST:
+		_start_ghost(player as PhysicsBody3D, SPAWN_GRACE_TIME)
+
+
+## 把玩家沿"替身 → 玩家"方向推出去。每一步先用胶囊探针确认落得下，
+## 避免把人推进墙里；正前被挡就往两侧斜推顺着墙面滑出去，四面都堵才退回免碰撞。
+func _escape_player(player: Node3D, to_player: Vector3, dist: float, delta: float) -> void:
+	var body := player as PhysicsBody3D
+	if body == null:
+		return
+	var dir: Vector3
+	if dist > 0.05:
+		dir = to_player / dist
+	else:
+		# 完全重合：沿替身背后推。固定方向、不用随机数，重放结果一致。
+		dir = global_transform.basis.z
+		dir.y = 0.0
+		dir = dir.normalized() if dir.length() > 0.01 else Vector3.BACK
+	var depth := clampf((CLEAR_DIST - dist) / CLEAR_DIST, 0.0, 1.0)
+	var step := dir * minf(lerpf(ESCAPE_MIN_SPEED, ESCAPE_SPEED, depth) * delta,
+		ESCAPE_MAX_STEP)
+	for angle in PUSH_TURNS:
+		var motion: Vector3 = step.rotated(Vector3.UP, float(angle))
+		if _can_step(body, motion):
+			body.global_position += motion
+			return
+	_start_ghost(body, GHOST_TIME)
+
+
+## 用比玩家胶囊小一圈的胶囊探针检查这一步是否落得下（墙角/车体前面就是失败）。
+func _can_step(body: PhysicsBody3D, motion: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return true
+	_push_exclude.resize(2)
+	_push_exclude[0] = get_rid()
+	_push_exclude[1] = body.get_rid()
+	_push_query.shape = _push_shape
+	_push_query.transform = Transform3D(Basis(),
+		body.global_position + motion + Vector3(0.0, PUSH_PROBE_CENTER, 0.0))
+	_push_query.collision_mask = PUSH_MASK
+	_push_query.exclude = _push_exclude
+	_push_query.collide_with_bodies = true
+	_push_query.collide_with_areas = false
+	return space.intersect_shape(_push_query, 1).is_empty()
+
+
+## 临时免碰撞：只影响刚体之间的碰撞，layer 4 的射线命中不受影响，子弹照样打中。
+func _start_ghost(player: PhysicsBody3D, duration: float) -> void:
+	if _ghost_time <= 0.0 or _ghost_player != player:
+		_end_ghost()
+		_ghost_player = player
+		add_collision_exception_with(player)
+	_ghost_time = maxf(_ghost_time, duration)
+
+
+func _end_ghost() -> void:
+	_ghost_time = 0.0
+	if _ghost_player != null and is_instance_valid(_ghost_player):
+		remove_collision_exception_with(_ghost_player)
+	_ghost_player = null
+
+
+## 把同步来的 lean/crouch 还原到模型和碰撞胶囊上：
+## 上半身横移/下沉、腿弯曲、胶囊缩短并跟着探头方向偏移。
+## 把同步来的 lean/crouch 还原到模型和碰撞胶囊上。
+## 有骨架时蹲姿走真屈膝（股骨/胫骨折起来、整具模型按踝部抬升量下沉），
+## 没有骨架才退回"上身下沉 + 整条腿前摆"的旧摆法。
+func _apply_pose() -> void:
+	var prone_lift := DOWNED_PRONE_LIFT if downed else 0.0
+	if _rig != null:
+		# 上半身的下沉交给骨架；侧身改成整具模型横移（探头时头和身子一起出去），
+		# 只写 UpperBody 的局部偏移的话，头挂在 spine 骨上不会跟着动。
+		_rig.set_crouch(_crouch * MAX_CROUCH_THETA)
+		_rig.set_lean(0.0, -_lean * 0.22)
+		_visual.position = Vector3(_lean * LEAN_SHIFT, -_rig.ankle_lift() + prone_lift, 0.0)
+		if _upper_body != null:
+			_upper_body.position = Vector3.ZERO
+			_upper_body.rotation.z = 0.0
+	else:
+		_visual.position = Vector3(0.0, prone_lift, 0.0)
+		if _upper_body != null:
+			# UpperBody 挂在脑椎骨上，局部原点就在 1.15 米高处，
+			# 这里只能写"相对骨头"的偏移，再叠一个 1.15 会让整个人形向上飘。
+			_upper_body.position = Vector3(_lean * 0.42, -_crouch * 0.42, 0.0)
+			_upper_body.rotation.z = -_lean * 0.1
+		if _left_leg != null:
+			_left_leg.rotation.x = _crouch * 1.15
+		if _right_leg != null:
+			_right_leg.rotation.x = _crouch * 1.15
+	# 倒地就整个模型向前扑平贴地，别人一眼能看出这个人趴下了、能救。
+	_visual.rotation.x = DOWNED_PRONE_TILT if downed else 0.0
+	if _revive_bar != null:
+		_revive_bar.visible = downed and revive_progress > 0.001
+		if _revive_bar.visible:
+			var t := clampf(revive_progress, 0.0, 1.0)
+			_revive_bar.scale = Vector3(maxf(t, 0.001), 1.0, 1.0)
+			# 人已经趴下：救治进度条也跟着落回地面附近，别浮在半空。
+			_revive_bar.position = Vector3(-0.5 + 0.5 * t, 0.55 if downed else 1.9, 0.0)
+	if _capsule != null and _shape_node != null:
+		_capsule.height = lerpf(1.8, 1.3, _crouch)
+		_shape_node.position = Vector3(_lean * 0.18, _capsule.height * 0.5, 0)
+	if _label != null:
+		_label.position.y = 2.08 - _crouch * 0.55

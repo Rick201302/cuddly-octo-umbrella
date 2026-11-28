@@ -1,0 +1,21 @@
+# 音效素材授权记录
+
+本项目 `audio/` 下新增的实录音效均来自可免费商用的公共素材库。下载日期统一为 2026-11-16。
+
+| 本地文件 | 原始页面 | 作者 | 许可 | 时长 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| `breath_heavy_real.wav` | https://opengameart.org/content/breathing-tired | mikeask | CC0 1.0 | 3.17 秒 | 原始 WAV（44.1 kHz / 16 bit / 立体声），单人跑后粗重喘息，无背景音乐与枪声。直链：https://opengameart.org/sites/default/files/breathing%20tired.wav |
+| `bullet_whiz_real_1.ogg` | https://freesound.org/people/modusmogulus/sounds/789222/ | modusmogulus | CC0 1.0 | 1.33 秒 | Freesound 公开预览 OGG（原始文件为 32 bit WAV）。作者用甩鞭实录的 fly-by 破空声，单独一声，无枪声/爆炸。预览直链：https://cdn.freesound.org/previews/789/789222_15956618-lq.ogg |
+| `heli_rotor_real.mp3` | https://freesound.org/people/qubodup/sounds/187681/ | qubodup | CC0 1.0 | 6.32 秒 | 军机旋翼循环声，作者从美国政府机构的公开视频提取（原视频属公有领域）。取的是 CDN HQ 预览 MP3（117 KB / 48 kHz 立体声），未取原始 FLAC（389 KB），随包体积增加约 0.12 MB。用于「直升机扫射」支援的掠过音，循环播放并跟随机体做距离衰减。下载日期 2026-11-22。 |
+
+## 许可说明
+
+- **CC0 1.0**（Creative Commons Zero）：作者放弃全部版权及相关权利，可商用、修改、再分发，无需署名。上表署名仅为来源追溯与致谢。
+- 两个文件均未从 YouTube、游戏拆包或影视片段提取，来源页面与许可在下载时已核对。
+
+## 未采用的候选
+
+- Freesound "Bullet_whiz.wav"（CGEffex，CC-BY 4.0）：2.54 秒，且由枪声/跳弹素材混合而成，含枪声，不符合“单独破空声”要求。
+- Freesound "Real Bullet Flyby Sound"（qubodup，CC0）：仅 0.08 秒，低于 0.2 秒下限，且描述含可闻人声。
+- Freesound "Futuristic Bullet Flyby - 5"（LiamG_SFX）：CC-BY-NC，禁止商用。
+- Pixabay "Bullet Flyby (5)"（FilmmakersManual / freesound_community）：许可合格，但页面直链受 403 保护、无法在无浏览器环境下取得文件，故未采用。

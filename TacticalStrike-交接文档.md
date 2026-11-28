@@ -1,0 +1,471 @@
+# TacticalStrike 交接文档（2026-11-17）
+
+> 给接手的新对话用。先读这一份，再读 `TacticalStrike/README.md` 和 `TacticalStrike/操作说明.md`。
+> 当前分支 `main`，最新提交以 `git log -1` 为准（本文正文写于功能提交 `38e9681` 之后；2026-11-19 由新接手会话增补，当时 HEAD 为 `d1923d0`）；项目在 `D:\deepseek\AI_NAS\TacticalStrike`。
+
+---
+
+## 0. 一句话状态
+
+纯 GDScript、Godot 4.7.2 的程序化废墟城镇战术 FPS：单机清剿 / 合作 / PVP / 死亡竞赛 / 训练场 / 新手教程。当前 **20 把枪**（主武器 17 + 手枪 3），插板/头盔/面罩/夜视/热成像/失血/隐藏血容量/负重/背包网格/局内换镜都已落地，能导出 Windows 单文件运行。
+
+最近三轮改动（本轮交接重点）：
+
+| 提交 | 内容 |
+|---|---|
+| `38e9681` | 后坐力改为 DATA 最终值并取消全局倍率；全枪价格按“单发伤害 + 后坐力”重排；新增 7.62×51 **FN FAL** 战斗步枪 |
+| `74fcac8` | 修复换匣后丢弹夹下标不同步（可能丢到已装填弹夹/刷弹）；2 件档空投补保底瞄具；补回归断言 |
+| `36d52af` | 备用瞄具携带 + 局内耗时换镜；弹夹装填关背包继续走条；弹夹/瞄具可丢弃；空投每箱保底瞄具 |
+
+更早的关键节点：`f47ff5c` 夜视/热成像合并到 N 键并移除 T；`b8ab026` 窗户改真开口、换弹减速与进度、背包网格随胸挂；`cc563f0` 黑狐小队 + AI 热成像透烟 + 投掷物扩展。
+
+---
+
+## 1. 环境与验证命令
+
+Godot：
+
+```powershell
+$godot = "D:\steam\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe"
+```
+
+**Godot 是 GUI 子系统程序，直接 `&` 调用不会等待，必须 `Start-Process -Wait`；开窗口前必须先跑 lint。** 解析失败时场景根节点没有脚本，Godot 会开一个空窗口，看起来像卡死。
+
+### 必跑
+
+```powershell
+# 1) 编译/解析检查（秒级）
+Start-Process $godot -ArgumentList "--headless","--path","D:\deepseek\AI_NAS\TacticalStrike",
+  "--log-file","dev\lint.log","res://dev/lint.tscn" -Wait
+# 预期：42 个脚本, 0 个失败
+
+# 2) 冒烟（约 2 分钟）
+Start-Process $godot -ArgumentList "--headless","--path","D:\deepseek\AI_NAS\TacticalStrike",
+  "--log-file","dev\smoke.log","res://dev/smoke.tscn" -Wait
+# 预期：SMOKE: 失败=0
+```
+
+注意：冒烟必须加载 `res://dev/smoke.tscn`，不是给主场景加 `--smoke`。项目没有处理 `--smoke` 参数，传错会一直运行主游戏（踩过）。
+
+### 按改动类型加跑
+
+```powershell
+# 背包/装填/换镜/血量去饱和
+Start-Process $godot -ArgumentList "--headless","--path","D:\deepseek\AI_NAS\TacticalStrike",
+  "--log-file","dev\inventory_check.log","res://dev/inventory_check.tscn" -Wait
+# 预期：INV: 通过
+
+# 训练场（靶子/射线/复位）
+... res://dev/training_check.tscn
+
+# 教程、UI/夜视、爬梯、AI 爬梯
+... res://dev/tutorial_check.tscn
+... res://dev/ui_check.tscn
+... res://dev/ladder_check.tscn
+... res://dev/ai_ladder_check.tscn
+```
+
+### 截图 / 导出
+
+```powershell
+# 截图（约 1–3 分钟，需要窗口）
+Start-Process $godot -ArgumentList "--path","D:\deepseek\AI_NAS\TacticalStrike",
+  "--log-file","dev\shot.log","res://dev/shot.tscn" -Wait
+
+# 导出（预设名带空格，整个参数必须加引号）
+Start-Process $godot -ArgumentList '--headless --path "D:\deepseek\AI_NAS\TacticalStrike" --export-release "Windows Desktop" "C:\Users\Laptop\Desktop\TacticalStrike\TacticalStrike.exe"' -Wait
+```
+
+导出产物：`C:\Users\Laptop\Desktop\TacticalStrike\TacticalStrike.exe`（约 189 MB）。**最新一次导出早于 `38e9681`，桌面包尚未包含本轮后坐/价格/FAL 改动；需要时重新导出。**
+
+---
+
+## 2. 项目规模与当前状态
+
+- `.gd` 文件：**56 个**（含 `dev/` 与 `.uid` 配对），约 **24,252 行**；lint 只扫项目脚本，当前 **42 个脚本，0 失败**。
+- 武器：**20 把**（主武器 17、手枪 3）。新增 FN FAL 后部署台、空投、存档、配装都按 id 自动覆盖。
+- 已验证：lint 通过；smoke `失败=0`；inventory_check `通过`；工作区干净（提交 `38e9681`）。
+- 未验证/未做：双端联机实测；最新导出的桌面 exe；可关闭窗户；完整实机一局（部署→交火→治疗打断→换弹→上楼→结算）。
+- 已知非致命噪音：启动时 `settings.cfg` 缺 `[input]` 段会刷一串 `Couldn't find section "input"`，是暂停菜单读旧配置的正常回退，不用修。
+
+---
+
+## 3. 数值与平衡（当前口径）
+
+### 伤害链
+
+实战伤害在 `WeaponController._fire()`：
+
+```
+Items.caliber_damage(caliber_id)
+× Loadout.ammo_damage_mult(ammo_type)
+× 枪管配件倍率
+× WeaponDef.damage_scale
+```
+
+`WeaponDef.damage` 只用于部署台展示，已按“单发合计”计算：霰弹 `12 × 1.2 × 9 = 129.6`，不是单颗 14。
+
+口径基础：5.56=45、5.45=42、7.62×39=60、7.62×51=75、7.62×54R=80、12.99mm=175、9mm=35、.45=40、4.6=28、12ga 单颗=12。头部 ×2.5。
+
+### 后坐力
+
+**`WeaponDefs.DATA.recoil` 就是最终每发相机冲量，`_make()` 不再乘任何全局倍率。** 想调后坐直接改 DATA 的一个数；不要再引入 `RECOIL_SCALE` 之类的隐藏倍率。水平方向另有 `recoil_h`（默认 0.12），只有 MK14 设成 0.30；`player.add_recoil()` 用枪械自己的系数随机甩镜头。后坐直接写进 `_pitch` 与身体朝向（`rotate_y`），没有自动回正；不要再恢复临时的 `_recoil_offset/_recoil_yaw` 衰减逻辑。
+
+| 类别 | 最终值 |
+|---|---|
+| 手枪 | 0.10~0.16（M9 0.12 / Glock 0.10 / M1911 0.16） |
+| SMG | 0.07~0.11（MP7 0.07 / MP5 0.09 / UMP45 0.11） |
+| 5.45/5.56 | 0.125~0.15（SCAR-L/G36C 0.125 / AK-74 0.13 / HK416 0.135 / M4A1 0.14 / M249 0.15） |
+| 7.62×39/×51 | 0.17~0.20（RPK 0.17 / MK14 0.18 / AKM/FAL/M110 0.20） |
+| 12ga | 0.32（Benelli M4） |
+| 7.62×54R | 0.34（SVD） |
+| 12.99mm | 0.42（AW50） |
+
+### 价格
+
+规则：先看单发总伤害（霰弹按 9 弹丸合计），伤害越高越贵；后坐越大越便宜；再按射程/4x/弹链/大弹匣/定位微调。规则注释在 `weapon_defs.gd` 顶部。
+
+当前梯度：
+
+```
+MP5 1800 < MP7 2000 < UMP45 2300 < M4A1 3300 < AK-74 3500
+< G36C 3700 < SCAR-L 3800 < M110 4600 < HK416/SVD 4800 < AKM 4900
+< Benelli M4 5200 < RPK 5500 < MK14 6200 < FN FAL 6600 < M249 7000 < AW50 8200
+```
+
+手枪：Glock 17 免费、M9 350、M1911A1 650。
+
+**改价格时同步检查 `airdrop_manager.gd` 的 `WEAPON_CHEAP_MAX=3500` / `WEAPON_MID_MAX=5000`**，否则空投 1/2/3 档的武器池会错位；smoke 的“空投时间解锁”用这两个常量做断言。
+
+### FN FAL
+
+| 字段 | 值 |
+|---|---|
+| id / 名称 | `fal` / FN FAL |
+| 口径 / 弹药 | 7.62×51mm / `ammo_m80` |
+| 伤害 | 120（75 × 1.60），自动 550 rpm |
+| 后坐 | 0.20 |
+| 弹匣 / 备弹 | 20 / 100 |
+| 射程 / 人机工效 | 500m / 0.9 |
+| 价格 | ¥6600 |
+| 默认瞄具 | `reddot_tube` |
+| 模型 | `style: rifle`，`len: 1.08`；`weapon_model.gd` 的 `_variant_details("fal")` 加长护木、提把、侧拉机柄、加长枪管/消焰器；枪口标记单独前移到 z=-0.62 |
+
+加新枪的完整清单见第 6 节。
+
+---
+
+## 4. 最近机制（避免重复实现）
+
+### 背包 / 弹匣 / 瞄具
+
+- 弹夹是背包网格物品卡，显示“枪型 + 余弹/容量”，已装填带 ●。
+- **装填状态在 `WeaponController`，不在 `InventoryUI`**：`begin_mag_fill()` + `_process` 推进；关背包继续走，HUD 底部显示进度/结果；中弹、弹夹被丢出、死亡会中断。
+- `_finish_reload()` 换匣后必须同步 `_loaded_mag_per_weapon[index]`；`drop_magazine()` 用这个下标保护“已装填的那只不能丢”。这是 `74fcac8` 修的高危问题，别再改回去。
+- 弹夹可以按 G 丢出，纸箱保留弹种/容量/余弹，F 拾取后 `add_magazine()` 原样装回。
+- 霰弹枪备弹存在 `WeaponController.reserve`，背包里由 `_refresh_grid()` 生成一张「散弹」卡；`drop_shells()` 整叠丢出、`add_shells()` 拾取后补回同型号枪，没带该枪时箱子留在原地。所有弹药掉落物共用小号长方形盒模型（`DroppedItem._build()` 的 `is_ammo` 分支）。
+- 霰弹枪**不提供额外散装弹药**：部署台 `_loose_cap()` 对 `shell_reload` 返回 0，备弹只能由「备弹」挡位（挡数 × 每挡 7 发）携带，避免同一把枪多带 60 多发。
+- 瞄具改为“部署台携带 + 局内更换”：`GameState.carried_optics`（最多 3 件、每件 0.35kg），部署台「装备」页勾选；打开背包点瞄具卡开始 2~4 秒更换，期间移速 ×0.55、不能开火/开镜；中弹、切枪、死亡或把目标镜丢出都会中断。换下的付费旧镜回包（`stash_optic()` 会把原厂付费镜补记为已拥有）。
+- 判断“枪上现在是什么镜”用 `GameState.effective_optic(weapon_id)`，不能只看 `get_attachment()`——AKM/SCAR/M249 等原厂镜没有写进 `attachments_by_weapon`。
+- 空投每箱保底一件瞄准镜，2 件档也一样；随机配件池已排除瞄具，避免重复。
+
+### 弹药 id / 武器槽位 / 背包网格
+
+- 弹药唯一来源是 `Items.AMMO_DEFS`；`Items.AMMO` 只剩旧 id 别名（`is_ammo`/`ammo_def` 兼容），`Items.all_ammo()` 不再返回别名。空投 `_ammo_loot()` 按穿甲/伤害分基础/进阶档，抽真实弹种；武器表、敌人掉落也已改用真实 id。
+- 弹药库存与弹匣统一使用真实弹种 id：`Items.canonical_ammo_id()` 把旧 id（`ammo_m43`）映射成 `ammo_762x39_m43`。`GameState.add_item/remove_item/item_count/set_item_count`、`_build_mags_for_slot`、`add_magazine`、`begin_mag_fill/load_mag_rounds/unload_mag_rounds` 都会归一化；读档后 `normalize_ammo_stacks()` 合并旧堆叠。新增掉落/配置时不要绕过这些入口直接写 `inventory`。
+- 捡枪时 `Player._loadout_slot_keys()` 会把压缩过的 `deployed_slot_keys` 补齐，大枪插入 large1/large2、手枪固定在 sidearm；`inventory_ui._slot_key_at()` 的兜底也按 `WeaponDef.slot` 判断。不要再用 `LOADOUT_KEYS[index]` 兜底，否则下标 2 的大枪会被显示成手枪。
+- 背包网格按胸挂给基准行数，`_refresh_grid()` 放不下时自动加行，`_grid` 放在 `ScrollContainer` 里；不要用截断卡片的方式"修复溢出"。
+
+### 任务时段 / 昼夜更替
+
+- `GameState.time_mode` 三态：`day` / `night` / `cycle`；`night_mode` 只表示当前实际昼夜。`set_time_mode()` 会把 cycle 重置为白天。
+- `cycle` 每 `main.TIME_CYCLE_SECONDS = 600` 秒切换一次；死亡竞赛默认 cycle，可在部署台改成固定时段。
+- 过渡由 `main._start_time_transition()` 驱动：提示 → `GameState.world_frozen=true` → 黑屏淡入（HUD `fade_time_curtain()`）→ 切换光照/路灯/敌人夜视装备 → 淡出 → 解冻。
+- 冻结由 `main._freeze_actors()` 统一处理：玩家 process/物理/输入、武器控制器、AI（客户端 AI 保持关闭）、空投计时、空中手雷的 `freeze` 与引信 Timer。不要改回 `get_tree().paused`，背包和部署台依赖暂停语义。
+- 右上角倒计时由 `Hud.set_time_cycle_countdown()` 显示；cycle 之外传 -1 隐藏。
+- 联机：主机在部署台改时段用 `Net.broadcast_world_time()`；轮换过渡用 `Net.broadcast_time_transition()` + 原有的 `broadcast_world_night()`。
+
+### 死亡竞赛掉落与死亡修复
+
+- 敌人 `_drop_loot()`：死亡竞赛固定保底少量散装弹（半梭左右），掉枪概率 `EnemyAgent.DM_LOOT_CHANCE = 0.08`，不可调；联机用世界种子 + `net_index` 做确定性判定，两端箱子一致。普通模式仍是必掉枪 + 两匣弹药。
+- 空投 `_ammo_loot()`：2/3 档有 20%/35% 概率抽高价旧表散装弹（M80 / 7N1 / M118LR），其余仍按价格档抽取。
+- **失血死亡必须把 `health` 归零**：`_die()` 现在同时清 `health/blood/bleeding`。否则 `is_alive()` 仍为真，下一帧 `_update_bleeding()` 会再次 `_die()`，造成每帧死亡、K/D 死亡数暴涨、每帧爆装复制随身枪（曾出现 100+ AKM）、复活计时被反复重置、鼠标停在 VISIBLE 导致能走不能转视角。
+- `main._on_player_died()` 增加 `_dm_respawn_timer >= 0` 防抖，同一帧重复信号不会重复爆装/重置计时。
+
+### 死亡竞赛敌对势力
+
+- 部署台势力按钮只对客户端禁用（`Net.online() and not multiplayer.is_server()`），主机可选。
+- 主机选择后写 `Net.world_faction`；部署确认时 `broadcast_world_params(..., faction)` 下发，客户端 `_on_world_params_changed()` 检测到派系变化后触发 `_rebuild_world()`，重新编敌人下标。单机仍走 `restart_squad()`。
+
+### 光学设备
+
+- 夜视/热成像一局只能佩戴一件；部署台买断 + 选择，运行时只有 **N** 键开关本局佩戴的那一件。T 键已删除。
+- 热成像只标敌人/联机对手，不标本地玩家的枪；低血量去饱和层在 NVG/热成像滤镜下面。
+- 部署台换/摘设备会清空 `optic_device`；不要恢复“按 N 自动换设备”的旧逻辑。
+
+### HP / 隐藏血容量
+
+- 左下角显示 HP；另有隐藏 `blood`（满 5000cc）。受伤 22cc/点，失血 110cc/秒，`blood<=0` 或 `health<=0` 死亡。
+- 血容量不显示数字，只让屏幕逐渐去饱和；血袋 8 秒回 1600cc，不回 HP；绷带部分止血，止血粉 2.8 秒全止。
+- 测试/调试用 `GameState.test_invincible`；`inventory_check` 会临时关掉无敌来触发“中弹打断”。
+
+### 地图 / 房间
+
+- 房屋二/三层窗户已改成真实开口（可向外射击），但**还没有“关窗/百叶窗”机制**；这是之前提出、目前仍未做的项。
+- 玩家可爬外挂钢梯上屋顶；AI 也已支持爬梯（`ai_ladder_check`）。
+- 换弹时移速 ×0.7；背包网格尺寸跟胸挂 `max_magazines()` 变化。
+
+### AI / 性能
+
+- 进楼/上楼统一走 `enemy._stair_climb_target(focus_pos)`：玩家同层在楼内时返回 `walk` 目标（走门进入），楼上走室内楼梯，屋顶走外挂钢梯（30m 内、3 秒冷却）。`_do_combat/_do_investigate/_do_search` 都按 `walk/ladder` 分派；搜索状态传 `last_seen_pos`，失去视线后也会进楼找人。
+
+- 派系：bandit / irregular / taliban / blackfox（噩梦黑狐小队：黑色装备、热成像、透烟、中远距离散布惩罚、全套战术）。
+- AI 会扔破片/烟雾/闪光/M68 碰炸，视情况选烟/闪/雷；热成像 AI 能穿烟但中远距离精度下降。
+- 性能：70m 外感知/GOAP 降频、导航目标缓存、小部件关阴影 + 140m 淡出；超过 10 个敌人的卡顿已缓解，但不是完整重写。
+
+---
+
+## 5. 代码地图
+
+| 文件 | 职责 |
+|---|---|
+| `scripts/main.gd` | 主场景组装、部署→任务切换、结算 |
+| `scripts/game/game_state.gd` | 全局状态：资金/库存/配件/携带瞄具/设备/部署配置/存档与联机状态 |
+| `scripts/game/items.gd` | 数据表：口径伤害、弹药、配件、头盔/面罩/耳机/胸挂、消耗品、弹匣容量、重量 |
+| `scripts/game/level_builder.gd` / `ruined_city_builder.gd` | 程序化房屋/街道/窗户/掩体/导航烘焙 |
+| `scripts/weapons/weapon_defs.gd` | 20 把枪的 DATA、最终后坐、价格、ERGO、默认瞄具 |
+| `scripts/weapons/weapon_controller.gd` | 开火/伤害、弹匣、换弹、ADS、倍镜、背包装填、局内换镜、丢弹夹 |
+| `scripts/weapons/weapon_model.gd` | 程序化枪模；`_variant_details()` 是各型号专属外形 |
+| `scripts/weapons/optics.gd` | 瞄具高度/倍率/窗口参数 |
+| `scripts/player/player.gd` | 移动/体力/失血/血容量/治疗/骨折/镜头后坐/拾取 |
+| `scripts/ui/inventory_ui.gd` | 背包网格、拖拽、弹夹卡、装填显示、瞄具卡、G 丢弃 |
+| `scripts/ui/deploy_screen.gd` | 部署台五页、武器/配件/护甲/设备/物资/备用瞄具/价格 |
+| `scripts/ui/hud.gd` | HP、隐藏血容量去饱和、夜视/热成像滤镜、装填/换镜条、设备 N |
+| `scripts/ui/tutorial.gd` / `pause_menu.gd` | 6 步教程 / 暂停与按键重绑 |
+| `scripts/ai/enemy.gd` / `squad.gd` / `factions.gd` | 敌人感知/GOAP/状态机/派系/黑狐/投掷/爬梯 |
+| `scripts/game/airdrop_manager.gd` | 死亡竞赛空投、保底瞄具、3500/5000 价格分档 |
+| `scripts/items/dropped_item.gd` | 地面纸箱：枪/弹夹/瞄具/物资拾取 |
+| `scripts/game/save_system.gd` | `user://save.json`，含弹匣/携带瞄具 |
+| `scripts/net/*` | ENet 双人局域网 MVP（未双端实测） |
+| `dev/*.tscn` | lint / smoke / inventory_check / training_check / ui_check / tutorial_check / ladder_check / ai_ladder_check / range_shot / shot |
+
+---
+
+## 6. 加枪 / 调平衡的步骤
+
+### 新增一把枪
+
+1. `weapon_defs.gd` 的 `DATA` 加条目（id、name、caliber、caliber_id、ammo、scale、rpm、fire_interval、mag、reserve、reload、hip、ads、**最终 recoil**、range、optic、style、len、sfx、price）。
+2. `ERGO` 加人机工效。
+3. `game_state.gd` 的 `DEFAULT_OPTICS` 加默认瞄具（如果希望开局就有）。
+4. `game_state.gd` 的 `WEAPON_IDS` 加 id（否则配件 `equip_attachment` 不认）。
+5. 新口径/新弹种：`items.gd` 的 `CALIBERS` / `AMMO` / `MAG_CAPS` / `ROUND_WEIGHT` 补表；`Loadout` 的弹种映射也要检查。
+6. 外形：`weapon_model.gd` 的 `_variant_details()` 加分支；如果是全新 style 才需要改 `_build_*`。
+7. `dev/smoke.gd` 加数值/模型断言；如果加的是新机制，补对应 `dev/*_check.tscn`。
+8. 文档：`README.md` 武器表、`操作说明.md`（如有新操作）、`TacticalStrike-开发现状与待办.txt` 或本文件。
+
+### 调后坐 / 价格
+
+- 后坐：垂直改 `DATA.recoil`，水平改 `DATA.recoil_h`（不写默认 0.12）；两者都是最终值。改完跑 smoke（M14/FAL 有断言）。
+- 价格：改 `DATA.price`；跨过 3500/5000 时同步 `airdrop_manager.gd` 的两个常量；更新 `weapon_defs.gd` 顶部价格注释、README/操作说明；如果 smoke 有价格断言，一起改。
+- 霰弹展示伤害自动按 pellets 合计，不要再改成单颗。
+
+---
+
+## 7. 未完成 / 下一步（按优先级）
+
+### P0 — 最影响“像个完整游戏”
+
+1. **给玩家一个“为什么打”的目标**：撤离点 / 任务目标 / 战利品 / 局外成长。当前只有清剿和击杀奖励，这是最大内容缺口。
+2. **可关闭窗户**：现在窗户是真开口，但没有百叶窗/窗扇交互与碰撞切换。之前明确提过，尚未实现。
+3. **实机跑一局完整流程**：部署 → 交火 → 治疗被打断 → 背包填弹 → 上楼 → 结算；重点看碰炸雷、AI 上楼、换镜中断、丢弹夹拾回。
+4. **双端联机实测**：主机 + 客户端，验证地图/敌人数同步、击杀差判胜、死亡掉包。
+
+### P1 — 补齐与打磨
+
+5. 自动测试：双人探头、连发节奏、弹匣交换边界、换镜/填弹死亡中断。
+6. AI 更“像真人”的深水区：当前是派系/战术/投掷/热成像/降频，不是完整行为重写；可继续补掩体协同、听觉、房间清理。
+7. 模型/骨骼动画/命中材质音效/环境音；当前全是程序化几何体 + 分段动画。
+8. 旧存档兼容：`extended_40/50/60` 已删除，旧档读到时回退标准容量；可做 id 映射到 `drum_45/60`。
+9. 最新提交后的 Windows 导出包（当前桌面包早于 `38e9681`）。
+
+### P2 — 可选
+
+10. 外部 CC0 模型/音效试点（先 1 个角色或 1 把枪，不做全量）。
+11. 联机/死亡竞赛更多边界（复活、无限资金、空投同步）。
+
+---
+
+## 8. 已知坑（改代码前先看）
+
+- **PowerShell 5.1 没有 `&&`**：用 `; if ($?) { ... }`。
+- **Godot 不等待**：必须 `Start-Process -Wait`；lint 不过不要开窗口。
+- **冒烟场景**：`res://dev/smoke.tscn`，不是 `--smoke` 参数。
+- **测试隔离**：`GameState.skip_save_load = true`；`inventory_check` 用 `test_invincible` 防止敌人枪击让装填/换镜随机中断；显式扣血前临时关无敌。
+- **后坐双倍缩放**：全局 `RECOIL_SCALE` 已删除；再加一层会让 DATA 数字和实战不符。
+- **弹匣下标**：`_finish_reload()` 换匣后同步 `_loaded_mag_per_weapon`；`drop_magazine()` 用这把下标保护已装填弹夹；非当前武器的下标删除后也要前移。
+- **原厂瞄具**：用 `effective_optic()`，不要只查配件槽。
+- **死亡状态**：`WeaponController._process` 在玩家死亡时会取消装填/换镜；否则 PVP 复活后会继续走条或卡在“正在换镜”。
+- **HUD 绘制顺序**：去饱和层在 NVG/热成像滤镜下面；热成像扫描组是 `enemies` + `remote_players`，不要加 `player`。
+- **经济**：先校验余额再应用装备；部署费由 `charge_deployment()` 统一收；部署时清散装弹，避免“退弹→重部署”刷弹。
+- **存档**：弹匣状态和 `carried_optics` 都要进存档；`reset_deathmatch_loadout()` 会清 `carried_optics`。
+- **测试污染**：测试写设备/存档要隔离，别把 `thermal=true` 写进本机 `devices.cfg`。
+- **配置噪音**：`settings.cfg` 的 `[input]` 缺失警告是旧配置回退，非致命；不要为此改输入系统。
+
+---
+
+## 9. 协作约定
+
+- 每次改动 commit + push；提交信息中文、一次改动一次提交。
+- 禁止 `git push --force`、禁止 `git reset --hard` 丢弃用户改动；改错用 `git revert`。
+- 大范围检索/独立排查优先交子代理并行，主会话只收结论。
+- 能复用现有系统就复用，不做无关重构；新增功能先给最小可验证版本。
+- 用户偏好：先给方案再动手；让 AI 自己选时直接决策并说明依据，不反复反问。
+
+---
+
+## 10. 文档索引
+
+- 系统总览与命令：`TacticalStrike/README.md`
+- 按键与玩法：`TacticalStrike/操作说明.md`
+- 本文件：`TacticalStrike-交接文档.md`（**当前接手以此为准**）
+- 历史详细记录：`TacticalStrike-开发现状与待办.txt`（保留历史，部分数字已过期）
+- 桌面历史整理：`C:\Users\Laptop\Desktop\TacticalStrike_对话整理\01_对话整理与项目全貌.md`
+- 原始对话：`...\02_对话原文（已去工具日志）.md`；不要打开原始 Cherry Studio 会话（约 52 MB 工具日志，客户端会卡死）。
+
+---
+
+### 新对话开场可直接这样说
+
+> 接手 D:\deepseek\AI_NAS\TacticalStrike，先读 `TacticalStrike-交接文档.md` 和 `README.md`，跑 lint + smoke 确认环境，然后按待办继续。最新提交以 `git log -1` 为准，最近功能提交是 38e9681。
+
+---
+
+## 11. 2026-11-19 接手增补（HEAD `d1923d0`）
+
+### 11.1 基线实测
+
+接手时实际执行了这两条（不是读旧日志）：
+
+```powershell
+Start-Process $godot -ArgumentList "--headless","--path","D:\deepseek\AI_NAS\TacticalStrike","--log-file","dev\lint.log","res://dev/lint.tscn" -Wait
+Start-Process $godot -ArgumentList "--headless","--path","D:\deepseek\AI_NAS\TacticalStrike","--log-file","dev\smoke.log","res://dev/smoke.tscn" -Wait
+```
+
+结果：`LINT: 51 个脚本, 0 个失败`、`SMOKE: 失败=0`。工作区干净（仅未跟踪 `MAP_EDITOR.bat.lnk`），`main` 与 `origin/main` 同步，无未推送提交。
+
+桌面包已按 `38e9681` 之后的代码重新导出：`C:\Users\Laptop\Desktop\TacticalStrike\TacticalStrike.exe`（189,724,376 字节，导出耗时约 5 秒，走缓存）。
+
+### 11.2 本文正文遗漏的提交（11-17 之后，共 32 个）
+
+| 分组 | 提交 |
+|---|---|
+| 弹药/武器重构 | `b43f5d6` 弹药改为真实弹种单一来源；`8c8fa0e` 新增每枪 `recoil_h`；`a158aba` 后坐不再回正 |
+| 修 bug | `30612f6` 失血死亡无限循环/爆装复制；`1972884` 捡枪占手枪位、背包溢出扩行 |
+| 瓦片地图体系 | `6b6160f` 瓦片库 + 地图存储；`3e9a838` main 接入 GridMapBuilder；`06a893c` 编辑器；`d1b7afe` bat；`bcc5d43` 矮墙/共面闪烁；`ba45fb0` 多存档命名删除；`9e75f8a` 小物件 + 墙体变体（60 种）；`ed7fefe` 三张预设图 + 锚点改占格中心 |
+| 建筑预制件 | `ddc386a` 建筑工坊；`8e31054` 两段式删除 + 室内物件；`a89e7d4` 0.5 米精细模式 |
+| 肢体血量 | `d79f87e` 玩家隐藏肢体血；`b101928` 摔落扣腿血；`b15f793` 敌人接入 |
+| 调试/协作 | `21f5aaa` 无限体力/移速/隐身；`d1923d0` commit 后不自动 push；`6183fc1` revert 掉 Kenney GLB 枪模试点 |
+
+### 11.3 文档现状
+
+- `README.md` 已新增「## 地图编辑器与建筑工坊」整节（60 种瓦片分类、两个编辑器的完整键位、多格瓦片锚点规则、建筑工坊产出与引用限制、三张预设图、游戏内选用路径、8 条编辑器已知限制），并在「已知限制」补了 3 条。
+- `操作说明.md` 已新增「## 自定义地图」（玩家视角，无编辑器键位）。
+- 桌面目录里那份 `操作说明.md` 曾经是 11-16 的旧版（3.4 KB），已用工程内版本覆盖。
+
+### 11.4 导演模式（本轮已把 Phase B 落地）
+
+**现在：任务行动可玩、有界面开关、有冒烟断言。** 本轮改动：
+
+| 文件 | 改了什么 |
+|---|---|
+| `scripts/game/mission_director.gd` | Phase B 实现：目标落地（play_bounds 采样 + 向下射线 + 拒 `y>2` 与头顶无净空）、`clear_area` 自动判定、`intel` 按住 F 走条（中弹/松手/走开重来）、必做完成→撤离区、驻留 12.5 秒→`mission_ended(true)`、标记物（地面圆盘 + 细光柱；撤离区用 16 根短立柱围圈） |
+| `scripts/ui/deploy_screen.gd` | 「任务」页新增「任务行动」开关（清剿模式 / 任务行动），联机·PVP·死亡竞赛·训练场锁死 |
+| `scripts/ui/hud.gd` | 新增 `set_mission_panel()`（左上目标列表）、`set_mission_hint()`（准星下方交互提示）、`set_mission_timer()`（撤离倒计时） |
+| `scripts/player/player.gd` | 新增 `mission_interacting`，交互时移速 ×0.25 |
+| `scripts/main.gd` | 接 `mission_ended` → `_settle(true, time_bonus, "撤离成功")`；任务进行中 `_on_squad_cleared` 直接返回（杀光不再抢先结算） |
+| `dev/smoke.gd` | 新增 5 条断言：目标类型表 / 启动与目标落地 / 遭遇导演接线 / 撤离闭环 / 中止复位 |
+| `dev/mission_shot.tscn` + `.gd` | 新增视觉检查：部署台、光柱、按住 F 提示、撤离区四张图 |
+
+本轮自检：lint `51 个脚本, 0 个失败`；smoke `失败=0`（含新增 5 条）；截图 `dev/mission_*.png` 实看确认。
+
+**已知缺口（Phase C/D）**：另外 8 种目标类型（防守/拆除/营救/侦察……）只声明未取用；遭遇导演仍不派兵；任务行动不存档（每次进部署台自己选）；目标点只在 `play_bounds` 内采样，可能落在空地中央而缺少掩体上下文。
+
+<details><summary>接手时的情况（历史记录）</summary>
+
+Phase A 的四次提交（`995978c` / `314beef` / `a504be5` / `db53775`）只搭了骨架：
+
+- `mission_director.start()` 第一道门是 `if not GameState.mission_op: return false`（`mission_director.gd:43`），而 `GameState.mission_op` 声明为 `false` 后**全仓没有任何赋值点**，部署台也没有入口 → `mission_director._process()`（空实现）与 `encounter_director._process()`（空实现）从未跑过。
+- 但 `main.gd` 侧的门控链已经通了：`_on_deployed`(`:496`) → `_request_mission_begin`(`:620`) → `mission_director.start()` → `mission_started` 信号 → `encounter_director._on_mission_started`。导演的 `level/player/squad/hud` 引用由 `main.gd:203,208,591-595` 全程维护。
+- 也就是说：**在部署台加一个开关把 `mission_op` 置 true，启动链就活了**，剩下的缺口全在目标落地/交互/撤离/结算这些「玩法侧」。
+
+落地需要的现成 API（已核实，可直接用）：
+
+| 需求 | 现成实现 |
+|---|---|
+| 补刷敌人 | 无公开 API，需照抄 `squad.gd:219-235`（先设 `faction_id` 再 `add_child`，然后 `configure`）；注意 `Squad._cleared` 是锁存的（`squad.gd:1428-1433`），补刷不会二次触发 `cleared`；`all_dead()` 在空列表时返回 false |
+| 击杀/清空通知 | Enemy 无 signal，靠 `main._poll_kills()`（`main.gd:394-405`）轮询；Squad 只有 `cleared` / `leader_killed` |
+| 选合法地面点 | 照抄 `airdrop_manager._find_drop_point()`（`airdrop_manager.gd:83-117`）：play_bounds 采样 + 从 y=60 打射线 + 拒绝 y>2 |
+| 按住走条 | 照抄 `weapon_controller._update_mag_fill()`（`:1942-1969`）的三条中断条件（目标消失/死亡/掉血） |
+| 交互键 | `project.godot` 已有 `interact` = F，暂停菜单可重绑（`pause_menu.gd:22`），目前只有 `player._try_pick_up()` 在用 |
+| 结算 | `main._settle(cleared)`（`main.gd:995`）→ `GameState.settle_mission(cleared, time_bonus)`（`:349`，`time_bonus` 目前写死 0）；`_settled` 锁存，整局只跑一次 |
+| 部署台开关 | 照抄 `_build_faction_section`（`deploy_screen.gd:537`）+ `_on_faction`，插在 `match _tab` 的 `"mission"` 分支 |
+
+</details>
+
+
+### 11.5 冒烟测试审查结论
+
+`dev/smoke.gd` 是一条 1870 行的单函数、119 处手写 `failures += 1`、`assert(` 零次，主要问题：
+
+1. **失败只能在最后一行看到**（`smoke.gd:1863`）。`_ready()` 是协程，中途任何运行时错误会静默终止，`失败=0` 不打印、`quit()` 不执行。
+2. **守卫缺 else，断言会静默跳过**：29 处 `if player` / `if squad` / `if level`，例：`smoke.gd:231` 一旦为假，紧邻的 4 条弹匣断言全部不执行且不计失败。
+3. **状态互相污染**：`test_invincible` 在 `:1246` 关掉后，后 600 行都在非无敌下跑；`:1622` 把 34 种弹药灌进库存且从不清空（日志里「阵亡爆装备 5 -> 32 件」就是残留）；`:1645` 把玩家配装永久改成 akm/ar15/pistol；`:1560` 直接写本机教程标记。
+4. **随机性未固定**：`LevelBuilder.forced_seed`（`level_builder.gd:84`）存在但 smoke 从不设置；空投断言带概率成分。
+
+覆盖缺口（全部零断言）：瓦片地图 / `grid_map_builder` / `map_store` / 三张预设图 / 建筑预制件 / 任务导演 / 遭遇导演 / `mission_defs` / 调试面板三个开关。另外 `dev/*.gd` 本身不被 lint 扫描（`lint.gd:20` 只扫 `res://scripts`）。
+
+### 11.6 新发现的两个缺陷（未修，已记档）
+
+1. **自定义建筑的楼梯元数据恒为零点**：`tile_kit.building_meta()` 对所有瓦片恒返回 `stair`/`stair_top = Vector3.ZERO`（`tile_kit.gd:104-105`），`building_kit.build()` 同样（`building_kit.gd:63-64`），尽管 `house_2story` 真的建了 8 级楼梯（`tile_kit.gd:650-661`）。后果：AI 不会爬这两类建筑里的楼梯，smoke 的楼梯/AI 上楼循环遇到 ZERO 就 `continue`（`smoke.gd:1155-1158`）。
+2. **精细物件掩体点重复**：`grid_map_builder._build_fine()` 对所有墙/门/窗无条件追加 4 个掩体点（`grid_map_builder.gd:167-190`），道具还会被 `_kit.build()` 再追加一次，导致掩体点重复计数、AI 掩体评分被抬高。
+
+### 11.7 下一步（按本次接手确定的顺序）
+
+1. 冒烟补断言：已落地任务/遭遇导演的 5 条；剩下未覆盖：瓦片地图 / `grid_map_builder` / `map_store` / 三张预设图 / 建筑预制件 / 调试面板三开关。修 11.6 的两条缺陷。
+2. 导演模式 Phase C：按 `mission_defs.gd` 的 `phase: "C"` 逐步放开另外 8 种目标（先做 `destroy` / `sabotage`，它们只需要一个可破坏标记物）。
+3. 导演模式 Phase D：遭遇导演按任务进度补刷增援（新增敌人不定胜负，胜负仍由任务目标决定）。
+
+三个已定的取舍：`mission_op` **不写存档**（与 `time_mode`/`map_size` 一致，避免上次开了忘关）；目标点用**射线选点**（照抄 `_find_drop_point`）；遭遇导演增援**不定胜负**（不动 `Squad._cleared` 的锁存语义）。
+
+### 11.7.1 预设地图扩充（2026-11-19 第二轮）
+
+新增 4 张现实原型预设，共 7 张：
+
+| 文件 | 原型 | 尺寸 | 空间逻辑 |
+|---|---|---|---|
+| `摩加迪沙巷战.json` | 1993 索马里街区 | 80×80 m | 窄巷迷宫（三纵两横）+ 密集 4×4 棚屋，路口全部有车堆 |
+| `普里皮亚季板楼.json` | 切尔诺贝利疏散城 | 104×104 m | 4 排 24 m 长板楼行列对齐，广场完全开阔 |
+| `港口集装箱堆场.json` | 吉布提/鹿特丹码头 | 88×88 m | 「2 格箱 + 1 格通道」周期格网，无垂直空间 |
+| `中西部主街.json` | 美国小镇 Main Street | 104×72 m | 线性主街 + 连续店面立面 + 人行道 |
+
+工程化配套：
+
+- `tools/gen_presets.py`：四张图的生成器。**所有坐标都用格坐标表达**（fine 层由 `world()` 换算），手写米数会被 `_check()` 抦下来（已抦过两次越界）。街道/广场/玩家出生格走 `no_build` 强制禁建；生成后自动复刻敌人出生点算法并打印可刷点数与距离。想调密度改脚本重跑，不要手改 JSON。
+- `dev/map_check.tscn`：逐张构建全部预设，断言导航面 > 0、掩体点非空、敌出生点 ≥ 8、玩家出生点在图内且未被占、瓦片 id 全部合法。补上了「预设图零断言」的缺口。
+- `dev/map_shot.tscn`：俯视截图，每张图一张 `dev/map_shot_<序号>.png`。
+
+顺手修的真 bug（单独提交）：`grid_map_builder._set_enemy_spawns()` 以前只算距离，**不检查格子上有没有建筑**，敌人会生成在墙里卡住（旧三张预设同样中招）。现在 build() 时用 `_mark_blocked()` / `_mark_fine_blocked()` 记录禁刷格，取样时跳过；小图四角兜底也会先检查。
+
+### 11.7.2 自定义地图的围墙 / 配色 / 路灯（2026-11-19 第三轮）
+
+- **边界围墙**：`GridMapBuilder._add_boundary_walls(half_x, half_z)` 在 `play_bounds` 外圈围 8 m 一段的墙，三种材质交替、高度 3.6/4.2/4.6 m 错落。墙不占布局格，不影响敌人出生点与 `_bake()`；段宽不整除时用 `offset_x/offset_z` 居中，避免最后一段探出地图角。屋顶高度可能高于墙，跳出去靠 `BoundaryGuard` 的 15 秒越界惩罚兜底。
+- **房屋配色**：`TileKit.HOUSE_WALL_COLORS`（6 色）+ `house_wall_color(pos)` 按格坐标哈希取色，`_house_shell()` 的墙/地坪/顶板、`house_8x4` 隔墙、`house_awning` 橱窗墙都走这条路。确定性、无随机数。注意 `var h := abs(...)` 会被 `absi` 之外的类型推断成 Variant —— lint 把这条警告当错误，必须写 `var h: int = absi(...)`。
+- **路灯接入昼夜**：`tile_props._light_pole()` 以前给 `OmniLight3D` 写死 `light_energy = 1.2` 且不进组，所以自定义图的路灯白天也亮、夜里不受 `apply_time_of_day()` 管理。现在灯与灯头分别进 `street_lights` / `street_light_heads` 组，`night_energy` meta = 1.2，初始灭。
+- **夜视诊断**：新增 `dev/night_check.tscn`。实测自定义图夜间 `ambient=0.09 / sun=0.08 / exposure=0.98`，设 `GameState.optic_device` 后变 `ambient=0.9 / sun=1.2 / exposure=1.08` —— **环境重渲染本身在自定义图上是生效的**，若玩家反馈"夜视没用"要先分清是「按 N 无反应（没佩戴设备）」还是「画面没变亮」。
+
+开发坑：同一进程内 `queue_free()` 一张 GridMapBuilder 地图后立刻建下一张，TileKit 加载 `textures/hq/*.jpg` 会报 `Parameter "mem" is null`。批量拍图时改为隐藏而不是释放。
+
+### 11.8 测试污染注意
+
+`dev/*.log` 和 `dev/*.png` 是每次自检/截图的产物，会被 `git status` 看到但已在 `.gitignore` 里；不要为了「干净」去提交它们。
