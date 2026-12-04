@@ -23,6 +23,7 @@ Sfx="*res://scripts/audio/sfx.gd"
 Support="*res://scripts/combat/support_director.gd"
 Net="*res://scripts/net/net_manager.gd"
 GameState="*res://scripts/game/game_state.gd"
+GpuBoot="*res://scripts/game/gpu_boot.gd"
 SaveSystem="*res://scripts/game/save_system.gd"
 HitFx="*res://scripts/combat/hit_fx.gd"
 InventoryUI="*res://scripts/ui/inventory_ui.gd"
@@ -145,8 +146,30 @@ inventory={
 
 [rendering]
 
+; 必须走 Forward+ / Vulkan：SDFGI、SSIL、体积雾都只在 Forward+ 下存在。
+; 显式写死而不是靠默认值，导出模板升级后不会被悄悄改回 Compatibility。
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="mobile"
+rendering_device/driver="vulkan"
+rendering_device/driver.windows="vulkan"
+rendering_device/fallback_to_d3d12=true
 textures/default_filters/anisotropic_filtering_level=3
-anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d=0
+; 8bit 天空渐变会有色带，去色带几乎不花钱。
+anti_aliasing/quality/use_debanding=true
 environment/defaults/default_clear_color=Color(0.05, 0.06, 0.07, 1)
-anti_aliasing/quality/screen_space_aa=1
+anti_aliasing/quality/screen_space_aa=0
 anti_aliasing/quality/use_taa=true
+; 阴影质量基线：4096 的方向光 shadow map + PCF13 软阴影。
+; 级联数/距离由 LightControl 按「设置 → 阴影」在运行时调。
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
+lights_and_shadows/positional_shadow/atlas_size=4096
+lights_and_shadows/positional_shadow/atlas_16_bits=false
+; 屏幕空间环境光遮蔽 / 间接光：高精度采样，配合 LightControl 的开关使用。
+environment/ssao/quality=2
+environment/ssil/quality=1
+environment/screen_space_reflection/roughness_quality=1
+; SDFGI 探针射线：4 级级联下用中档，够填满 140 米街区又不至于让 1660Ti 掉到 30fps。
+global_illumination/sdfgi/probe_ray_count=1
+global_illumination/sdfgi/frames_to_converge=3

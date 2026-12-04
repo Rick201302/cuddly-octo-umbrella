@@ -22,6 +22,10 @@ signal world_params_changed(map_id: String, map_size: String, enemy_count: int,
 	win_gap: int, respawn: float, faction: String)
 ## PVP/死亡竞赛分出胜负。所有端显示同一个获胜者。
 signal match_over(winner_id: int, kills: int, gap: int)
+## 联机 PVP 小局结算（主机权威）；所有端走同一个显示路径。
+signal round_result(payload: Dictionary)
+## 联机 PVP 下一小局开始；所有端按同一份配装/出生点复位。
+signal round_begin(index: int, payload: Dictionary)
 ## 玩家阵亡掉落：所有端按同一份清单生成本地箱子。
 signal death_loot_spawned(pos: Vector3, items: Array)
 ## 主机受理了一次支援呼叫：客户端据此做纯视觉复刻（不结算伤害）。
@@ -67,8 +71,19 @@ var world_map_size := "medium"
 var world_enemy_count := -1
 var world_win_gap := 10
 var world_respawn := 5.0
-## PVP/死亡竞赛计分：peer id -> {"kills": int, "deaths": int}，主机权威。
+## PVP/死亡竞赛计分：peer id -> {"kills","deaths","assists","damage","taken"}，主机权威。
+## assists/damage/taken 只做统计与结算展示，不参与胜负判定。
 var scores: Dictionary = {}
+## 目标胜场：主机在部署台确定，_sync_world 与 broadcast_win_target 下发给客户端。
+var world_target_wins := 3
+## 最后一次造成伤害的来源（助攻候选）；last_attacker_id 是击杀归属。
+var last_attacker_prev_id := 0
+## 最近一次小局包（begin/result），后加入或晚部署的客户端请求补发。
+var round_state_kind := ""
+var round_state_payload: Dictionary = {}
+## 客户端提交的下一小局配装：peer id -> {"weapon_ids": Array, "slot_keys": Array}。
+## 主机校验后才写入；非法提交直接丢弃（该端沿用上一局）。
+var next_loadouts: Dictionary = {}
 ## 最近一次直升机机体状态；客户端复刻时读它做插值。
 var heli_last_pos := Vector3.ZERO
 var heli_last_yaw := 0.0
@@ -110,8 +125,12 @@ func host(port: int = PORT, mode: String = "coop") -> Error:
 	world_enemy_count = GameState.enemy_count_override
 	world_win_gap = GameState.win_kill_gap
 	world_respawn = GameState.respawn_time
-	scores = {1: {"kills": 0, "deaths": 0}}
+	world_target_wins = clampi(GameState.match_target_wins, 1, 99)
+	scores = {1: _blank_score()}
 	player_slot = 0
+	round_state_kind = ""
+	round_state_payload.clear()
+	next_loadouts.clear()
 	# 房主没有"准备"按钮：开始行动就是房主的态度，所以开局判定的名单里先放上自己。
 	# 之前房主永远不在 deploy_ready 里，all_ready 恒为假，"开始行动"永久禁用。
 	deploy_ready = [1]
@@ -142,6 +161,12 @@ func leave() -> void:
 	_peer_slots.clear()
 	host_runtime_ready = false
 	match_running = false
+	round_state_kind = ""
+	round_state_payload.clear()
+	next_loadouts.clear()
+	# 小局序号属于单场比赛：退出/重开时必须归零，否则下一场的第 1 局会因"旧包"被丢弃。
+	GameState.round_index = 0
+	GameState.team_wins.clear()
 	deploy_ready.clear()
 	peer_names.clear()
 	player_slot = 0
@@ -165,7 +190,8 @@ func local_id() -> int:
 @rpc("authority", "call_remote", "reliable")
 func _sync_world(seed_value: int, faction: String, slot: int, mode: String,
 		night := false, map_size := "medium", enemy_count := -1,
-		win_gap := 10, respawn := 5.0, time_mode := "day", map_id := "ruined") -> void:
+		win_gap := 10, respawn := 5.0, time_mode := "day", map_id := "ruined",
+		win_target := 3) -> void:
 	world_seed = seed_value
 	world_faction = faction
 	player_slot = clampi(slot, 0, MAX_PLAYERS - 1)
@@ -178,6 +204,9 @@ func _sync_world(seed_value: int, faction: String, slot: int, mode: String,
 	world_enemy_count = enemy_count
 	world_win_gap = win_gap
 	world_respawn = respawn
+	world_target_wins = clampi(win_target, 1, 99)
+	# 客户端只读：目标胜场由主机下发，UI 不允许本地改。
+	GameState.match_target_wins = world_target_wins
 	seed_ready.emit()
 
 
@@ -227,17 +256,37 @@ func broadcast_time_transition(next_night: bool) -> void:
 ## 合作与 PVP 都允许友伤，不做开关；amount=0 表示这一发被护甲挡下，也会打断治疗。
 @rpc("any_peer", "call_remote", "reliable")
 func apply_player_damage(amount: float, part: String,
-		ammo_id := "", armor_part := "") -> void:
+		ammo_id := "", armor_part := "", ai_source := false) -> void:
 	var sender := multiplayer.get_remote_sender_id()
 	if sender == 0:
 		return
-	last_attacker_id = sender
-	last_attacker_msec = Time.get_ticks_msec()
+	if ai_source:
+		# 敌人开枪打中联机队友：伤害照常结算，但击杀/伤害统计不能记到主机玩家头上，
+		# 否则合作模式里"AI 打死的人"全成了房主的战绩。留空 = 环境击杀。
+		last_attacker_id = 0
+		last_attacker_prev_id = 0
+		last_attacker_msec = 0
+	else:
+		if sender != last_attacker_id:
+			last_attacker_prev_id = last_attacker_id
+		last_attacker_id = sender
+		last_attacker_msec = Time.get_ticks_msec()
 	# 数值做一次上限钳制：旧客户端/异常包不能一发打出天文数字。
 	var safe_amount := clampf(amount, 0.0, 500.0)
 	var player = get_tree().get_first_node_in_group("player")
 	if player != null and player.has_method("take_hit"):
+		# 只记录实际扣掉的血量（护甲挡下时 take_hit 不扣血，差值就是 0）。
+		var hp_before := float(player.get("health"))
+		var downed_before := float(player.get("downed_hp"))
 		player.take_hit(safe_amount, part, ammo_id, armor_part)
+		# 只统计真正掉下去的 HP / 倒地血，不把按倍率流失的血容量算成伤害。
+		var lost := (hp_before - float(player.get("health"))) 			+ (downed_before - float(player.get("downed_hp")))
+		var dealt := int(round(maxf(lost, 0.0)))
+		if dealt > 0 and not ai_source:
+			if multiplayer.is_server():
+				_host_add_damage(sender, multiplayer.get_unique_id(), dealt)
+			else:
+				_host_add_damage.rpc_id(1, sender, multiplayer.get_unique_id(), dealt)
 
 
 ## 本地玩家死亡时调用：把击杀归属交给主机累计，再广播给所有端。
@@ -245,27 +294,62 @@ func report_death(killer_id: int) -> void:
 	if not online():
 		return
 	# 超过 8 秒的旧攻击者视为环境死亡，避免失血/摔死算到上一个射击者头上。
+	var assist_id := last_attacker_prev_id
 	if Time.get_ticks_msec() - last_attacker_msec > 8000:
 		killer_id = 0
+		assist_id = 0
+	var victim_id := multiplayer.get_unique_id()
+	# 助攻只认"最后一个不同来源"；和击杀者/自己相同就不算。
+	if assist_id == killer_id or assist_id == victim_id or assist_id == 0:
+		assist_id = 0
 	if multiplayer.is_server():
-		_host_report_death(multiplayer.get_unique_id(), killer_id)
+		_host_report_death(victim_id, killer_id, assist_id)
 	else:
-		_host_report_death.rpc_id(1, multiplayer.get_unique_id(), killer_id)
+		_host_report_death.rpc_id(1, victim_id, killer_id, assist_id)
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _host_report_death(victim_id: int, killer_id: int) -> void:
+func _host_report_death(victim_id: int, killer_id: int, assist_id := 0) -> void:
 	if not multiplayer.is_server():
 		return
-	if not scores.has(victim_id):
-		scores[victim_id] = {"kills": 0, "deaths": 0}
+	_ensure_score(victim_id)
 	scores[victim_id]["deaths"] = int(scores[victim_id].get("deaths", 0)) + 1
 	if killer_id != 0 and killer_id != victim_id:
-		if not scores.has(killer_id):
-			scores[killer_id] = {"kills": 0, "deaths": 0}
+		_ensure_score(killer_id)
 		scores[killer_id]["kills"] = int(scores[killer_id].get("kills", 0)) + 1
+	if assist_id != 0 and assist_id != victim_id and assist_id != killer_id:
+		_ensure_score(assist_id)
+		scores[assist_id]["assists"] = int(scores[assist_id].get("assists", 0)) + 1
 	_recv_scores.rpc(scores)
 	_recv_scores(scores)
+
+
+## 受击端上报"实际扣血"；主机只累加统计，不参与任何伤害结算。
+@rpc("any_peer", "call_remote", "reliable")
+func _host_add_damage(attacker_id: int, victim_id: int, amount: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var safe := clampi(amount, 0, 500)
+	if safe <= 0 or attacker_id == 0:
+		return
+	_ensure_score(attacker_id)
+	_ensure_score(victim_id)
+	scores[attacker_id]["damage"] = int(scores[attacker_id].get("damage", 0)) + safe
+	scores[victim_id]["taken"] = int(scores[victim_id].get("taken", 0)) + safe
+
+
+func _blank_score() -> Dictionary:
+	return {"kills": 0, "deaths": 0, "assists": 0, "damage": 0, "taken": 0}
+
+
+func _ensure_score(peer_id: int) -> void:
+	if not scores.has(peer_id):
+		scores[peer_id] = _blank_score()
+	else:
+		# 向后兼容旧存档/旧包：缺的统计字段补 0。
+		for key in ["kills", "deaths", "assists", "damage", "taken"]:
+			if not scores[peer_id].has(key):
+				scores[peer_id][key] = 0
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -325,6 +409,184 @@ func broadcast_match_over(winner_id: int, kills: int, gap: int) -> void:
 @rpc("authority", "call_remote", "reliable")
 func _recv_match_over(winner_id: int, kills: int, gap: int) -> void:
 	match_over.emit(winner_id, kills, gap)
+
+
+## ---- 联机 PVP 小局 ----
+## 目标胜场由主机下发；客户端只读写入 GameState。
+@rpc("authority", "call_remote", "reliable")
+func _recv_win_target(target: int) -> void:
+	world_target_wins = clampi(target, 1, 99)
+	GameState.match_target_wins = world_target_wins
+
+
+func broadcast_win_target(target: int) -> void:
+	world_target_wins = clampi(target, 1, 99)
+	GameState.match_target_wins = world_target_wins
+	if online() and multiplayer.is_server():
+		_recv_win_target.rpc(world_target_wins)
+
+
+func slot_of(peer_id: int) -> int:
+	if peer_id == 1:
+		return 0
+	return int(_peer_slots.get(peer_id, 0))
+
+
+## 主机把整份计分发一遍（小局开始/结算时对齐客户端统计）。
+func broadcast_scores() -> void:
+	if online() and multiplayer.is_server():
+		_recv_scores.rpc(scores)
+		_recv_scores(scores)
+
+
+func broadcast_round_begin(index: int, payload: Dictionary) -> void:
+	GameState.round_index = index
+	if payload.has("team_wins"):
+		GameState.team_wins = (payload["team_wins"] as Dictionary).duplicate(true)
+	payload["kind"] = "begin"
+	payload["round_index"] = index
+	round_state_kind = "begin"
+	round_state_payload = payload.duplicate(true)
+	round_begin.emit(index, payload)
+	if online() and multiplayer.is_server():
+		_recv_round_begin.rpc(index, payload)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_round_begin(index: int, payload: Dictionary) -> void:
+	# 旧包直接丢弃：小局序号只前进不后退。
+	if index < GameState.round_index:
+		return
+	GameState.round_index = index
+	if payload.has("team_wins"):
+		GameState.team_wins = (payload["team_wins"] as Dictionary).duplicate(true)
+	round_state_kind = "begin"
+	round_state_payload = payload.duplicate(true)
+	round_begin.emit(index, payload)
+
+
+func broadcast_round_result(payload: Dictionary) -> void:
+	var index := int(payload.get("round_index", GameState.round_index))
+	GameState.round_index = maxi(index, GameState.round_index)
+	if payload.has("team_wins"):
+		GameState.team_wins = (payload["team_wins"] as Dictionary).duplicate(true)
+	payload["kind"] = "result"
+	round_state_kind = "result"
+	round_state_payload = payload.duplicate(true)
+	round_result.emit(payload)
+	if online() and multiplayer.is_server():
+		_recv_round_result.rpc(payload)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_round_result(payload: Dictionary) -> void:
+	var index := int(payload.get("round_index", 0))
+	if index < GameState.round_index:
+		return
+	GameState.round_index = index
+	if payload.has("team_wins"):
+		GameState.team_wins = (payload["team_wins"] as Dictionary).duplicate(true)
+	round_state_kind = "result"
+	round_state_payload = payload.duplicate(true)
+	round_result.emit(payload)
+
+
+## 晚部署/后加入的客户端向主机要最近一局状态（begin 或 result）。
+func request_round_state() -> void:
+	if online() and multiplayer.is_client():
+		_host_request_round_state.rpc_id(1)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _host_request_round_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	if round_state_kind == "result":
+		_recv_round_result.rpc_id(sender, round_state_payload)
+	elif round_state_kind == "begin":
+		_recv_round_begin.rpc_id(sender, int(round_state_payload.get("round_index", 0)),
+			round_state_payload)
+
+
+## 客户端结算阶段提交下一局配装；主机校验失败就丢弃（沿用上一局）。
+## attachments: wid -> {slot: aid}，由结算面板写入 GameState.next_round_attachments。
+## 配件必须跟武器一起提交：主机手里没有别人的存档字典，只能就着提交内容校验。
+func submit_next_loadout(weapon_ids: Array, slot_keys: Array,
+		attachments: Dictionary = {}) -> void:
+	if online() and multiplayer.is_client():
+		_host_submit_loadout.rpc_id(1, weapon_ids, slot_keys, attachments)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _host_submit_loadout(weapon_ids: Array, slot_keys: Array,
+		attachments: Dictionary = {}) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	var checked := validate_loadout(weapon_ids, slot_keys, attachments)
+	if checked.is_empty():
+		next_loadouts.erase(sender)
+	else:
+		next_loadouts[sender] = checked
+
+
+## 主机端校验：武器在白名单、槽位合法且不重复、配件存在且能装。
+## attachments 是提交方自己带来的"下一局覆盖"（wid -> {slot: aid}）。以前这里读主机
+## 自己的 attachments_by_weapon，等于用别人的配装去校验别人，客户端换过的配件既没被
+## 校验过，还可能被主机的无关条目顶掉。现在只校验提交内容，缺省则不校验配件。
+func validate_loadout(weapon_ids: Array, slot_keys: Array,
+		attachments: Dictionary = {}) -> Dictionary:
+	if weapon_ids.is_empty() or weapon_ids.size() > 3:
+		return {}
+	if slot_keys.size() != weapon_ids.size():
+		return {}
+	var valid_slots := ["large1", "large2", "sidearm"]
+	var used := {}
+	var out_ids: Array[String] = []
+	var out_keys: Array[String] = []
+	for i in weapon_ids.size():
+		var wid := String(weapon_ids[i])
+		var key := String(slot_keys[i])
+		if not GameState.WEAPON_IDS.has(wid):
+			return {}
+		if not valid_slots.has(key) or used.has(key):
+			return {}
+		used[key] = true
+		out_ids.append(wid)
+		out_keys.append(key)
+		var map: Dictionary = attachments.get(wid, {})
+		if typeof(map) != TYPE_DICTIONARY:
+			return {}
+		for slot in map.keys():
+			var aid := String(map[slot])
+			if aid == "":
+				continue
+			var slot_name := String(slot)
+			if not Items.SLOTS.has(slot_name):
+				return {}
+			if Items.attachment(aid).is_empty():
+				return {}
+			if not Items.attachment_allowed(aid, wid, slot_name):
+				return {}
+	# 不在提交配装里的枪，其配件条目直接丢掉，避免给别人装上一把没带的枪的配件。
+	var out_attach := {}
+	for raw_wid in attachments.keys():
+		var wid2 := String(raw_wid)
+		if out_ids.has(wid2):
+			out_attach[wid2] = attachments[raw_wid]
+	return {"weapon_ids": out_ids, "slot_keys": out_keys, "attachments": out_attach}
+
+
+## 主机结算时取走本局提交，并清空，避免下一局复用旧数据。
+func take_next_loadouts() -> Dictionary:
+	var out := next_loadouts.duplicate(true)
+	next_loadouts.clear()
+	return out
 
 
 ## 阵亡者的客户端把背包清单广播给所有人，各端在相同位置生成箱子。
@@ -577,12 +839,13 @@ func _on_peer_connected(id: int) -> void:
 		_peer_slots[id] = slot
 		rpc_id(id, "_sync_world", world_seed, world_faction, slot, game_mode,
 			world_night, world_map_size, world_enemy_count,
-			world_win_gap, world_respawn, world_time_mode, world_map_id)
+			world_win_gap, world_respawn, world_time_mode, world_map_id,
+			world_target_wins)
 		# 对局已经在跑：后加入的人跳过部署界面，直接进战场。
 		if match_running:
 			rpc_id(id, "_recv_start_match")
 		if not scores.has(id):
-			scores[id] = {"kills": 0, "deaths": 0}
+			scores[id] = _blank_score()
 		_recv_scores.rpc(scores)
 	peer_joined.emit(id)
 

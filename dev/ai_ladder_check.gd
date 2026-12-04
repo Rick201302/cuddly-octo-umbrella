@@ -6,9 +6,6 @@ extends Node
 
 func _ready() -> void:
 	GameState.skip_save_load = true
-	var tutorial_script := preload("res://scripts/ui/tutorial.gd")
-	var tutorial_was_seen: bool = tutorial_script.has_seen()
-	tutorial_script.set_seen(true)
 	var main = load("res://scenes/main.tscn").instantiate()
 	add_child(main)
 	await get_tree().create_timer(2.0).timeout
@@ -28,7 +25,6 @@ func _ready() -> void:
 				break
 	if building.is_empty() or squad == null or player == null or squad.enemies.is_empty():
 		print("AI_LADDER: FAIL (没有梯子/敌人)")
-		tutorial_script.set_seen(tutorial_was_seen)
 		get_tree().quit(1)
 		return
 
@@ -68,5 +64,4 @@ func _ready() -> void:
 	get_viewport().get_texture().get_image().save_png("res://dev/ai_ladder.png")
 	var ok := peak >= top.y - 1.0
 	print("AI_LADDER: peak=%.2f top=%.2f %s" % [peak, top.y, "OK" if ok else "FAIL"])
-	tutorial_script.set_seen(tutorial_was_seen)
 	get_tree().quit(0 if ok else 1)

@@ -1,0 +1,32 @@
+{
+	"version": 2,
+	"cell": 4.0,
+	"cols": 20,
+	"rows": 16,
+	"origin": [-40.0, 0.0, -32.0],
+	"expand": {"x": 1, "z": 1},
+	"player_spawn": [0.0, 0.1, 26.0],
+	"fixed": [
+		{"uid": "fix_001", "id": "house_8x8", "x": 4, "y": 3, "w": 2, "d": 2, "rot": 0},
+		{"uid": "fix_002", "id": "house_2story", "x": 14, "y": 10, "w": 1, "d": 1, "rot": 1}
+	],
+	"rules": [
+		{"type": "ground", "id": "ground_asphalt"},
+		{"type": "road", "id": "ground_concrete", "axis": "x", "at": -1, "span": 2},
+		{"type": "perimeter", "id": "wall_concrete", "gate": true}
+	],
+	"tiles": [
+		{"id": "container", "x": 8, "y": 10, "rot": 0},
+		{"id": "sandbag", "x": 10, "y": 4, "rot": 0},
+		{"id": "crates", "x": 6, "y": 12, "rot": 0},
+		{"id": "car_wreck", "x": 12, "y": 5, "rot": 1},
+		{"id": "barricade", "x": 9, "y": 11, "rot": 0},
+		{"id": "light_pole", "x": 2, "y": 6, "rot": 0},
+		{"id": "light_pole", "x": 17, "y": 9, "rot": 0}
+	],
+	"buildings": [],
+	"fine": [
+		{"kind": "prop", "id": "crates", "x": 10.5, "z": 20.0, "rot": 0},
+		{"kind": "wall", "x": -12.0, "z": 6.0, "rot": 0, "len": 3.0, "h": 1.2, "mat": "brick", "door": false, "window": false}
+	]
+}

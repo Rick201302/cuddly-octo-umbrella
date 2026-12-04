@@ -9,7 +9,6 @@ const TrainingRangeBuilderScript := preload("res://scripts/game/training_range_b
 const BoundaryGuardScript := preload("res://scripts/game/boundary_guard.gd")
 const AirdropManagerScript := preload("res://scripts/game/airdrop_manager.gd")
 const DroppedItemScript := preload("res://scripts/items/dropped_item.gd")
-const TutorialLayerScript := preload("res://scripts/ui/tutorial.gd")
 const MissionDirectorScript := preload("res://scripts/game/mission_director.gd")
 const EncounterDirectorScript := preload("res://scripts/game/encounter_director.gd")
 const GridMapBuilderScript := preload("res://scripts/game/grid_map_builder.gd")
@@ -17,7 +16,12 @@ const MapStoreScript := preload("res://scripts/game/map_store.gd")
 const TerminalOverlayScript := preload("res://scripts/ui/terminal_overlay.gd")
 ## 远郊长街的预设名（assets/maps/presets/远郊长街.json，tools/gen_presets.py 生成）。
 const LONGSTREET_PRESET := "远郊长街"
+const Ind04GenScript := preload("res://scripts/maps/ind04_gen.gd")
 const TerminalPropScript := preload("res://scripts/game/terminal_prop.gd")
+const CampaignTutorialScript := preload("res://scripts/game/campaign_tutorial.gd")
+const CampaignAllyScript := preload("res://scripts/game/campaign_ally.gd")
+const MatchFlowScript := preload("res://scripts/game/match_flow.gd")
+const RoundResultScript := preload("res://scripts/ui/round_result.gd")
 
 var level: LevelBuilder
 var player: Player
@@ -35,13 +39,15 @@ var _sun: DirectionalLight3D
 var net_runtime: Node
 ## PVP：不生成敌人小队，部署后把玩家放到所选出生点。
 var _pvp := false
-## 训练场：平坦射击区 + 钢靶，无敌人、不收费、不弹教程。
+## 训练场：平坦射击区 + 钢靶，无敌人、不收费。
 var _training := false
 # 训练场是无限资金，离开时把设备解锁与余额还原，避免在靶场里白嫖永久设备。
 var _training_devices: Dictionary = {}
 var _training_credits := 0
 var _training_equipped := ""
 var _training_optic := ""
+# 训练场里换镜/装配件同样会改"已拥有"清单，离开时一并还原，否则靶场装过的镜会留进正式存档。
+var _training_armory: Dictionary = {}
 ## 死亡竞赛：有少量敌人，同时玩家互相为敌。
 var _deathmatch := false
 ## 玩家之间是否互相造成伤害（PVP/死亡竞赛）。
@@ -54,10 +60,6 @@ var _dm_respawn_timer := -1.0
 ## 死亡竞赛空投调度器；部署完成后才启动计时。
 ## 不写 AirdropManager 类型：新脚本首次编译前编辑器类缓存里还没有该类名。
 var airdrop: Node
-## 新手教程层：单机首次部署时创建，完成或跳过后自毁。
-var tutorial: Node
-## 本局是否是教程局：不生成敌人、不扣部署费，教程结束直接回大厅。
-var _tutorial_pending := false
 ## 夜视/热成像是否正把环境强制成白天，用于只在实际切换时重设环境。
 var _optic_day_applied := false
 ## 昼夜更替：任务时段选 cycle 时每 10 分钟切一次，过渡期间黑屏并冻结全场。
@@ -70,6 +72,18 @@ var _cycle_active := false
 var _time_transition_active := false
 ## 对局已分出胜负，停止重生与再次判定。
 var _match_over := false
+## 联机 PVP 连续小局状态机（只有 online + pvp 时创建）。
+var match_flow: Node = null
+## 小局结算/开场期间锁住玩家操作，避免结算阶段还能开枪改写比分。
+var _round_locked := false
+## 部署确认是否已经完成：客户端可能比主机晚进图，小局开场包要等部署完再应用。
+var _deploy_done := false
+## 小局结算面板（10 秒后自毁），同一时刻只留一块。
+var _round_panel: Control = null
+## 小局开场 3 秒准备的令牌：新一局/结算到来时自增，旧协程自行退出。
+var _ready_token := 0
+## 战役章节教学提示；只在战役关卡里创建，结算时停掉。
+var _campaign_tutorial: Node = null
 
 # 已计奖的敌人 instance id，保证同一名敌人只结算一次击杀奖励。
 var _counted_kills: Dictionary = {}
@@ -99,6 +113,11 @@ func _ready() -> void:
 		_training_credits = GameState.credits
 		_training_equipped = GameState.equipped_device
 		_training_optic = GameState.optic_device
+		_training_armory = {
+			"attachments": GameState.equipped_attachments.duplicate(),
+			"carried_optics": GameState.carried_optics.duplicate(),
+			"by_weapon": GameState.attachments_by_weapon.duplicate(true),
+		}
 	_player_vs_player = _pvp or _deathmatch
 	# PVP 默认纯玩家对抗（0 敌人），死亡竞赛默认少量敌人；在第一次建图前就定好，
 	# 避免部署台确认时因为 -1 -> 0/4 的默认值多做一次全图重建。
@@ -107,12 +126,6 @@ func _ready() -> void:
 	if _deathmatch and GameState.enemy_count_override < 0:
 		GameState.enemy_count_override = 4
 	_has_enemies = GameState.enemy_count_override != 0 and not _training
-	# 第一次单人进入且没看过教程：这一局不生成敌人，教程结束后直接回大厅。
-	_tutorial_pending = not online and not _player_vs_player and not _deathmatch \
-		and not _training and DisplayServer.get_name() != "headless" \
-		and not TutorialLayerScript.has_seen()
-	if _tutorial_pending:
-		_has_enemies = false
 	# PVP/死亡竞赛/训练场资金无限；联机设置由主机广播，单机恢复普通经济。
 	GameState.infinite_funds = _player_vs_player or _training
 	Net.scores_changed.connect(_check_win_condition)
@@ -158,6 +171,8 @@ func _ready() -> void:
 	# 冒烟/自动测试跑在 headless 下，不读本地存档，避免测试状态被玩家进度覆盖。
 	# 联机对局同样不读档：队友的存档不能覆盖本机的单机进度。
 	if not online and DisplayServer.get_name() != "headless" and not GameState.skip_save_load:
+		# 先对齐到最近写过的槽再读，否则玩家存在 2/3 号槽的进度会被 1 号槽覆盖。
+		SaveSystem.ensure_slot()
 		SaveSystem.load()
 	GameState.begin_mission()
 
@@ -229,6 +244,15 @@ func _ready() -> void:
 	add_child(encounter_director)
 	encounter_director.setup(level, player, squad, mission_director)
 
+	# 联机 PVP：必须在 DeployScreen.setup() 之前建好，headless 下部署是同步完成的。
+	if _pvp:
+		match_flow = MatchFlowScript.new()
+		match_flow.name = "MatchFlow"
+		add_child(match_flow)
+		match_flow.setup(self, player)
+		match_flow.round_result.connect(_on_pvp_round_result)
+		match_flow.round_begin.connect(_on_pvp_round_begin)
+
 	var pause_menu := PauseMenu.new()
 	pause_menu.name = "PauseMenu"
 	add_child(pause_menu)
@@ -248,7 +272,7 @@ func _ready() -> void:
 	# 导航烘焙完成后 AI 才能寻路，这里等一帧再启动。
 	await get_tree().process_frame
 	# 纯 PVP 不生成敌人；合作与死亡竞赛都要激活小队。
-	if _has_enemies and not _tutorial_pending:
+	if _has_enemies:
 		squad.activate()
 	if Net.online():
 		_setup_net()
@@ -332,12 +356,16 @@ func _setup_environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 1.0
+	# 反射也走天空：金属枪身、车窗、水面才有天光颜色，而不是引擎默认的灰底。
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.fog_enabled = true
 	# 雾色跟地平线同色：远处街区"退进天空"，而不是糊一层独立的灰。
 	env.fog_light_color = Color(0.72, 0.78, 0.86)
 	env.fog_density = 0.006
 	# 空气透视：雾色跟地平线同色，远处街区"退进天空"，而不是糊一层独立的灰。
 	env.fog_aerial_perspective = 0.35
+	# 太阳方向的散射：逆光时雾会亮成暖色，是"有太阳"最直观的证据。
+	env.fog_sun_scatter = 0.25
 	# 不做高度雾：贴地那层会把近处路面洗成一片奶白，实测噪点就在 10 米内。
 	env.fog_height = 10.0
 	env.fog_height_density = 0.0
@@ -355,7 +383,11 @@ func _setup_environment() -> void:
 	env.ssao_intensity = 2.0
 	env.ssao_power = 1.6
 	env.ssao_detail = 0.6
-	# 不做屏幕空间间接光（SSIL）：实测收益不到 1/255，却吃掉约三成帧率，划不来。
+	# 环境光遮蔽只压间接光，不要连受光面一起压：否则白天也像阴天。
+	env.ssao_light_affect = 0.18
+	# 边缘锐一点，接触阴影不会糊成一圈灰。
+	env.ssao_sharpness = 0.98
+	# 不做屏幕空间间接光（SSIL）默认为关，由画质/光影选项打开。
 	env.ssr_enabled = true
 	env.ssr_max_steps = 64
 	env.ssr_fade_in = 0.1
@@ -367,6 +399,8 @@ func _setup_environment() -> void:
 	env.glow_hdr_threshold = 1.15
 	env.glow_hdr_scale = 1.8
 	env.glow_hdr_luminance_cap = 8.0
+	# 屏幕混合的高光扩散更接近镜头光晕；加法混合会让整盏路灯糊成一个白球。
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.adjustment_enabled = true
 	env.adjustment_brightness = 1.0
 	env.adjustment_contrast = 1.1
@@ -377,18 +411,21 @@ func _setup_environment() -> void:
 	# SDFGI 与 SSIL 默认关，由 LightControl 按画质档打开：程序化关卡没法烘焙光照贴图，
 	# SDFGI 是唯一能给"楼影里的间接光、墙根的颜色溢出"的东西，但它也是最贵的一档。
 	env.sdfgi_enabled = false
-	env.sdfgi_use_occlusion = false
+	# 遮挡体让楼体真的挡住反弹光，否则室内会被室外天光"漏"进来，暗部发灰。
+	env.sdfgi_use_occlusion = true
 	env.sdfgi_cascades = 4
-	env.sdfgi_min_cell_size = 0.25
-	env.sdfgi_max_distance = 120.0
-	env.sdfgi_bounce_feedback = 0.55
+	# 0.2m 的探针间距：程序化楼体最小构件（窗框、女儿墙）约 0.4m，再粗就漏光。
+	env.sdfgi_min_cell_size = 0.2
+	env.sdfgi_max_distance = 140.0
+	env.sdfgi_bounce_feedback = 0.6
 	env.sdfgi_read_sky_light = true
-	env.sdfgi_energy = 1.2
-	env.sdfgi_normal_bias = 1.1
-	env.sdfgi_probe_bias = 1.1
+	env.sdfgi_energy = 1.25
+	env.sdfgi_normal_bias = 1.0
+	env.sdfgi_probe_bias = 1.0
 	env.ssil_enabled = false
-	env.ssil_radius = 4.0
-	env.ssil_intensity = 0.9
+	env.ssil_radius = 5.0
+	env.ssil_intensity = 1.0
+	env.ssil_normal_rejection = 1.0
 	# 体积雾基线：以前只有夜里调过密度，白天一直是引擎默认的浓雾。
 	# 这里给一层"看得见空气"的薄雾，太阳斜射时能出光柱，但不糊近处路面。
 	env.volumetric_fog_density = 0.02
@@ -405,7 +442,7 @@ func _setup_environment() -> void:
 	_sun.light_color = SUN_COLOR_DAY
 	_sun.light_angular_distance = SUN_ANGULAR_DISTANCE
 	_sun.shadow_enabled = true
-	# 四级级联 + 180m：近处 8m 一级管接触阴影，最远 180m 兜住楼影。
+	# 四级级联 + 220m：近处 8m 一级管接触阴影，最远 220m 兜住楼影。
 	# 原来的单级正交把整张 288m 地图塞进一张 shadow map，近处必然锯齿、爬行、随相机抖动。
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	_sun.directional_shadow_split_1 = 0.05
@@ -413,14 +450,14 @@ func _setup_environment() -> void:
 	_sun.directional_shadow_split_3 = 0.32
 	_sun.directional_shadow_blend_splits = true
 	_sun.directional_shadow_fade_start = 0.9
-	_sun.directional_shadow_max_distance = 180.0
+	_sun.directional_shadow_max_distance = 220.0
 	# 半影模糊：真实阳光的阴影边缘是软的，硬切边是"廉价感"最大的来源。
-	_sun.shadow_blur = 1.2
+	# 0.9 是高档基线（设置页「阴影」可以往柔里调）；再大近处接触阴影会烂成一片。
+	_sun.shadow_blur = 0.9
 	_sun.shadow_opacity = 1.0
-	_sun.shadow_bias = 0.03
+	_sun.shadow_bias = 0.02
 	# 原 1.5 的法线偏移会让投影与物体脱开（箱子像浮在半空），1.0 是漏光与脱开的平衡点。
 	_sun.shadow_normal_bias = 1.0
-	_sun.shadow_blur = 1.1
 	add_child(_sun)
 	# 曝光基准写进环境：HUD 的夜视/热像档位跟着它走，避免两边各写死一个数。
 	env.set_meta("day_exposure", EXPOSURE_DAY)
@@ -451,6 +488,8 @@ func apply_time_of_day() -> void:
 		env.fog_light_color = Color(0.03, 0.04, 0.07)
 		env.fog_light_energy = 1.2
 		env.fog_sky_affect = 0.15
+		# 夜里没有太阳散射，雾只靠月光和环境色，散射设 0 才不会凭空发亮。
+		env.fog_sun_scatter = 0.0
 		env.volumetric_fog_density = 0.0015
 		env.tonemap_exposure = EXPOSURE_NIGHT
 		_sun.rotation_degrees = SUN_ROTATION_NIGHT
@@ -468,6 +507,8 @@ func apply_time_of_day() -> void:
 		env.fog_light_color = Color(0.58, 0.62, 0.66)
 		env.fog_light_energy = 1.0
 		env.fog_sky_affect = 0.3
+		# 白天逆光时雾被太阳染暖：光柱与远景的层次全靠这一项。
+		env.fog_sun_scatter = 0.25
 		env.volumetric_fog_density = 0.0008
 		env.tonemap_exposure = EXPOSURE_DAY
 		_sun.rotation_degrees = SUN_ROTATION_DAY
@@ -552,6 +593,9 @@ func _poll_kills() -> void:
 			continue
 		if enemy.is_dead():
 			_counted_kills[id] = true
+			# 战役友军击杀：_die 已经跳过结算，这里是兜底轮询，不能把同一具尸体再算一次。
+			if enemy.has_meta("campaign_ally_kill"):
+				continue
 			GameState.on_enemy_killed(String(enemy.kind), Vector3.ZERO, id)
 			# 单人死亡竞赛：本地记分，不经过 Net.scores。
 			if _deathmatch and not Net.online():
@@ -569,9 +613,8 @@ func restart_squad() -> void:
 	# 联机时敌人列表必须与主机下标严格一致，部署台换派系也不能在本地重建。
 	if Net.online():
 		return
-	# 教程局不生成敌人，respawn() 会绕过 activate 直接建敌人节点，这里一起挡住。
-	# 训练场同理：改派系不该在靶场里刷出一队敌人。
-	if _tutorial_pending or _training:
+	# 训练场不生成敌人：改派系不该在靶场里刷出一队敌人。
+	if _training:
 		return
 	# 玩家没改派系就不重建，省掉一次全队销毁重生成。
 	if _last_faction == GameState.faction_id:
@@ -581,12 +624,72 @@ func restart_squad() -> void:
 	_counted_kills.clear()
 
 
+## 战役第 4 章：Boss 小队是精确编制（1 Boss + 3 护卫），额外 14 名塔利班
+## 用运行时补刷挂进同一个 Squad。补刷会按 Squad.faction_id 取模板，所以临时切换派系。
+## 用 meta 防重复：_on_deployed 只跑一次，但世界重建后 Squad 是新节点，需要重新补。
+func _spawn_campaign_extras() -> void:
+	if not GameState.campaign_active() or squad == null or level == null:
+		return
+	var ch: Dictionary = GameState.campaign_chapter()
+	var count := int(ch.get("extra_count", 0))
+	if count <= 0 or squad.has_meta("campaign_extras"):
+		return
+	var spawns := level.enemy_spawns
+	if spawns.is_empty():
+		return
+	squad.set_meta("campaign_extras", true)
+	var old_faction := squad.faction_id
+	squad.faction_id = String(ch.get("extra_faction", "taliban"))
+	for i in count:
+		var idx := (i * 5 + 3) % spawns.size()
+		var tries := 0
+		while player != null and spawns[idx].distance_to(player.global_position) < 30.0 \
+				and tries < spawns.size():
+			idx = (idx + 1) % spawns.size()
+			tries += 1
+		squad.add_enemy("rifleman", spawns[idx])
+	squad.faction_id = old_faction
+
+
+## 战役友军：第 1 章配两名无敌 AI 跟随玩家、自己开枪，负责大部分击杀。
+func _spawn_campaign_allies() -> void:
+	if not GameState.campaign_active() or player == null or squad == null:
+		return
+	var count := int(GameState.campaign_chapter().get("allies", 0))
+	if count <= 0 or not get_tree().get_nodes_in_group("campaign_allies").is_empty():
+		return
+	var basis := Basis(Vector3.UP, player.global_rotation.y)
+	for i in count:
+		var ally := CampaignAllyScript.new()
+		ally.slot = i
+		add_child(ally)
+		var side := -1.0 if i % 2 == 0 else 1.0
+		ally.global_position = player.global_position + basis * Vector3(side * 1.8, 0.1, 2.4)
+		ally.bind(player, squad, i)
+
+
+## 战役教学：按章节 tips 的秒数弹横幅，只提示一次。
+func _start_campaign_tutorial() -> void:
+	if hud == null or not GameState.campaign_active():
+		return
+	if _campaign_tutorial == null or not is_instance_valid(_campaign_tutorial):
+		_campaign_tutorial = CampaignTutorialScript.new()
+		_campaign_tutorial.name = "CampaignTutorial"
+		add_child(_campaign_tutorial)
+	_campaign_tutorial.setup(hud, GameState.campaign.tips())
+
+
 ## 配置台关闭后收费。钱不够时不扣款，只提示，避免部署流程被旧界面卡住。
 func _on_deployed() -> void:
+	_deploy_done = true
+	# 部署刚把医疗库存覆盖成这一趟的携带量：起搏器充能跟着刷新。
+	# 顺序必须在 DeployScreen._deploy() 的 set_item_count 之后，这里正是那一刻。
+	if player != null and player.has_method("refresh_defib"):
+		player.refresh_defib()
 	# 新一局从这里算起：一个 Main 场景实例只跑一局（_settled 置位后不复位；
 	# deployed 只在 DeployScreen.setup() 确认部署时发一次，open() 也只有 setup 调），
 	# 而「重开」一律是新场景（阵亡/清剿后按 R → reload_current_scene，
-	# 教程结束、比分结束 → 回大厅再进），所以必然再走一遍本函数。
+	# 比分结束 → 回大厅再进），所以必然再走一遍本函数。
 	# 支援冷却存在 autoload Support 的 _player_cooldown 里，是 Time.get_ticks_msec()
 	# 的绝对时间戳，autoload 不随场景重载销毁，不清就会把上一局的冷却带进新局。
 	# 只清本地：冷却两端各自计时（support_director.request_support 里不替别人算），
@@ -594,9 +697,12 @@ func _on_deployed() -> void:
 	# 防御式调用：reset_cooldowns() 可能还没落地，缺了也不能让部署流程炸掉。
 	if Support.has_method("reset_cooldowns"):
 		Support.reset_cooldowns()
+	# 本局呼叫次数（每小局限次）同样存在 autoload 里，不随场景重载销毁。
+	# PvP 由 match_flow 在每个小局开始时复位，单机没有小局概念，这里就是它的"新一局"。
+	if Support.has_method("reset_round_uses"):
+		Support.reset_round_uses()
 	# 地图大小/敌人数是建图参数：单机和联机主机改了都要重建；联机客户端跟主机广播。
-	var new_has_enemies := GameState.enemy_count_override != 0 \
-		and not _tutorial_pending and not _training
+	var new_has_enemies := GameState.enemy_count_override != 0 and not _training
 	# 训练场的地图是固定的，部署台改地图大小/敌人数也不重建。
 	# 联机时地图种类由主机定；客户端在部署确认这里跟上，别再用大厅里写死的 ruined。
 	# 顺序不能反：指纹要用最终的地图种类算，否则客户端永远按 ruined 判重建。
@@ -633,7 +739,6 @@ func _on_deployed() -> void:
 	if squad != null and _has_enemies:
 		squad.apply_night_gear(GameState.night_mode)
 	_apply_time_cycle_setting()
-	_maybe_start_tutorial()
 	if _player_vs_player:
 		_apply_pvp_spawn()
 	if _deathmatch:
@@ -647,18 +752,31 @@ func _on_deployed() -> void:
 		return
 	if _pvp:
 		# PVP 无限资金，不扣部署费；复活与胜负由 Net.scores 驱动。
+		# 目标胜场由房主在部署台设置：主机广播，客户端只读。
+		if Net.online() and multiplayer.is_server():
+			Net.broadcast_win_target(GameState.match_target_wins)
+		if match_flow != null:
+			if Net.online() and multiplayer.is_server():
+				match_flow.begin_series()
+			else:
+				# 客户端本地的小局序号也归零，新一场的第 1 局才不会被当成旧包丢掉。
+				GameState.round_index = 0
+				match_flow.request_state()
 		if hud:
-			hud.show_banner("玩家对抗 — 击杀差达到 %d 即获胜" % GameState.win_kill_gap, 4.0)
+			hud.show_banner("玩家对抗 — 目标 %d 胜 ｜ 单局分差 %d" % [
+				GameState.match_target_wins, GameState.win_kill_gap], 4.0)
 		return
 	# 训练场不收费：只练枪，不计经济也不计任务。
 	if _training:
 		if hud:
 			hud.show_banner("训练场 — 自由练习，不扣费用", 3.0)
 		return
-	# 教程局不收费：玩家只是走一遍操作流程，结束后直接回大厅。
-	if _tutorial_pending:
-		if hud:
-			hud.show_banner("新手教程 — 本次不扣部署费", 3.0)
+	# 战役：固定配装、免部署费、免军械库门禁。额外敌人与教学提示必须在任务开始前就位。
+	if GameState.campaign_active():
+		_spawn_campaign_extras()
+		_spawn_campaign_allies()
+		_start_campaign_tutorial()
+		_request_mission_begin()
 		return
 	var cost := GameState.deployment_cost()
 	if GameState.charge_deployment():
@@ -673,23 +791,6 @@ func _on_deployed() -> void:
 	_request_mission_begin()
 
 
-## 单机首次部署时挂新手教程；联机、PVP、死亡竞赛和 headless 测试都不弹。
-func _maybe_start_tutorial() -> void:
-	if not _tutorial_pending:
-		return
-	if tutorial == null or not is_instance_valid(tutorial):
-		tutorial = TutorialLayerScript.new()
-		tutorial.name = "Tutorial"
-		add_child(tutorial)
-		tutorial.finished.connect(_on_tutorial_finished)
-	tutorial.start(player)
-
-
-## 教程完成或跳过都回主菜单；教程局没有敌人，也没有扣部署费。
-func _on_tutorial_finished(_skipped: bool) -> void:
-	_return_to_lobby()
-
-
 ## 离开训练场时还原无限资金期间的余额与设备解锁（buy_device 本身不写盘，
 ## 这里再兜一层，避免同一进程里接着开正常任务时把靶场白嫖的设备带进去）。
 func _exit_tree() -> void:
@@ -700,6 +801,10 @@ func _exit_tree() -> void:
 	GameState.credits = _training_credits
 	GameState.equipped_device = _training_equipped
 	GameState.optic_device = _training_optic
+	if not _training_armory.is_empty():
+		GameState.equipped_attachments.assign(_training_armory.get("attachments", []))
+		GameState.carried_optics.assign(_training_armory.get("carried_optics", []))
+		GameState.attachments_by_weapon = _training_armory.get("by_weapon", {})
 	GameState.training_range = false
 
 
@@ -724,6 +829,13 @@ func _make_level() -> LevelBuilder:
 		return grid
 	# 远郊长街：固定 32×64 格（128×256 米）的荒漠长图，和临城共用同一套瓦片建图。
 	# 尺寸写死在预设里，所以部署台的「地图大小」对它无效（UI 会置灰）。
+	# 废弃工厂：随工程分发的固定尺寸预设，直接走常规地图列表，不占自定义图下拉。
+	if GameState.map_id == "ind04":
+		# 废弃工厂不再读固定 JSON：按部署台选的「地图大小」现场生成
+		# 瓦片底图 + 模块化房间，三张尺寸共用同一套区域/门/楼梯规则。
+		var factory_grid := GridMapBuilderScript.new()
+		factory_grid.configure(Ind04GenScript.new().build(GameState.map_size))
+		return factory_grid
 	if GameState.map_id == "longstreet":
 		var longstreet := MapStoreScript.load_named(LONGSTREET_PRESET)
 		if not longstreet.is_empty():
@@ -754,6 +866,8 @@ func _district_fingerprint() -> String:
 		return GameState.map_size
 	if GameState.map_id == "longstreet":
 		return "longstreet"
+	if GameState.map_id == "ind04":
+		return "ind04:" + GameState.map_size
 	return "ruined"
 
 
@@ -782,7 +896,7 @@ func _rebuild_world() -> void:
 	squad.setup(level, player)
 	squad.cleared.connect(_on_squad_cleared)
 	squad.boss_killed.connect(_on_boss_killed)
-	if _has_enemies and not _tutorial_pending:
+	if _has_enemies:
 		squad.activate()
 	if hud != null:
 		hud.bind(player, squad)
@@ -810,14 +924,14 @@ func _rebuild_world() -> void:
 		_maybe_begin_mission()
 
 
-## 任务行动只在单机、非 PVP/死亡竞赛、非训练场、非教程局成立。
+## 任务行动只在单机、非 PVP/死亡竞赛、非训练场成立。
 func _mission_op_allowed() -> bool:
 	if not GameState.mission_op:
 		return false
 	# 联机合作/PVP/死亡竞赛一律排除：目标与刷兵尚未做网络同步。
 	if Net.online() or _player_vs_player:
 		return false
-	if _training or GameState.training_range or _tutorial_pending:
+	if _training or GameState.training_range:
 		return false
 	if not _has_enemies:
 		return false
@@ -835,6 +949,12 @@ func _request_mission_begin() -> void:
 		_mission_begin_pending = true
 		return
 	_mission_begin_pending = false
+	# 战役目标与撤离规则由章节表钉死，不走随机刷新。
+	if GameState.campaign_active():
+		var ch: Dictionary = GameState.campaign_chapter()
+		var plan_title := "第 %s 章 %s" % [String(ch.get("id", "")), String(ch.get("name", ""))]
+		mission_director.set_forced_plan(GameState.campaign.objective_kinds(), plan_title,
+			bool(ch.get("extraction", true)))
 	mission_director.start()
 
 
@@ -891,9 +1011,9 @@ func _on_network_time_transition_started(next_night: bool) -> void:
 	_start_time_transition(next_night)
 
 
-## 按当前任务时段决定是否启动轮换。训练场/教程不轮换。
+## 按当前任务时段决定是否启动轮换。训练场不轮换。
 func _apply_time_cycle_setting() -> void:
-	var allowed := not _training and not _tutorial_pending
+	var allowed := not _training
 	_cycle_active = allowed and GameState.time_mode == "cycle"
 	if _cycle_active:
 		_cycle_left = TIME_CYCLE_SECONDS
@@ -988,7 +1108,8 @@ func _on_world_params_changed(map_id: String, map_size: String, enemy_count: int
 		GameState.faction_id = faction
 	# 地图种类也由主机定：换图必须整树重建（指纹就是 map_id + 尺寸）。
 	var want_fingerprint := "custom" if map_id == "custom" \
-		else (map_size if map_id == "district" else "ruined")
+		else ("ind04:" + map_size if map_id == "ind04" \
+		else (map_size if map_id == "district" else "ruined"))
 	var map_changed := want_fingerprint != _built_map_size
 	if map_id != "":
 		GameState.map_id = map_id
@@ -1017,6 +1138,9 @@ func _on_world_params_changed(map_id: String, map_size: String, enemy_count: int
 func _on_player_died() -> void:
 	if _match_over:
 		return
+	# 小局结算阶段已经锁定，不再重复上报/结算，否则会多算一局。
+	if match_flow != null and match_flow.in_settlement():
+		return
 	# 一层防抖：即使死亡信号在同一帧重复发出，也不能重复爆装或重置复活计时。
 	if _dm_respawn_timer >= 0.0:
 		return
@@ -1024,6 +1148,9 @@ func _on_player_died() -> void:
 		# PVP/死亡竞赛不结算：上报击杀归属，按可调复活时间重生。
 		if Net.online():
 			Net.report_death(Net.last_attacker_id)
+			# 这一杀可能刚好触发小局结算：结算横幅优先，别再弹重生提示。
+			if match_flow != null and match_flow.in_settlement():
+				return
 		# 单人死亡竞赛：本地记 AI 的击杀数，差值决定胜负。
 		if _deathmatch and not Net.online():
 			GameState.dm_ai_kills += 1
@@ -1175,6 +1302,9 @@ func _item_display_name(id: String) -> String:
 func _respawn_deathmatch_player() -> void:
 	if player == null or level == null:
 		return
+	# 小局结算/开场锁定期不许复活计时插进来，等 round_begin 统一复位。
+	if _round_locked:
+		return
 	# 勾了"禁用玩家增援"就是一条命制：死了不进重生流程，按阵亡结算。
 	if GameState.rule_no_player_reinforce:
 		return
@@ -1225,6 +1355,10 @@ func _check_win_condition() -> void:
 		return
 	if not multiplayer.is_server():
 		return
+	# 纯 PVP 的胜负改由 MatchFlow 按"本小局击杀"结算；这里不再整场直接结束。
+	if _pvp and match_flow != null:
+		match_flow.try_finish_round()
+		return
 	# 只有一名玩家时不可能拉开分差，避免单人开房直接判胜。
 	if multiplayer.get_peers().is_empty():
 		return
@@ -1266,6 +1400,206 @@ func _on_match_over(winner_id: int, kills: int, gap: int) -> void:
 	get_tree().change_scene_to_file("res://scenes/lobby.tscn")
 
 
+## ---- 联机 PVP 小局：结算与开场（所有端走同一条路径）----
+
+func _on_pvp_round_result(payload: Dictionary) -> void:
+	if not _pvp or _match_over:
+		return
+	# 结算 10 秒锁操作；MatchFlow 主机在 deadline 后开下一局。
+	# 令牌自增：正在跑的"准备倒计时"协程必须立刻作废，否则会一秒后把锁解开。
+	_ready_token += 1
+	_set_round_locked(true)
+	_dm_respawn_timer = -1.0
+	_show_round_panel(payload)
+	var winner_id := int(payload.get("winner_id", 0))
+	var winner := "你" if winner_id == Net.local_id() 		else String(payload.get("winner_name", "玩家"))
+	var wins_line := _team_wins_text(payload.get("team_wins", {}))
+	var overtime := " ｜ 加时" if bool(payload.get("overtime", false)) else ""
+	if bool(payload.get("match_over", false)):
+		_on_pvp_series_over(payload, winner, wins_line)
+		return
+	if hud:
+		hud.show_banner("第 %d 小局 — %s 获胜（%d 杀，分差 %d）%s\n本场胜场：%s\n10 秒后下一局" % [
+			int(payload.get("round_index", 0)), winner,
+			int(payload.get("round_kills", 0)), int(payload.get("gap", 0)),
+			overtime, wins_line], 10.0)
+
+
+## 弹小局结算面板（左战报 / 右下一局配装），10 秒到自动关闭，不阻塞倒计时。
+func _show_round_panel(payload: Dictionary) -> void:
+	if _round_panel != null and is_instance_valid(_round_panel):
+		_round_panel.queue_free()
+	_round_panel = RoundResultScript.new()
+	var local_team := ""
+	if Net.online():
+		local_team = "slot_%d" % Net.slot_of(Net.local_id())
+	add_child(_round_panel)
+	_round_panel.show_result(payload, local_team)
+
+
+func _on_pvp_series_over(payload: Dictionary, winner: String, wins_line: String) -> void:
+	_match_over = true
+	_ready_token += 1
+	_set_round_locked(true)
+	if hud:
+		hud.show_banner("比赛结束 — %s 赢下系列赛 ｜ %s ｜ 即将返回大厅" % [
+			winner, wins_line], 7.0)
+	if DisplayServer.get_name() == "headless":
+		return
+	await get_tree().create_timer(7.0).timeout
+	_return_to_lobby()
+
+
+func _on_pvp_round_begin(index: int, payload: Dictionary) -> void:
+	if not _pvp or _match_over:
+		return
+	# 还在部署台：先不解除锁定/传送，等本端 deploy 完用 request_state 再补应用。
+	if not _deploy_done:
+		return
+	_dm_respawn_timer = -1.0
+	if _round_panel != null and is_instance_valid(_round_panel):
+		_round_panel.queue_free()
+	_round_panel = null
+	_clear_round_temp_objects()
+	_set_round_locked(false)
+	if player != null:
+		_apply_pvp_spawn()
+		player.revive_at(player.global_position)
+	var equipped := _apply_round_loadout(payload)
+	# 开局 3 秒准备：先冻结操作并倒计时，倒计时结束才真正开打。
+	_begin_round_ready(index, payload, equipped)
+
+
+## 结算阶段锁定玩家输入与移动；复用死亡锁定的同一组开关。
+## keep_mouse：锁定期间保持鼠标捕获（开场准备用，避免光标飘到屏幕中间）。
+func _set_round_locked(locked: bool, keep_mouse := false) -> void:
+	_round_locked = locked
+	if player == null or not is_instance_valid(player):
+		return
+	player.velocity = Vector3.ZERO
+	player.set_process_input(not locked)
+	player.set_process_unhandled_input(not locked)
+	player.set_physics_process(not locked)
+	player.set_process(not locked)
+	if player.weapon != null and is_instance_valid(player.weapon):
+		player.weapon.set_process(not locked)
+	if keep_mouse:
+		return
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if locked 		else Input.MOUSE_MODE_CAPTURED
+
+
+## 小局开场准备：冻结操作 + 每秒倒计时，时间到自动解锁。
+## 时长取主机给的 ready_unix_msec 折算（各端起跑线一致），没有该字段时按 3 秒。
+func _begin_round_ready(index: int, payload: Dictionary, equipped: bool) -> void:
+	if player == null or not is_instance_valid(player):
+		return
+	_ready_token += 1
+	var token := _ready_token
+	var wait_msec := MatchFlowScript.READY_MS
+	var ready_unix := int(payload.get("ready_unix_msec", 0))
+	if ready_unix > 0:
+		var now_unix := int(Time.get_unix_time_from_system() * 1000.0)
+		wait_msec = clampi(ready_unix - now_unix, 0, MatchFlowScript.READY_MS)
+	_set_round_locked(true, true)
+	var left := int(ceil(float(wait_msec) / 1000.0))
+	var extra := " ｜ 配装已更新" if equipped else ""
+	while left > 0:
+		if hud:
+			hud.show_banner("第 %d 小局 — %d 秒后开始%s\n目标 %d 胜" % [
+				index, left, extra, GameState.match_target_wins], 1.05)
+		await get_tree().create_timer(1.0).timeout
+		if token != _ready_token or _match_over:
+			return
+		left -= 1
+	if token != _ready_token or _match_over:
+		return
+	_set_round_locked(false)
+	if hud:
+		hud.show_banner("第 %d 小局 — 开始！" % index, 1.0)
+
+
+## 主机派发的下一局配装；没有派发就沿用当前，返回是否真的换了枪。
+func _apply_round_loadout(payload: Dictionary) -> bool:
+	if player == null:
+		return false
+	var loadouts: Dictionary = payload.get("loadouts", {})
+	var entry: Dictionary = loadouts.get(Net.local_id(), {})
+	if entry.is_empty():
+		return false
+	var raw_ids: Array = entry.get("weapon_ids", [])
+	var raw_keys: Array = entry.get("slot_keys", [])
+	if raw_ids.is_empty() or raw_ids.size() != raw_keys.size():
+		return false
+	var ids: Array[String] = []
+	var keys: Array[String] = []
+	for i in raw_ids.size():
+		ids.append(String(raw_ids[i]))
+		keys.append(String(raw_keys[i]))
+	GameState.deployed_weapon_ids = ids
+	GameState.deployed_slot_keys = keys
+	_apply_round_attachments(entry.get("attachments", {}))
+	player.equip_weapons(ids)
+	if player.weapon != null:
+		player.weapon.rebuild_magazines()
+	return true
+
+
+## 把主机派发的"下一局配件覆盖"套到当前配装上。
+## 空串表示卸下该槽（面板里点"卸下"就是它），没提到的槽保持原样 —— 未改就沿用。
+func _apply_round_attachments(raw: Dictionary) -> void:
+	if raw == null or typeof(raw) != TYPE_DICTIONARY:
+		return
+	for raw_wid in raw.keys():
+		var wid := String(raw_wid)
+		var slots = raw[raw_wid]
+		if typeof(slots) != TYPE_DICTIONARY:
+			continue
+		var merged: Dictionary = {}
+		if GameState.attachments_by_weapon.has(wid):
+			merged = (GameState.attachments_by_weapon[wid] as Dictionary).duplicate()
+		for raw_slot in slots.keys():
+			var slot := String(raw_slot)
+			var aid := String(slots[raw_slot])
+			if aid == "":
+				merged.erase(slot)
+			else:
+				merged[slot] = aid
+		if merged.is_empty():
+			GameState.attachments_by_weapon.erase(wid)
+		else:
+			GameState.attachments_by_weapon[wid] = merged
+
+
+## 清上一小局遗留的临时物：掉落箱、投掷物、烟雾、支援设备、弹孔。
+func _clear_round_temp_objects() -> void:
+	if not is_inside_tree():
+		return
+	for group in ["dropped_item", "grenades", "smoke_clouds", "support_beacons",
+			"jammer_devices"]:
+		for node in get_tree().get_nodes_in_group(group):
+			if is_instance_valid(node) and not node.is_queued_for_deletion():
+				node.queue_free()
+	# 弹孔池在下次开火时会重建失效引用，清掉后不会留旧弹孔。
+	var hit_fx := get_node_or_null("/root/HitFx")
+	if hit_fx != null:
+		var holes: Variant = hit_fx.get("_holes")
+		if holes is Array:
+			for hole in holes:
+				if is_instance_valid(hole):
+					hole.queue_free()
+
+
+func _team_wins_text(wins: Variant) -> String:
+	if not (wins is Dictionary):
+		return ""
+	var parts: Array[String] = []
+	for i in 4:
+		var key := "slot_%d" % i
+		if (wins as Dictionary).has(key):
+			parts.append("%d号位 %d胜" % [i + 1, int(wins[key])])
+	return " ｜ ".join(parts)
+
+
 ## 单人死亡竞赛记分变化：把击杀差喂给每日任务「击杀差拉开」（取最好值），再判胜负。
 func _on_solo_dm_score_changed() -> void:
 	if not _deathmatch or _match_over:
@@ -1297,6 +1631,8 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 		return
 	_settled = true
 
+	# 章节名要在 complete_campaign_chapter() 清掉 active_chapter 之前抓下来。
+	var camp_ch: Dictionary = GameState.campaign_chapter() if GameState.campaign_active() else {}
 	if not _pvp:
 		_poll_kills()
 	var summary := GameState.settle_mission(cleared, time_bonus)
@@ -1306,16 +1642,36 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 	if not Net.online() and DisplayServer.get_name() != "headless" and not GameState.skip_save_load:
 		SaveSystem.save()
 
+	# 战役进度：通关记录 + 四章全通的一次性奖励；阵亡/中途退出不结算。
+	var camp_note := ""
+	if GameState.campaign_active():
+		var camp_label := "第 %s 章 %s" % [String(camp_ch.get("id", "")), String(camp_ch.get("name", ""))]
+		if cleared:
+			var result := GameState.complete_campaign_chapter()
+			if int(result.get("credits", 0)) > 0:
+				camp_note = " ｜ 战役全通 +%d 技能点 / ¥%d" % [
+					int(result.get("points", 0)), int(result.get("credits", 0))]
+			elif bool(result.get("first_clear", false)):
+				camp_note = " ｜ %s 完成 · 战役进度 %d/4" % [
+					camp_label, (result.get("completed", []) as Array).size()]
+			else:
+				camp_note = " ｜ %s 重玩 · 无战役奖励" % camp_label
+		else:
+			GameState.abort_campaign_chapter()
+			camp_note = " ｜ %s 失败 · 本章未结算" % camp_label
+	if _campaign_tutorial != null and is_instance_valid(_campaign_tutorial):
+		_campaign_tutorial.stop()
+
 	if hud:
 		var killed := int(summary.get("kills", 0))
 		var total := int(summary.get("total", 0))
 		if cleared:
 			var head := success_text if success_text != "" else "区域清剿完成"
-			hud.show_banner("%s — 击杀 %d · 结算 ¥%d — 按 R 重新开始" % [
-				head, killed, total])
+			hud.show_banner("%s — 击杀 %d · 结算 ¥%d%s — 按 R 重新开始" % [
+				head, killed, total, camp_note])
 		else:
-			hud.show_banner("阵亡 — 击杀 %d · 结算 ¥%d — 按 R 重新开始" % [
-				killed, total])
+			hud.show_banner("阵亡 — 击杀 %d · 结算 ¥%d%s — 按 R 重新开始" % [
+				killed, total, camp_note])
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 

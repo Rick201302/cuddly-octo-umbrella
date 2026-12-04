@@ -442,11 +442,23 @@ func _refresh_equipment(player: Player) -> void:
 	var plate := Items.plate(lo.plate_id)
 	var plate_name := String(plate.get("name", "无插板"))
 	var intact := 0
-	for part in lo.plate_parts:
-		if lo.plate_hp(part) > 0.0:
-			intact += 1
+	for part: String in lo.plate_slots():
+		intact += lo.part_intact(part)
 	if not lo.plate_parts.is_empty():
-		plate_name = "%s（%d/%d 完好）" % [plate_name, intact, lo.plate_parts.size()]
+		# 分部位：档位名之后补一句"每块板各自有耐久"，总数按块算。
+		var material_name := String(
+			Items.plate_material(lo.plate_material).get("name", ""))
+		var level_name := String(Items.plate_level(lo.plate_level).get("name", ""))
+		plate_name = "%s %s ×%d（%d 块完好）" % [
+			material_name, level_name, lo.plate_parts.size(), intact]
+		var parts_text: Array[String] = []
+		for part: String in lo.plate_slots():
+			var count := lo.part_count(part)
+			if count <= 0:
+				continue
+			parts_text.append("%s%d" % [Items.plate_part_short(part), lo.part_intact(part)])
+		if not parts_text.is_empty():
+			plate_name += " ｜ " + " ".join(parts_text)
 	_equip_box.add_child(_equip_label("防弹插板：%s" % plate_name,
 		lo.plate_parts.is_empty()))
 	_equip_box.add_child(_equip_label("头盔：%s" % GameState.helmet_label(),

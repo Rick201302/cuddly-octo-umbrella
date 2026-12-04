@@ -1,111 +1,201 @@
-extends Node3D
+extends Node
 
-## 弹道下坠探针：验证玩家武器走的是真实重力抛物线。
-## 判据是解析解 0.5 * g * (d / v)^2 与逐段积分结果的差，以及远墙弹着点确实在准星下方。
+## 子弹距离伤害衰减自检。
+##
+## 断言：
+##   1) Items.CALIBERS 里每个口径都在衰减表里，不允许有口径落回默认曲线；
+##   2) 近距离（0 与 near）满伤 1.0，far 之外等于表里的最低保留；
+##   3) 每个口径的倍率随距离单调不增，且永远落在 [0.05, 1.0]；
+##   4) 同一距离上口径排序成立：12.99 > 7.62×54R > 7.62×51 > 7.62×39 > 5.56 > 5.45；
+##   5) 弹种修正方向正确：穿甲弹 > 标准弹 > 空尖弹（同口径同距离），12ga 独头 > 鹿弹；
+##   6) 半伤距离符合量级：手枪弹 < 80 米、5.56 < 400 米、12.99 > 400 米；
+##   7) 接线没漏：weapon_controller 与 enemy 都真的调用了 distance_mult；
+##   8) 敌人兵种表每个兵种都有口径，且现有 fire_range 内倍率不低于 0.8（不改 AI 平衡）。
+##
+## 用法: godot --headless --path . res://dev/ballistics_check.tscn
 
-const AR15_SPEED := 920.0
-const AW50_SPEED := 860.0
-const P320_SPEED := 360.0
+const Ballistics := preload("res://scripts/weapons/ballistics.gd")
 
-var _fails := 0
-var _wall: StaticBody3D = null
-
-
-func _check(label: String, ok: bool, detail := "") -> void:
-	if ok:
-		print("BALL: %s OK %s" % [label, detail])
-	else:
-		_fails += 1
-		print("BALL: %s 失败 %s" % [label, detail])
-
-
-func _drop(distance: float, speed: float) -> float:
-	var t := distance / speed
-	return 0.5 * 9.81 * t * t
+var failures := 0
 
 
 func _ready() -> void:
-	GameState.skip_save_load = true
-	var cam := Camera3D.new()
-	add_child(cam)
-	cam.global_position = Vector3(0, 1.6, 0)
-	await get_tree().physics_frame
+	_check_tables()
+	_check_curves()
+	_check_caliber_order()
+	_check_ammo_types()
+	_check_half_distance()
+	_check_wiring()
+	_check_enemy_ranges()
+	_print_weapon_table()
 
-	var space := get_world_3d().direct_space_state
-	var from := cam.global_position
-	var dir := Vector3(0, 0, -1)
-
-	var wc := _make_weapon(cam, "ar15")
-	_check("5.56 初速 920", is_equal_approx(wc.muzzle_speed(), AR15_SPEED), "%s m/s" % wc.muzzle_speed())
-
-	# 1) 无遮挡 300 米：末端应比水平基准低 0.52 米（允许积分离散误差）。
-	var far: Dictionary = wc.call("_trace_bullet", space, from, dir, 300.0)
-	var far_drop: float = from.y - float((far["end"] as Vector3).y)
-	var far_expect := _drop(300.0, AR15_SPEED)
-	_check("300 米下坠 ≈ 解析解", absf(far_drop - far_expect) < 0.12,
-			"实测 %.3f / 解析 %.3f 米" % [far_drop, far_expect])
-	_check("300 米空放无命中", (far["hit"] as Dictionary).is_empty(),
-			"距离 %.1f 米" % float(far["distance"]))
-
-	# 2) 100 米内下坠应该几乎看不出来（近距离交战不吃这个惩罚）。
-	var near: Dictionary = wc.call("_trace_bullet", space, from, dir, 100.0)
-	var near_drop: float = from.y - float((near["end"] as Vector3).y)
-	_check("100 米下坠 < 10 厘米", near_drop < 0.10, "%.3f 米" % near_drop)
-
-	# 3) 立一面 200 米外的墙：弹着点必须落在准星下方约 0.23 米。
-	_build_wall(Vector3(0, 0, -200))
-	await get_tree().physics_frame
-	await get_tree().physics_frame
-	var wall: Dictionary = wc.call("_trace_bullet", space, from, dir, 300.0)
-	var wall_hit: Dictionary = wall["hit"]
-	_check("200 米墙命中", not wall_hit.is_empty(), "z=%.1f" % float((wall_hit.get("position", Vector3.ZERO) as Vector3).z))
-	if not wall_hit.is_empty():
-		var wall_drop: float = from.y - float((wall_hit["position"] as Vector3).y)
-		_check("200 米弹着点低于准星", absf(wall_drop - _drop(200.0, AR15_SPEED)) < 0.10,
-				"实测 %.3f / 解析 %.3f 米" % [wall_drop, _drop(200.0, AR15_SPEED)])
-	_wall.queue_free()
-	_wall = null
-	await get_tree().physics_frame
-	await get_tree().physics_frame
-
-	# 4) 反器材步枪 700 米：真实弹道要压 3 米多。
-	var awc := _make_weapon(cam, "m24")
-	_check("12.7mm 初速 860", is_equal_approx(awc.muzzle_speed(), AW50_SPEED), "%s m/s" % awc.muzzle_speed())
-	var sniper: Dictionary = awc.call("_trace_bullet", space, from, dir, 700.0)
-	var sniper_drop: float = from.y - float((sniper["end"] as Vector3).y)
-	_check("700 米下坠 ≈ 解析解", absf(sniper_drop - _drop(700.0, AW50_SPEED)) < 0.4,
-			"实测 %.3f / 解析 %.3f 米" % [sniper_drop, _drop(700.0, AW50_SPEED)])
-
-	# 5) 手枪 9mm 60 米：下坠十几厘米，近距离仍有手感。
-	var pwc := _make_weapon(cam, "p320")
-	_check("9mm 初速 360", is_equal_approx(pwc.muzzle_speed(), P320_SPEED), "%s m/s" % pwc.muzzle_speed())
-	var pistol: Dictionary = pwc.call("_trace_bullet", space, from, dir, 60.0)
-	var pistol_drop: float = from.y - float((pistol["end"] as Vector3).y)
-	_check("60 米手枪下坠 ≈ 解析解", absf(pistol_drop - _drop(60.0, P320_SPEED)) < 0.08,
-			"实测 %.3f / 解析 %.3f 米" % [pistol_drop, _drop(60.0, P320_SPEED)])
-
-	print("BALL: 失败=%d" % _fails)
-	get_tree().quit(1 if _fails > 0 else 0)
+	if failures == 0:
+		print("BALLISTICS: 通过")
+	else:
+		print("BALLISTICS: 失败=%d" % failures)
+	get_tree().quit(0 if failures == 0 else 1)
 
 
-func _build_wall(pos: Vector3) -> void:
-	var wall := StaticBody3D.new()
-	wall.collision_layer = 1
-	wall.collision_mask = 0
-	var shape := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(400, 40, 1)
-	shape.shape = box
-	wall.add_child(shape)
-	add_child(wall)
-	wall.global_position = pos
-	_wall = wall
+func _fail(msg: String) -> void:
+	failures += 1
+	print("ERROR: BALLISTICS: %s" % msg)
 
 
-func _make_weapon(cam: Camera3D, weapon_id: String) -> WeaponController:
-	GameState.attachments_by_weapon.clear()
-	GameState.equipped_attachments.clear()
-	var wc := WeaponController.new()
-	add_child(wc)
-	wc.setup_with(null, cam, [weapon_id])
-	return wc
+func _near(a: float, b: float, eps := 0.001) -> bool:
+	return absf(a - b) <= eps
+
+
+# 1) 口径覆盖
+func _check_tables() -> void:
+	for id in Items.CALIBERS.keys():
+		if not Ballistics.CALIBER_CURVES.has(id):
+			_fail("口径 %s 没有衰减曲线" % id)
+	print("BALLISTICS: 口径覆盖 %d / %d" % [Items.CALIBERS.size(), Ballistics.CALIBER_CURVES.size()])
+	# 曲线表里也不该有 Items 里没有的野口径
+	for id in Ballistics.CALIBER_CURVES.keys():
+		if not Items.CALIBERS.has(id):
+			_fail("衰减表里的 %s 在 Items.CALIBERS 里不存在" % id)
+
+
+# 2)(3) 曲线形状
+func _check_curves() -> void:
+	for id in Ballistics.CALIBER_CURVES.keys():
+		var curve: Dictionary = Ballistics.CALIBER_CURVES[id]
+		var near := float(curve["near"])
+		var far := float(curve["far"])
+		var floor_keep := clampf(float(curve["floor"]), 0.08, 1.0)
+		if near < 0.0 or far <= near:
+			_fail("%s 曲线区间非法 (near=%s far=%s)" % [id, near, far])
+		if Ballistics.distance_mult(id, "", 0.0) != 1.0:
+			_fail("%s 贴脸不是满伤" % id)
+		if Ballistics.distance_mult(id, "", near) != 1.0:
+			_fail("%s 在 near(%s 米) 不是满伤" % [id, near])
+		var last := 1.0
+		var d := 0.0
+		while d <= far * 1.3:
+			var m := Ballistics.distance_mult(id, "", d)
+			if m < 0.05 - 0.001 or m > 1.0 + 0.001:
+				_fail("%s 在 %s 米倍率越界 (%s)" % [id, d, m])
+			if m > last + 0.0005:
+				_fail("%s 在 %s 米倍率回升 (%s > %s)" % [id, d, m, last])
+			last = m
+			d += 5.0
+		if not _near(Ballistics.distance_mult(id, "", far), floor_keep):
+			_fail("%s far(%s 米) 不是最低保留 %s，实际 %s" % [
+				id, far, floor_keep, Ballistics.distance_mult(id, "", far)])
+
+
+# 4) 口径排序
+func _check_caliber_order() -> void:
+	var chain := ["127x99", "762x54r", "762x51", "762x39", "556", "545"]
+	var dist := 150.0
+	print("BALLISTICS: 150 米保留  " + ", ".join(chain.map(
+		func(id): return "%s %.2f" % [id, Ballistics.distance_mult(id, "", dist)])))
+	for i in range(chain.size() - 1):
+		var a: float = Ballistics.distance_mult(chain[i], "", dist)
+		var b: float = Ballistics.distance_mult(chain[i + 1], "", dist)
+		if a < b:
+			_fail("150 米排序错误：%s(%.2f) < %s(%.2f)" % [chain[i], a, chain[i + 1], b])
+
+
+# 5) 弹种修正
+func _check_ammo_types() -> void:
+	var d := 200.0
+	var m995: float = Ballistics.distance_mult("556", "ammo_556_m995", d)
+	var m855: float = Ballistics.distance_mult("556", "ammo_556_m855", d)
+	var mk318: float = Ballistics.distance_mult("556", "ammo_556_mk318", d)
+	print("BALLISTICS: 5.56 @200m  穿甲M995 %.3f / 标准M855 %.3f / 空尖Mk318 %.3f" % [m995, m855, mk318])
+	if not (m995 > m855 and m855 > mk318):
+		_fail("5.56 弹种排序不是 穿甲 > 标准 > 空尖")
+
+	var slug: float = Ballistics.distance_mult("12ga", "ammo_12ga_slug", 60.0)
+	var buck: float = Ballistics.distance_mult("12ga", "ammo_12ga_buck", 60.0)
+	print("BALLISTICS: 12ga @60m  独头 %.3f / 鹿弹 %.3f" % [slug, buck])
+	if slug <= buck + 0.1:
+		_fail("独头弹在 60 米没有明显强于鹿弹 (%.3f vs %.3f)" % [slug, buck])
+	if Ballistics.distance_mult("12ga", "ammo_12ga_buck", 100.0) > 0.3:
+		_fail("鹿弹 100 米还有 %.3f 的伤害，衰减不够" % Ballistics.distance_mult("12ga", "ammo_12ga_buck", 100.0))
+
+
+# 6) 半伤距离量级
+## 半伤距离只对最低保留 < 50% 的弹种有意义：手枪弹、PDW。
+## 全威力步枪弹最低保留本身就 > 50%，必须返回 -1，不能拿 far 冒充。
+func _check_half_distance() -> void:
+	var have_half := {"9mm": 120.0, "46": 150.0, "12ga": 60.0}
+	for id in have_half.keys():
+		var limit: float = have_half[id]
+		var half: float = Ballistics.half_damage_distance(id)
+		if half < 0.0:
+			_fail("%s 应该能掉到半伤，却返回 -1" % id)
+			continue
+		var m: float = Ballistics.distance_mult(id, "", half)
+		print("BALLISTICS: %s 半伤距离 %.0f 米（上限 %.0f，该处倍率 %.3f）" % [id, half, limit, m])
+		if half > limit:
+			_fail("%s 半伤距离 %.0f 米超过上限 %.0f" % [id, half, limit])
+		if not _near(m, 0.5, 0.02):
+			_fail("%s 半伤距离处倍率是 %.3f，不是 0.5" % [id, m])
+	var no_half := ["45", "556", "545", "762x39", "762x51", "762x54r", "127x99"]
+	for id in no_half:
+		var half: float = Ballistics.half_damage_distance(id)
+		print("BALLISTICS: %s 半伤距离 %s（最低保留不低于五成，不存在）" % [id, half])
+		if half >= 0.0:
+			_fail("%s 最低保留不低于五成，不该算出半伤距离 %.0f" % [id, half])
+
+
+# 7) 接线
+func _check_wiring() -> void:
+	var targets := {
+		"res://scripts/weapons/weapon_controller.gd": "玩家开火",
+		"res://scripts/ai/enemy.gd": "敌人开火",
+	}
+	for path in targets.keys():
+		var text := _read_text(path)
+		if text == "":
+			_fail("读不到 %s" % path)
+			continue
+		if text.count("Ballistics.distance_mult(") < 1:
+			_fail("%s 没有调用 Ballistics.distance_mult" % path)
+		elif not text.contains("ballistics.gd"):
+			_fail("%s 调了 distance_mult 但没 preload ballistics.gd" % path)
+		else:
+			print("BALLISTICS: 接线 OK  %s（%s）" % [path.get_file(), targets[path]])
+
+
+func _read_text(path: String) -> String:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var text := f.get_as_text()
+	f.close()
+	return text
+
+
+# 8) 敌人射程内不掉太多
+func _check_enemy_ranges() -> void:
+	for t in EnemyTypes.all():
+		var kind: String = t["kind"]
+		var cal := str(t.get("caliber_id", ""))
+		var fire_range := float(t["fire_range"])
+		if cal == "":
+			_fail("兵种 %s 没有 caliber_id" % kind)
+			continue
+		var ammo := str(EnemyTypes.loot_for_kind(kind).get("ammo", ""))
+		var m: float = Ballistics.distance_mult(cal, ammo, fire_range)
+		print("BALLISTICS: 敌人 %-9s %s 射程 %.0f 米 倍率 %.3f" % [kind, cal, fire_range, m])
+		if m < 0.8:
+			_fail("兵种 %s 在射程边缘只剩 %.3f 伤害，AI 被削得太多" % [kind, m])
+
+
+# 玩家武器一览：给调平衡时看
+func _print_weapon_table() -> void:
+	print("BALLISTICS: id          口径      5m    50m   100m   200m   400m")
+	for def in WeaponDefs.all():
+		var cal: String = def.caliber_id
+		var ammo: String = def.ammo_id
+		print("BALLISTICS: %-11s %-9s %5.2f %5.2f %5.2f %5.2f %5.2f" % [
+			def.id, cal,
+			Ballistics.distance_mult(cal, ammo, 5.0),
+			Ballistics.distance_mult(cal, ammo, 50.0),
+			Ballistics.distance_mult(cal, ammo, 100.0),
+			Ballistics.distance_mult(cal, ammo, 200.0),
+			Ballistics.distance_mult(cal, ammo, 400.0)])

@@ -118,6 +118,10 @@ var state: int = State.IDLE
 ## 当前计划的目标列表；每项在 start() 里补上 pos / progress / visited / hold_time。
 var objectives: Array = []
 var _plan: Dictionary = {}
+## 战役强制目标：非空时忽略随机洗牌，按这张表 + 标题生成计划。
+var _forced_kinds: Array[String] = []
+var _forced_title := ""
+var _forced_extraction := true
 var _markers: Array[Node3D] = []
 var _rng := RandomNumberGenerator.new()
 
@@ -167,6 +171,13 @@ func setup(level_ref: LevelBuilder, player_ref: Player, squad_ref: Squad, hud_re
 	hud = hud_ref
 
 
+## 战役用：固定目标顺序、HUD 标题、是否需要撤离。必须在 start() 之前调用。
+func set_forced_plan(kinds: Array[String], title: String, extraction: bool) -> void:
+	_forced_kinds = kinds.duplicate()
+	_forced_title = title
+	_forced_extraction = extraction
+
+
 ## 启动任务。必须自己检查 GameState.mission_op，避免误调用改变默认清剿模式。
 func start() -> bool:
 	if not GameState.mission_op:
@@ -197,7 +208,13 @@ func start() -> bool:
 	mission_started.emit(_plan)
 	_refresh_hud()
 	if hud != null and is_instance_valid(hud):
-		hud.show_banner("任务行动开始 — 完成必做目标后撤离", 3.5)
+		if _forced_title != "":
+			if _forced_extraction:
+				hud.show_banner("%s — 完成目标后撤离" % _forced_title, 3.5)
+			else:
+				hud.show_banner("%s — 完成目标" % _forced_title, 3.5)
+		else:
+			hud.show_banner("任务行动开始 — 完成必做目标后撤离", 3.5)
 	return true
 
 
@@ -281,7 +298,8 @@ func _place_objectives() -> void:
 	_carrying.clear()
 	_pending_objective = -1
 	var used: Array[Vector3] = []
-	_place_extraction(used)
+	if _forced_extraction:
+		_place_extraction(used)
 	for i in objectives.size():
 		var obj: Dictionary = objectives[i]
 		var kind := String(obj.get("kind", ""))
@@ -916,7 +934,10 @@ func _complete_objective(index: int) -> void:
 		else:
 			hud.show_banner("%s 完成" % String(obj.get("label", "目标")), 2.0)
 	if _required_remaining() == 0:
-		_begin_extraction()
+		if not _forced_extraction:
+			_finish(true)
+		else:
+			_begin_extraction()
 
 
 ## 人质：解开束缚后生成一个跟玩家走的实体，走到撤离区才结算。
@@ -1325,6 +1346,18 @@ func _enemies_within(center: Vector3, radius: float) -> int:
 func _build_plan() -> Dictionary:
 	var kinds := MissionDefsScript.types_for_phase("B")
 	var objectives_out: Array = []
+	if not _forced_kinds.is_empty():
+		for kind in _forced_kinds:
+			objectives_out.append(_objective_entry(String(kind), true))
+		return {
+			"objectives": objectives_out,
+			"required_count": objectives_out.size(),
+			"optional_count": 0,
+			"extraction_radius": MissionDefsScript.EXTRACTION_RADIUS,
+			"extraction_hold_min": MissionDefsScript.EXTRACTION_HOLD_MIN,
+			"extraction_hold_max": MissionDefsScript.EXTRACTION_HOLD_MAX,
+			"extraction_hold": (MissionDefsScript.EXTRACTION_HOLD_MIN + MissionDefsScript.EXTRACTION_HOLD_MAX) * 0.5,
+		}
 	if not kinds.is_empty():
 		# 洗牌：以前固定从表头取，每局都是「清剿区域 + 搜集情报」。
 		# 用自己的 RNG（种子取 ticks + 目标数），不动全局随机流。
@@ -1423,7 +1456,8 @@ func _refresh_hud() -> void:
 			nearest = minf(nearest, player.global_position.distance_to(obj.get("pos", Vector3.ZERO)))
 		if nearest < INF:
 			rows.append({"kind": "", "text": "◈ 最近目标 %.0f 米" % nearest, "done": false})
-	hud.set_mission_panel("任务行动", rows)
+	var title := _forced_title if _forced_title != "" else "任务行动"
+	hud.set_mission_panel(title, rows)
 
 
 func _set_state(next: int) -> void:

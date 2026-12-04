@@ -10,14 +10,19 @@ uniform sampler2D screen_texture : hint_screen_texture, filter_linear;
 
 uniform float circle_radius = 0.32;      // 视场圆半径，按屏幕高度归一化
 uniform float vignette = 0.40;           // 圆内暗角强度：只轻微压边缘，整幅画面都要亮
-uniform float scanline_strength = 0.12;  // 每 3 像素一条暗线，只做轻微颗粒感
-uniform float roll_speed = 0.12;         // 滚动横条速度
 uniform float flash = 0.0;               // 开枪过曝：1 = 整幅画面全白（枪口焰把热像冲爆）
 uniform float ambient_floor = 0.15;      // 背景最低亮度；白天底图下要能读出街道
 uniform float ambient_gain = 0.78;       // 背景轮廓增益
+// 低分辨率点阵：> 1 时按该格数把画面量化成方格（老式热像仪/CRT 屏），0 = 不做。
+uniform float pixel_grid = 0.0;
 
 void fragment() {
-	vec4 src = texture(screen_texture, SCREEN_UV);
+	// 点阵模式：整幅画面按格数取格中心一个像素，画面变成硬边方格。
+	vec2 uv = SCREEN_UV;
+	if (pixel_grid > 1.0) {
+		uv = (floor(uv * pixel_grid) + 0.5) / pixel_grid;
+	}
+	vec4 src = texture(screen_texture, uv);
 
 	// 品红键：场景里没有任何材质用这个颜色，只有 HUD 标记的热源是品红。
 	// 经过 ACES 和颜色调整后 r、b 仍远高于 g，减 0.10 再乘 3.2 留足了余量；
@@ -39,14 +44,20 @@ void fragment() {
 	// 开枪过曝：枪口焰在热像仪里是一团极亮的热源，整幅画面直接冲白。
 	col = mix(col, vec3(1.0, 0.995, 0.98), flash);
 
-	// 扫描线：设计分辨率 900 高，周期 300 刚好每 3 像素一条暗线。
-	float scan = step(0.5, fract(SCREEN_UV.y * 300.0));
-	col *= 1.0 - scan * scanline_strength;
+	// 不再叠 CRT 扫描线和滚动横条（用户 m03592：头戴热像不要那种扫描线）：
+	// 每 3 像素一条暗线在转动视角时会晃成一片摩尔纹，看起来像画面在抖。
+	// 只保留点阵（像素网格）与雪花噪点，热像的"电子感"靠这两样就够。
 
-	// 缓慢滚动的横条：模拟模拟信号不稳。
-	float roll = fract(SCREEN_UV.y - TIME * roll_speed);
-	float roll_bar = smoothstep(0.0, 0.02, roll) * (1.0 - smoothstep(0.02, 0.05, roll));
-	col *= 1.0 - roll_bar * 0.12;
+	// 点阵格线：方格之间压暗，方格结构才看得出来。
+	if (pixel_grid > 1.0) {
+		vec2 g = fract(SCREEN_UV * pixel_grid);
+		float line = smoothstep(0.0, 0.12, min(g.x, g.y));
+		col *= mix(0.55, 1.0, line);
+	}
+
+	// 雪花噪点：老式显示器的颗粒感，每帧都变。
+	float noise = fract(sin(dot(SCREEN_UV + vec2(TIME * 0.7), vec2(12.9898, 78.233))) * 43758.5453);
+	col += (noise - 0.5) * 0.04;
 
 	// 圆形视场：x 按宽高比校正，宽屏上仍是正圆。
 	vec2 p = SCREEN_UV - vec2(0.5);

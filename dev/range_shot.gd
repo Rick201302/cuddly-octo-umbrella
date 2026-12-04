@@ -9,9 +9,6 @@ func _ready() -> void:
 	GameState.skip_save_load = true
 	GameState.training_range = true
 	GameState.enemy_count_override = 0
-	var tutorial_script := preload("res://scripts/ui/tutorial.gd")
-	var was_seen: bool = tutorial_script.has_seen()
-	tutorial_script.set_seen(true)
 	var main = load("res://scenes/main.tscn").instantiate()
 	add_child(main)
 	await get_tree().create_timer(2.0).timeout
@@ -21,7 +18,6 @@ func _ready() -> void:
 	await get_tree().create_timer(0.8).timeout
 	var player = main.get_node_or_null("Player")
 	if player == null:
-		tutorial_script.set_seen(was_seen)
 		get_tree().quit(1)
 		return
 	player.global_position = Vector3(0.0, 0.3, 78.0)
@@ -43,7 +39,6 @@ func _ready() -> void:
 	await _capture("res://dev/range_crack2.png")
 
 	GameState.training_range = false
-	tutorial_script.set_seen(was_seen)
 	get_tree().quit(0)
 
 

@@ -3,6 +3,8 @@ extends CharacterBody3D
 
 ## 第一人称控制器。武器逻辑委托给 WeaponController。
 
+const FPHandsScript := preload("res://scripts/player/fp_hands.gd")
+
 signal died
 signal damaged(amount: float)
 # 医疗反馈：HUD 在治疗完成/被打断时给出短提示，玩家能立刻知道结果。
@@ -10,6 +12,9 @@ signal heal_used(item_name: String)
 signal heal_failed(reason: String)
 ## 倒地状态进出。HUD 用它开关倒地压暗与救治提示。
 signal downed_changed(active: bool)
+# 起搏器自救失败原因：HUD 在屏幕下方给一句提示。
+# 以前这里全是静默 return，玩家按 F 没反应、又不知道为什么，只能当成 bug 报。
+signal defib_failed(reason: String)
 
 const WALK_SPEED := 6.0
 const SPRINT_SPEED := 9.0
@@ -22,7 +27,8 @@ const CROUCH_SPEED := 3.3
 const STAND_HEIGHT := 1.8
 const CROUCH_HEIGHT := 1.2
 const CAPSULE_RADIUS := 0.4
-# 眼高：站 1.6、蹲 1.12。net_runtime 用 (1.6 - head.position.y)/0.6 同步蹲姿，这两个值不能改。
+# 眼高：站 1.6、蹲 1.12。联机同步直接读 crouch_amount（见 get_crouch_amount），
+# 不再用眼高反推——那样满蹲只能算出 0.8，远端永远只摆八成蹲姿。
 const STAND_EYE := 1.6
 const CROUCH_EYE := 1.12
 # 眼睛比身体中线前 20cm。旧版眼睛压在胸腔正上方，低头时 0.4×0.22 的胸甲
@@ -111,7 +117,8 @@ const REVIVE_RANGE := 2.6
 const REVIVE_TIME := 3.0
 const BLEED_BLOOD_PER_SEC := 110.0
 var blood := MAX_BLOOD
-const STAMINA_REGEN := 12.0
+# 回复速度：用户 m03943「加快一点点」——上限抬到 160 后同步 +13%，满血耗时仍约 12 秒。
+const STAMINA_REGEN := 13.6
 const STAMINA_SPRINT_COST := 18.0
 const STAMINA_JUMP_COST := 15.0
 const STAMINA_DELAY := 1.5
@@ -218,8 +225,9 @@ var _blind_layer: CanvasLayer
 var _blind_rect: ColorRect
 
 # 体力是隐藏数值：只在低体力时通过瞄准晃动、喘息声和 HUD 暗角表现。
-var stamina := 100.0
-var max_stamina := 100.0
+var stamina := 160.0
+## 体力上限（用户 m03943：100 → 160）。冲刺/跳跃消耗不变，所以续航直接变长。
+var max_stamina := 160.0
 var _stamina_delay := 0.0
 # 本次滞空达到过的最大下落速度，落地时结算摔落伤害。
 var _fall_speed := 0.0
@@ -248,6 +256,12 @@ var limb_leg := LIMB_MAX
 # 夹板恢复期剩余秒数：>0 时不能冲刺、移速略降。
 var splint_debuff := 0.0
 
+# 本帧是否在冲刺：公开给 WeaponController 判断"收枪姿态 / 禁止开火"。
+# 以前武器用「水平速度 > 5」反推冲刺，可走路速度是 6.0——正常走路也越过阈值，
+# 于是走路就收枪、打不出子弹。冲刺与否是**意图**（按住 shift 且身体允许），
+# 不是速度的副产品：负重、侧身、低体力、肾上腺素都会改速度，用速度反推必然误判。
+var _sprinting := false
+
 # healing 公开给 WeaponController 在开火前检查；_healing 是剩余时间，_healing_total 是本次总时长。
 var healing := false
 # 任务目标按住 F 交互中：由 MissionDirector 每帧写入，只影响移速。
@@ -262,8 +276,11 @@ var downed_disabled := false
 var downed := false
 var downed_life := 0.0
 var downed_hp := 0.0
-## 起搏器：每局三次、六十秒冷却，都是临时变量，不进存档也不跨局继承。
-var defib_charges := 3
+## 起搏器：六十秒冷却，充能次数按"这一趟带没带"算，都是临时变量，不进存档。
+## 部署界面选 1 件（stack_max 1）就够——带一件给三次电击，不带就是 0 次。
+const DEFIB_ITEM_ID := "defibrillator"
+const DEFIB_CHARGES := 3
+var defib_charges := 0
 var defib_cooldown := 0.0
 var _defib_layer: CanvasLayer
 ## 不写死类型：class_name 要等全局类缓存刷新，preload 出来的实例按 Variant 用。
@@ -335,18 +352,17 @@ var _grunt_timer := 0.0
 var _heartbeat_timer := 0.0
 
 var body: Node3D
+## 建身体时的布料材质：换枪后重建手臂要复用，不能每次 new 一份。
+var _body_uniform: StandardMaterial3D
 var _body_torso: Node3D
 var _body_legs: Node3D
 ## 每条腿的髋/膝/脚关节：蹲下时绕这两处折叠，而不是压 scale.y。
 var _body_hips: Array[Node3D] = []
 var _body_knees: Array[Node3D] = []
 var _body_feet: Array[Node3D] = []
-## 第一人称手臂（挂在武器控制器下，跟着枪走）。
+## 第一人称手部（挂在武器控制器下，跟着枪走）：掌心/四指/拇指 + 两骨手臂 IK。
 var _body_arms: Node3D
-## 左前臂和左手单独留引用：换弹时左手要离开护木，让武器自带的换弹手接管，
-## 否则两条前臂 + 换弹手会同时出现在画面里（玩家说的"第三只手"）。
-var _arm_left_fore: MeshInstance3D
-var _arm_left_hand: MeshInstance3D
+var _hands: FPHandsScript
 var _body_timer := 0.0
 var _body_signature := ""
 ## 走路/蹲行的迈步相位：两腿交替，视觉上"腿在动"。
@@ -407,8 +423,12 @@ func _ready() -> void:
 	# 先装默认三把，部署台确认后再用 equip_weapons() 覆盖成玩家选的枪。
 	loadout_ids = WeaponDefs.default_loadout()
 	weapon.setup_with(self, camera, loadout_ids)
+	_build_view_fill()
+	_mark_viewmodel(weapon)
 
 	_build_body()
+	# 手臂是 _build_body 里挂到武器下的，补完再标一次层，否则手臂还是吃不到补光。
+	_mark_viewmodel(weapon)
 	_build_blind_overlay()
 	_build_downed_overlay()
 	grenades = GameState.item_count("grenade")
@@ -428,6 +448,7 @@ func _build_body() -> void:
 	# 低头能看到胸口，颜色压暗到接近战术背心，避免蹲下时一块亮色军绿占屏幕。
 	uniform.albedo_color = Color(0.19, 0.20, 0.18)
 	uniform.roughness = 0.85
+	_body_uniform = uniform
 	var gear := StandardMaterial3D.new()
 	gear.albedo_color = Color(0.16, 0.17, 0.15)
 	gear.roughness = 0.6
@@ -440,6 +461,9 @@ func _build_body() -> void:
 	_build_legs(uniform)
 	_build_torso(uniform, gear)
 	_build_first_person_arms(uniform)
+	# 配装变化会走 _update_body_model → _build_body 重建手臂；新建网格默认在层 1，
+	# 不在这里补标就会吃不到视角补光，还会被倍镜 SubViewport 拍进镜片。
+	_mark_viewmodel(weapon)
 	_build_armor_on(_body_torso, armor_mat)
 	_build_leg_armor(armor_mat)
 	_build_arm_armor(armor_mat)
@@ -515,61 +539,74 @@ func _build_torso(uniform: StandardMaterial3D, gear: StandardMaterial3D) -> void
 	_part(_body_torso, Vector3(0.20, 1.22, 0.02), Vector3(0.14, 0.09, 0.18), gear)
 
 
-## 第一人称手臂：挂在相机上（而不是躯干），始终跟枪走，抬头低头不会脱手。
-## 相机空间 -Z 朝前、眼睛在原点；枪的腰射锚点是 hip_pos(0.30,-0.26,-0.60)，
-## 所以右手落在握把、左手落在护木，侧身时整条手臂跟着肩线一起倾。
-func _build_first_person_arms(uniform: StandardMaterial3D) -> void:
-	# 关键：queue_free 是帧末才释放，_build_body 可能在同一帧被调用两次（出生 + 配装刷新），
-	# 旧的还没死、新的已经出现 —— 这会同时画出两套手臂（玩家口中的"第三只手"）。
-	# 这里先 remove_child 再 free，立即从相机上摘掉，再建新的。
+## 第一人称手部：挂在武器控制器下，跟着枪走。
+## 手掌/手指/拇指 + 两骨手臂由 FPHands 统一生成；握点从枪模 Marker 读，
+## 不为每把枪写姿势。换弹时同一只左手离开护木去弹匣井（见 _update_hands）。
+func _build_first_person_arms(_uniform: StandardMaterial3D) -> void:
+	# queue_free 是帧末才释放，_build_body 可能同帧调用两次；先立即摘旧再建新。
 	if _body_arms != null and is_instance_valid(_body_arms):
 		var old_parent := _body_arms.get_parent()
 		if is_instance_valid(old_parent):
 			old_parent.remove_child(_body_arms)
 		_body_arms.free()
-	_body_arms = Node3D.new()
+	_body_arms = FPHandsScript.new()
 	_body_arms.name = "Arms"
-	# 挂在武器控制器下：枪的走跑摆动、后坐、换弹、切枪都会带着手一起动，
-	# 否则手像两张贴图飘在画面上。
 	var arm_parent: Node3D = weapon if weapon != null else camera
 	arm_parent.add_child(_body_arms)
-	# 手部坐标是按「相机空间」写的（腰射时手在画面右下方、前方约 0.3~0.7 米），
-	# 而 weapon 自己静止在 def.hip_pos（默认右 0.3 / 下 0.26 / 前 0.6）。
-	# 不把这段静止锚点抵消掉，两只手会被整体推出画面外 —— 也就是"画面里没有手"。
-	# 只抵消锚点、不每帧抵消 position：枪的摆动/后坐/换弹照样带着手走。
+	# 抵消 weapon 的腰射锚点：arms 局部坐标 ≈ 相机空间静止坐标，
+	# 但整棵手臂仍随 weapon 的摆动/后坐/换弹一起动。
 	if weapon != null and weapon.def != null:
 		_body_arms.position = -weapon.def.hip_pos
-	# 手的位置不是估的：从枪模型包围盒量出来（相机空间）——
-	# 枪身在 x 0.266~0.339 / y -0.516~-0.154 / z -1.15~-0.257，
-	# 弹匣井在 (0.30, -0.41, -0.57)。右手压在握把/弹匣井上方，左手托前段护木。
-	# 前臂起点放到画面下沿以外的两侧，形成"从身侧伸上来抓枪"的斜线；
-	# 起点如果放在正下方，两条前臂会变成两根竖直木桩。
-	var r_hand := Vector3(0.30, -0.45, -0.52)
-	var l_hand := Vector3(0.30, -0.43, -0.82)
-	# 袖子材质单独复制一份再关环境光：直接改共享的 uniform 会连身体一起变，
-	# 而第一人称手臂和枪一样不该吃天空光。
-	var sleeve: StandardMaterial3D = uniform.duplicate() as StandardMaterial3D
-	sleeve.disable_ambient_light = true
-	_arm_left_fore = _segment(_body_arms, Vector3(0.13, -0.82, -0.36), l_hand, 0.09, sleeve)
-	_segment(_body_arms, Vector3(0.44, -0.80, -0.16), r_hand, 0.095, sleeve)
-	# 手套单独一个深色材质：和袖子同色的话，整条手臂看起来就是一根木头。
-	# 和枪模一样关掉环境光，否则背对太阳时手臂被天空光抬成米白色，比枪还亮。
-	var glove := StandardMaterial3D.new()
-	glove.albedo_color = Color(0.21, 0.20, 0.19)
-	glove.roughness = 0.88
-	glove.disable_ambient_light = true
-	_part(_body_arms, r_hand, Vector3(0.105, 0.10, 0.13), glove)
-	_arm_left_hand = _part(_body_arms, l_hand, Vector3(0.10, 0.095, 0.13), glove)
+	_hands = _body_arms as FPHandsScript
+	_hands.setup()
+	_update_hands(0.016)
 
 
-## 用一根方柱连接两点（上臂/前臂）。比手算 rotation 稳，调姿势只改端点。
+## 每帧把两只手摆到枪的握点上；换弹时左手目标换成弹匣手。
+## 所有坐标先换到 arms 局部：arms 与武器一起动，抵消后握点在手部空间是静止的。
+func _update_hands(delta: float) -> void:
+	if _hands == null or not is_instance_valid(_hands) or weapon == null \
+			or not is_instance_valid(weapon):
+		return
+	var model: Node3D = null
+	if weapon.index >= 0 and weapon.index < weapon.models.size():
+		model = weapon.models[weapon.index]
+	if model == null:
+		return
+	var rear: Node3D = model.find_child("GripRear", true, false) as Node3D
+	var front: Node3D = model.find_child("GripFront", true, false) as Node3D
+	if rear == null or front == null:
+		return
+	var arms_inv: Transform3D = _body_arms.global_transform.affine_inverse()
+	var style := String(weapon.def.model_style)
+	var right_pose: Transform3D = FPHandsScript.grip_pose(
+			arms_inv * rear.global_transform, true, style)
+	var left_pose: Transform3D = FPHandsScript.grip_pose(
+			arms_inv * front.global_transform, false, style)
+	var reloading := weapon.reloading and weapon.hand != null \
+			and is_instance_valid(weapon.hand) and weapon.hand.visible
+	var reload_pose := Transform3D.IDENTITY
+	if reloading:
+		# 武器控制器只负责弹匣几何与阶段位移，手由 FPHands 画同一只左手。
+		reload_pose = arms_inv * weapon.hand.global_transform
+	_hands.update(right_pose, left_pose, reload_pose, reloading, delta)
+
+
+## 用一根带锥度的圆柱连接两点（上臂/前臂/握拳）。
+## 圆柱比等粗胶囊更像肢体：靠近肩/肘的一端粗，手腕一端细，
+## 两端再盖关节球，转折处不会出现方块拼接的硬尖角。
 func _segment(parent: Node3D, from_pos: Vector3, to_pos: Vector3, thickness: float,
 		mat: Material) -> MeshInstance3D:
 	var mesh := MeshInstance3D.new()
-	var box := BoxMesh.new()
 	var dir := to_pos - from_pos
-	box.size = Vector3(thickness, maxf(dir.length(), 0.02), thickness)
-	mesh.mesh = box
+	var cylinder := CylinderMesh.new()
+	# 局部 +Y 指向 to_pos：手腕/拳头那端收窄，肩肘那端保留厚度。
+	cylinder.top_radius = maxf(thickness * 0.42, 0.008)
+	cylinder.bottom_radius = maxf(thickness * 0.55, 0.010)
+	cylinder.height = maxf(dir.length(), 0.02)
+	cylinder.radial_segments = 10
+	cylinder.rings = 1
+	mesh.mesh = cylinder
 	mesh.material_override = mat
 	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var y_axis := dir.normalized()
@@ -577,6 +614,46 @@ func _segment(parent: Node3D, from_pos: Vector3, to_pos: Vector3, thickness: flo
 	var x_axis := y_axis.cross(ref).normalized()
 	var z_axis := x_axis.cross(y_axis).normalized()
 	mesh.transform = Transform3D(Basis(x_axis, y_axis, z_axis), (from_pos + to_pos) * 0.5)
+	parent.add_child(mesh)
+	return mesh
+
+
+## 二维两骨 IK：给定脚相对髋的 (y,z)，解出髋角、膝相对角、脚掌补偿角。
+## 腿长不够时先把目标收回到可达半径内，宁可少走一点也不让膝盖翻向后面。
+static func _solve_leg(foot_y: float, foot_z: float, l1: float, l2: float) -> Vector3:
+	var reach := l1 + l2
+	var d := sqrt(foot_y * foot_y + foot_z * foot_z)
+	if d < 0.02:
+		d = 0.02
+	if d > reach - 0.001:
+		var k := (reach - 0.001) / d
+		foot_y *= k
+		foot_z *= k
+		d = reach - 0.001
+	var a := (l1 * l1 - l2 * l2 + d * d) / (2.0 * d)
+	var h := sqrt(maxf(l1 * l1 - a * a, 0.0))
+	var dy := foot_y / d
+	var dz := foot_z / d
+	# 垂直向下看时 perp.z = -1：膝盖朝前顶，蹲姿是「屈膝」而不是「反关节」。
+	var ky := dy * a - dz * h
+	var kz := dz * a + dy * h
+	var thigh := atan2(-kz, -ky)
+	var shin_abs := atan2(-(foot_z - kz), -(foot_y - ky))
+	return Vector3(thigh, shin_abs - thigh, -shin_abs)
+
+
+## 关节球：盖住两段胶囊在肘部的接缝，转身时不会看到两个半球互相穿。
+func _joint(parent: Node3D, pos: Vector3, radius: float, mat: Material) -> MeshInstance3D:
+	var mesh := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = radius
+	sphere.height = radius * 2.0
+	sphere.radial_segments = 8
+	sphere.rings = 4
+	mesh.mesh = sphere
+	mesh.material_override = mat
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mesh.position = pos
 	parent.add_child(mesh)
 	return mesh
 
@@ -624,18 +701,30 @@ func _build_armor_on(root: Node3D, armor_mat: StandardMaterial3D) -> void:
 	var loadout := GameState.player_loadout
 
 	# 插板位置跟着新的胸腔（中心 y=1.21、前后 ±0.06）走，贴住胸/背表面。
-	if "chest" in loadout.armor_parts:
+	# 只看还完好的板：打废的那块从模型上消失，叠了几块就往外多贴一层。
+	var chest_layers := loadout.part_intact("chest")
+	var abdomen_layers := loadout.part_intact("abdomen")
+	var back_layers := loadout.part_intact("back")
+	if chest_layers > 0:
 		# 前后板拆成上下两片并压薄到 2.5cm：一整块 6cm 方砖在第一人称下太占视野。
-		_part(root, Vector3(0, 1.14, -0.075), Vector3(0.30, 0.20, 0.03), armor_mat)
-		_part(root, Vector3(0, 0.95, -0.075), Vector3(0.26, 0.12, 0.025), armor_mat)
-	if "back" in loadout.armor_parts:
-		_part(root, Vector3(0, 1.14, 0.115), Vector3(0.30, 0.20, 0.03), armor_mat)
-		_part(root, Vector3(0, 0.95, 0.115), Vector3(0.26, 0.12, 0.025), armor_mat)
-	if "shoulders" in loadout.armor_parts:
+		var z := -0.075 - float(chest_layers - 1) * 0.012
+		_part(root, Vector3(0, 1.14, z), Vector3(0.30, 0.20, 0.03), armor_mat)
+		_part(root, Vector3(0, 0.95, z), Vector3(0.26, 0.12, 0.025), armor_mat)
+	if abdomen_layers > 0:
+		var z := -0.085 - float(abdomen_layers - 1) * 0.012
+		_part(root, Vector3(0, 0.86, z), Vector3(0.24, 0.12, 0.025), armor_mat)
+	if back_layers > 0:
+		var z := 0.115 + float(back_layers - 1) * 0.012
+		_part(root, Vector3(0, 1.14, z), Vector3(0.30, 0.20, 0.03), armor_mat)
+		_part(root, Vector3(0, 0.95, z), Vector3(0.26, 0.12, 0.025), armor_mat)
+	if loadout.part_intact("left_shoulder") > 0:
 		_part(root, Vector3(-0.20, 1.27, 0.02), Vector3(0.15, 0.05, 0.20), armor_mat)
+	if loadout.part_intact("right_shoulder") > 0:
 		_part(root, Vector3(0.20, 1.27, 0.02), Vector3(0.15, 0.05, 0.20), armor_mat)
-	if "groin" in loadout.armor_parts:
-		_part(root, Vector3(0, 0.88, -0.09), Vector3(0.24, 0.14, 0.03), armor_mat)
+	if loadout.part_intact("left_side") > 0:
+		_part(root, Vector3(-0.19, 1.10, 0.02), Vector3(0.03, 0.24, 0.20), armor_mat)
+	if loadout.part_intact("right_side") > 0:
+		_part(root, Vector3(0.19, 1.10, 0.02), Vector3(0.03, 0.24, 0.20), armor_mat)
 
 
 ## 上臂护甲挂在相机手臂上（不在躯干），否则抬手/侧身时护甲会留在原地。
@@ -681,9 +770,15 @@ func _part(parent: Node3D, pos: Vector3, size: Vector3, mat: Material) -> MeshIn
 
 func _loadout_signature() -> String:
 	var loadout := GameState.player_loadout
-	return "%d|%s|%d|%s" % [
+	# 分部位插板：部位有板还不够，叠了几块、还剩几块完好也要进签名，
+	# 否则加板/打碎一块之后模型不会重建。
+	var parts := ""
+	for part in loadout.plate_slots():
+		parts += "%s%d/%d," % [part, loadout.part_count(part), loadout.part_intact(part)]
+	return "%d|%s|%s|%d|%s" % [
 		loadout.armor_level,
 		",".join(loadout.armor_parts),
+		parts,
 		loadout.helmet_level,
 		",".join(loadout.helmet_parts),
 	]
@@ -836,6 +931,17 @@ func is_crouched() -> bool:
 	return crouch_amount > 0.5
 
 
+## 联机蹲姿契约：0=站立 / 1=全蹲，直接用控制器值，别再从眼高反推。
+func get_crouch_amount() -> float:
+	return clampf(crouch_amount, 0.0, 1.0)
+
+
+## 本帧是否在冲刺（= 上一物理帧算出的结论）。
+## 武器层的收枪姿态与禁射判据都读这个，不要再按速度反推。
+func is_sprinting() -> bool:
+	return _sprinting
+
+
 ## 当前侧身程度 0..1（abs(_lean)），移速与晃动判据共用。
 func lean_ratio() -> float:
 	return absf(_lean)
@@ -861,6 +967,61 @@ func equip_weapons(weapon_ids: Array[String]) -> void:
 	for weapon_id: String in weapon_ids:
 		loadout_ids.append(weapon_id)
 	weapon.setup_with(self, camera, weapon_ids)
+	refresh_first_person_arms()
+
+
+## 换枪/换镜后重建手部锚点，并补标视角渲染层。
+## 必须在 _build_first_person_arms 之后再 _mark_viewmodel：新建的网格默认在层 1，
+## 先标后建会让手臂吃不到视角补光，还会被倍镜 SubViewport 拍进镜片里。
+func refresh_first_person_arms() -> void:
+	if weapon == null or _body_uniform == null:
+		return
+	_build_first_person_arms(_body_uniform)
+	_mark_viewmodel(weapon)
+
+
+## 第一人称补光：真实世界里枪身在阴影里靠天光和墙面反弹也能看出形体，
+## 但纯实时光照下背光时整把枪会黑成剪影。这盏小范围灯只照 viewmodel 层（第 2 层），
+## 不影响世界物体，也不投影——纯粹是把枪的棱线和高光提出来，读得清拿了什么枪。
+const VIEWMODEL_LAYER_BIT := 2
+## 第一人称手的独立渲染层（bit 3）：不吃枪的贴脸补光，只吃自己的弱补光。
+const HAND_LAYER_BIT := 4
+var _view_fill: OmniLight3D
+
+
+func _build_view_fill() -> void:
+	_view_fill = OmniLight3D.new()
+	_view_fill.name = "ViewmodelFill"
+	_view_fill.light_color = Color(0.80, 0.86, 1.0)
+	_view_fill.light_energy = 0.85
+	_view_fill.omni_range = 2.2
+	_view_fill.omni_attenuation = 1.8
+	_view_fill.light_specular = 1.2
+	_view_fill.shadow_enabled = false
+	_view_fill.light_cull_mask = VIEWMODEL_LAYER_BIT
+	_view_fill.position = Vector3(0.18, 0.06, -0.22)
+	camera.add_child(_view_fill)
+
+
+## 把枪放第 2 层吃贴脸补光；手留在默认层，用材质自发光保证逆光下也看得清。
+## 手不能跟枪同层：ViewmodelFill 离枪只有 10cm，手在那一层会被打成石膏白。
+## 也不给手单独加灯 —— 换枪时改 light_cull_mask 会触发引擎的
+## "indexing did not unpair geometries from light" 告警，自发光没有这个问题。
+func _mark_viewmodel(root: Node) -> void:
+	if root == null:
+		return
+	for node in root.find_children("*", "MeshInstance3D", true, false):
+		var mesh := node as MeshInstance3D
+		if mesh == null:
+			continue
+		var in_hands := false
+		var cursor: Node = mesh
+		while cursor != null:
+			if cursor == _hands:
+				in_hands = true
+				break
+			cursor = cursor.get_parent()
+		mesh.layers = 1 if in_hands else VIEWMODEL_LAYER_BIT
 
 
 ## 当前武器列表对应的槽位键。部署时选"无"会压缩槽位键，拾取时在这里补齐，
@@ -1047,6 +1208,7 @@ func _try_pick_up() -> bool:
 func _physics_process(delta: float) -> void:
 	if not is_alive():
 		velocity = Vector3.ZERO
+		_sprinting = false
 		return
 
 	# 落地判定要用移动前的贴地状态：跳跃当帧不算落地。
@@ -1071,6 +1233,8 @@ func _physics_process(delta: float) -> void:
 	var sprinting := Input.is_action_pressed("sprint") \
 			and not is_crouched() \
 			and stamina > 0.0 and not healing and not sprint_blocked()
+	# 本帧结论同时给武器层用：武器只在真冲刺时收枪、禁射。
+	_sprinting = sprinting
 
 	var speed := WALK_SPEED
 	if sprinting:
@@ -1091,8 +1255,9 @@ func _physics_process(delta: float) -> void:
 		speed *= 0.55
 	# 腿伤掉到一半就开始腿软，归零更明显；夹板固定后的 7 秒也还没缓过来。
 	speed *= limb_speed_mult()
-	# 防弹插板越重跑得越慢：钢制板 0.93，聚乙烯板 0.99。
-	speed *= GameState.player_loadout.armor_penalty()
+	# 防弹插板越重跑得越慢：走路用较缓的系数，冲刺掉得更明显。
+	speed *= GameState.player_loadout.sprint_penalty() if sprinting \
+		else GameState.player_loadout.armor_penalty()
 	# 任务道具也吃负重：情报箱 8kg 拿在手里就该跑不动，不能"自己跟着走"。
 	speed *= GameState.mission_carry_speed_mult()
 	# 肾上腺素只给一点速度，不改变蹲/冲刺的档位关系。
@@ -1318,12 +1483,13 @@ func _process(delta: float) -> void:
 		head.position.x = _clamp_lean_offset(_lean * LEAN_MAX)
 		# 侧身是整个身子倒过去（躯干 LEAN_BODY_TILT + LEAN_TORSO_TILT = 0.40），
 		# 头只转 0.1 的话看起来就是"只有身子在动、头不动"。加到 0.22：跟一半以上，又不晕。
-		head.rotation.z = -_lean * 0.22
+		# 用「实际探出比例」而不是按键意图：贴墙被裁住时相机已经停在墙内侧，
+		# 肩膀不跟着停就会从墙里穿出去。
+		var lean_visible := head.position.x / LEAN_MAX
+		head.rotation.z = -lean_visible * 0.22
 		# 蹲下时上身前倾，视线也要跟着往前探一点。只降高度不探头，头就像钉在原地。
 		head.position.z = -EYE_FORWARD - _stance_smooth() * 0.10
-		# 身体倾斜跟"实际探出去多少"走，而不是按键意图：贴墙被裁住时
-		# 相机停在墙内侧，肩膀也不该还硬往墙里挤。
-		_update_body_pose(head.position.x / LEAN_MAX, delta)
+		_update_body_pose(lean_visible, delta)
 
 	_update_body_model(delta)
 
@@ -1343,29 +1509,19 @@ func _update_body_pose(lean_pose: float, delta: float) -> void:
 		# 蹲下不只是矮一截：上身跟着弯腰前倾，画面里能看出胸甲在转。
 		_body_torso.rotation.x = crouch * CROUCH_TORSO_LEAN
 		_body_torso.position.y = -crouch * CROUCH_DROP
-	# 手臂挂在武器控制器下，枪的摆动/后坐/换弹已经带着它走。
-	# 这里再叠一次侧身角，手就会相对握把转开 —— 侧身时看起来"手没挂在枪上"，
-	# 所以这里只留可见性控制，不再写 rotation。
+	# 手挂在武器控制器下，枪的摆动/后坐/换弹已经带着它走；
+	# 这里只做每帧握点/换弹解算和可见性，不再叠侧身角（那会让手脱把）。
+	_update_hands(delta)
 	if _body_arms != null:
-		# 开镜时枪移到画面正中，固定姿势的手臂对不上，直接收起（准镜里也看不到手）。
+		# 开镜时枪移到画面正中，握把姿势对不上，直接收起（准镜里也看不到手）。
 		_body_arms.visible = weapon == null \
 				or not (weapon.is_aiming() or weapon.ads_blend() > 0.5)
-		# 换弹时左手要离开护木去拿弹匣，交给武器自带的换弹手。
-		# 不收起的话画面里会同时出现两条前臂 + 一只换弹手。
-		var left_free: bool = weapon != null and weapon.is_reloading()
-		if _arm_left_fore != null:
-			_arm_left_fore.visible = not left_free
-		if _arm_left_hand != null:
-			_arm_left_hand.visible = not left_free
 	if _body_legs == null:
 		return
 	var drop := crouch * CROUCH_DROP
 	_body_legs.position.y = -drop
 	# 侧身时腿也要跟着倒一点，否则只有上半身在侧、下半身直挺挺站着。
 	_body_legs.rotation.z = -lean_pose * 0.05
-	# 髋部沉多少就折多少：髋高 0.85 扣掉下沉量后，用 cos 反解大腿前摆角。
-	# 小腿反折同样角度，两段等长 → 脚掌横向位移抵消，仍踩在 y=0，腿不会被压成短腿。
-	var hip_angle := acos(clampf((LEG_HIP_Y - drop) / LEG_HIP_Y, 0.0, 1.0))
 	# 迈步：两腿反相摆动，站定时迅速收回到 0，蹲着走也能看到腿交替。
 	var flat_speed := Vector2(velocity.x, velocity.z).length()
 	var gait := clampf(flat_speed / 3.0, 0.0, 1.0) if is_on_floor() else 0.0
@@ -1373,17 +1529,24 @@ func _update_body_pose(lean_pose: float, delta: float) -> void:
 		_gait_phase = fmod(_gait_phase + delta * (3.0 + flat_speed * 2.2), TAU)
 	else:
 		_gait_phase = lerpf(_gait_phase, 0.0, clampf(delta * 8.0, 0.0, 1.0))
-	var swing := sin(_gait_phase) * 0.34 * gait
+	var hip_y := LEG_HIP_Y - drop
 	for i in _body_hips.size():
-		var side := 1.0 if i == 0 else -1.0
-		var leg_swing := swing * side
-		var hip_a := hip_angle + leg_swing
-		var knee_a := -2.0 * hip_angle - maxf(0.0, leg_swing) * 1.2
-		_body_hips[i].rotation.x = hip_a
-		_body_knees[i].rotation.x = knee_a
+		# 脚底目标：y 固定回地面，z 随步态前后。用两骨 IK 解髋/膝角，
+		# 旧的「蹲角 + 摆动量」是线性叠加，蹲着走时脚会浮起十几厘米。
+		var step := sin(_gait_phase + (0.0 if i == 0 else PI)) * 0.16 * gait
+		var foot_y := -hip_y
+		var foot_z := -step
+		# 向前摆的那条腿抬脚，避免超过两段腿长之和后被动悬空。
+		if step < 0.0:
+			foot_y += -step * 0.35
+		var pose := _solve_leg(foot_y, foot_z, LEG_THIGH_LEN, LEG_SHIN_LEN)
+		_body_hips[i].rotation.x = pose.x
+		_body_knees[i].rotation.x = pose.y
 		if i < _body_feet.size():
-			# 脚掌反向转回世界水平，折叠时仍平贴地面。
-			_body_feet[i].rotation.x = -(hip_a + knee_a)
+			_body_feet[i].rotation.x = pose.z
+			# 身体绕 Z 倾了 LEAN_BODY_TILT、腿组又倾了 0.05，
+			# 脚掌必须反向转回来，否则侧身时鞋跟着翘起来。
+			_body_feet[i].rotation.z = lean_pose * (LEAN_BODY_TILT + 0.05)
 
 	# 鼠标可见时（背包/调试面板）点击 UI 不应该同时开枪或开镜。
 	var mouse_ready := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
@@ -1606,7 +1769,8 @@ func _release_throw() -> void:
 		"flash":
 			projectile.damage = 0.0
 			projectile.fuse = 2.0
-		"marker_smoke", "marker_ir", "marker_supply", "marker_heli", "marker_ir_recon":
+		"marker_smoke", "marker_ir", "marker_supply", "marker_heli", "marker_ir_recon", \
+				"marker_jammer", "marker_chaff":
 			# 标记弹落地即触发支援：引信 1.6 秒，比烟/闪短一点，落点更实。
 			projectile.damage = 0.0
 			projectile.fuse = 1.6
@@ -1741,7 +1905,10 @@ func _update_stamina(delta: float, sprinting: bool) -> void:
 	var leg_hurt := leg_severity()
 	if sprinting and flat_speed > 0.5:
 		# 腿伤后冲刺更费体力：半伤 ×1.25，归零 ×1.5。
-		drain_stamina(STAMINA_SPRINT_COST * delta * (1.0 + (LEG_SPRINT_COST_MULT - 1.0) * leg_hurt))
+		# 插板越重，冲刺每秒掉的体力越多（见 Loadout.stamina_drain_mult）。
+		var drain := STAMINA_SPRINT_COST * delta * (1.0 + (LEG_SPRINT_COST_MULT - 1.0) * leg_hurt)
+		drain *= GameState.player_loadout.stamina_drain_mult()
+		drain_stamina(drain)
 	elif leg_hurt > 0.0 and flat_speed > 0.5 and is_on_floor():
 		# 腿伤后走路也是在硬撑：每一步都在掉体力（正常走路本来不消耗）。
 		drain_stamina(LEG_WALK_STAMINA_COST * leg_hurt * delta)
@@ -2185,8 +2352,10 @@ func take_hit(amount: float, part: String, ammo_id := "", armor_part := "") -> v
 		var bleed_chance := 0.11
 		if on_head:
 			bleed_chance = 0.30
-		elif part == "chest" or part == "torso" or cover_part == "chest" \
-				or part == "back" or cover_part == "back":
+		elif part == "torso" or cover_part == "torso" \
+				or part in Loadout.TORSO_PLATE_PARTS \
+				or cover_part in Loadout.TORSO_PLATE_PARTS:
+			# 躯干整体（胸/腹/背/肩/侧）都是大血管密集区；分部位后不能只认胸背。
 			bleed_chance = 0.22
 		elif on_legs:
 			bleed_chance = 0.14
@@ -2319,6 +2488,11 @@ func _enter_downed() -> void:
 	# 近景景深全糊：不写 shader 也能得到"眼睛对不上焦"的效果。
 	_set_downed_blur(true)
 	downed_changed.emit(true)
+	# 进倒地就先把"救不了自己"的原因说清楚：等玩家按了 F 才提示太晚。
+	if Net.online():
+		defib_failed.emit("倒地 — 多人模式不能自救，等队友拉你")
+	elif _defib_capacity() <= 0:
+		defib_failed.emit("倒地 — 没有心脏起搏器，倒地时间耗尽就阵亡")
 
 
 ## 倒地模糊的开关。Camera3D.attributes 默认是 null，必须先补一个实例，
@@ -2361,16 +2535,39 @@ func revive_from_downed(revive_health := 30.0) -> void:
 	_leave_downed(revive_health)
 
 
-## 倒地时按 F 尝试自救。只有 PVP / 死亡竞赛能用起搏器，
-## PVE 里倒地就只能等队友——那正是"倒地=等救援"的意义。
+## 倒地时按 F 尝试用电击器自救。只在单机（清剿 / 死亡竞赛 / 训练场）生效：
+## 带了一件就这一趟三次电击、六十秒冷却；没带就等倒地时间耗尽。
+## 联机（合作 / PVP）不给自救——多人里自救会让"队友拉人"失去意义。
 func _try_self_revive() -> void:
 	if not downed or _defib_game != null:
 		return
-	if not (GameState.is_deathmatch() or Net.game_mode == "pvp"):
+	# 多人（合作 / PVP）一律不给自救：否则四个人各带一件起搏器，
+	# 倒地等于无敌三十秒，队友救治这条玩法直接被废掉。
+	if Net.online():
+		defib_failed.emit("多人模式不能自救 — 等队友过来拉你")
 		return
-	if defib_charges <= 0 or defib_cooldown > 0.0:
+	if _defib_capacity() <= 0:
+		defib_failed.emit("没有心脏起搏器")
+		return
+	if defib_charges <= 0:
+		defib_failed.emit("起搏器电量用尽 — 这趟已经电过 %d 次" % DEFIB_CHARGES)
+		return
+	if defib_cooldown > 0.0:
+		defib_failed.emit("起搏器冷却中 %.0f 秒" % defib_cooldown)
 		return
 	_open_defib_minigame()
+
+
+## 这一趟最多能电几次：背包里没有起搏器就是 0。
+func _defib_capacity() -> int:
+	return DEFIB_CHARGES if GameState.item_count(DEFIB_ITEM_ID) > 0 else 0
+
+
+## 部署/开局时按最终库存刷满充能。换枪、捡枪这类中途动作不会调用它，
+## 所以救过一次之后不会因为换枪白白补回次数。
+func refresh_defib() -> void:
+	defib_charges = _defib_capacity()
+	defib_cooldown = 0.0
 
 
 func _open_defib_minigame() -> void:
@@ -2548,8 +2745,8 @@ func revive_at(pos: Vector3) -> void:
 	downed = false
 	downed_life = 0.0
 	downed_hp = 0.0
-	# 起搏器是每局限量的临时资源，重生就补满。
-	defib_charges = 3
+	# 起搏器是每局限量的临时资源，重生就补满；带没带仍然看背包。
+	defib_charges = _defib_capacity()
 	defib_cooldown = 0.0
 	_close_defib_minigame()
 	if _downed_rect != null:

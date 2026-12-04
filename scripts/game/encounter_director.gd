@@ -28,6 +28,8 @@ var mission: Node
 
 var _active := false
 var _waves := 0
+## 昼夜过渡黑屏期间完成的目标：先记一笔，解冻后补刷这一波。
+var _pending_wave := false
 ## 生成序号：守卫和增援共用，避免节点重名。
 var _spawn_seq := 0
 
@@ -74,6 +76,7 @@ func _disconnect_mission() -> void:
 func _on_mission_started(plan: Dictionary) -> void:
 	_active = true
 	_waves = 0
+	_pending_wave = false
 	set_process(true)
 	_spawn_objective_guards(plan)
 	if GameState.mission_debug:
@@ -83,6 +86,7 @@ func _on_mission_started(plan: Dictionary) -> void:
 
 func _on_mission_ended(_success: bool) -> void:
 	_active = false
+	_pending_wave = false
 	set_process(false)
 
 
@@ -91,6 +95,12 @@ func _process(_delta: float) -> void:
 		return
 	# 昼夜过渡黑屏期间冻结；任务结束或中止时同步停机。
 	if GameState.world_frozen:
+		return
+	# 过渡期间完成的那个目标，增援在这儿补上：直接丢掉的话，
+	# 玩家会遇到"明明打完了目标，后面一直没人来"，而且只在换天那一瞬间才复现。
+	if _pending_wave:
+		_pending_wave = false
+		_on_objective_completed(-1)
 		return
 	if mission == null or not is_instance_valid(mission) or not bool(mission.call("is_active")):
 		_active = false
@@ -102,6 +112,9 @@ func _on_objective_completed(_index: int) -> void:
 	if not _active or _waves >= MAX_WAVES:
 		return
 	if GameState.world_frozen:
+		# 黑屏过渡里刷人没有意义（玩家看不见、AI 也冻着），但这一波不能凭空消失：
+		# 记下来，解冻那一帧补刷。
+		_pending_wave = true
 		return
 	if squad == null or not is_instance_valid(squad) or level == null:
 		return
@@ -135,10 +148,25 @@ func _pick_spawn() -> Vector3:
 	if candidates.is_empty():
 		return Vector3.INF
 	candidates.sort_custom(func(a, b): return float(a["dist"]) > float(b["dist"]))
+	# 先按标准净空找一遍。
+	var point := _first_clear(candidates, SPAWN_CLEAR_RADIUS, SPAWN_CLEAR_HEIGHT)
+	if point != Vector3.INF:
+		return point
+	# 一个都不通时放宽半径再来一遍：地图上临时摆的箱子/残骸/掉落物经常只卡住
+	# 那 0.55 米的圈，却会让整波增援刷不出来（玩家看到的现象是"打完目标没人来"）。
+	# 半身卡墙的根因是"脚下没有地板"或"人点在墙里"，0.33 米足够筛掉这两种。
+	point = _first_clear(candidates, SPAWN_CLEAR_RADIUS * 0.6, SPAWN_CLEAR_HEIGHT)
+	if point != Vector3.INF:
+		return point
+	return Vector3.INF
+
+
+## 从（已按距离排序的）候选里取第一个通过净空检查的点。
+func _first_clear(candidates: Array, radius: float, height: float) -> Vector3:
 	for raw in candidates:
 		var c: Dictionary = raw
 		var point: Vector3 = c["pos"] + Vector3(0, 0.1, 0)
-		if _stand_clear(point, SPAWN_CLEAR_RADIUS, SPAWN_CLEAR_HEIGHT):
+		if _stand_clear(point, radius, height):
 			return point
 		if GameState.mission_debug:
 			print("ENCOUNTER: 出生点 %.0f, %.0f 被挡住，换下一个" % [point.x, point.z])
@@ -201,6 +229,10 @@ func _spawn_enemy(pos: Vector3, kind_override := "", role_override := "",
 ## 给每个"必做 + 按住 F"型目标配一名守军。可选目标不配，避免人数膨胀。
 func _spawn_objective_guards(plan: Dictionary) -> void:
 	if level == null or squad == null or player == null:
+		return
+	# 战役人数由章节表钉死（第 4 章还要额外补 14 人），不能再按目标加守军，
+	# 否则「总览 6 人」进关会变成 7~8 人。
+	if GameState.campaign_active():
 		return
 	var placed: Array[Vector3] = []
 	var count := 0

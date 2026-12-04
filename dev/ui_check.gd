@@ -6,10 +6,6 @@ extends Node
 
 func _ready() -> void:
 	GameState.skip_save_load = true
-	# 检查 HUD/暂停菜单时跳过教程，否则教程层会盖住截图。
-	var tutorial_script := preload("res://scripts/ui/tutorial.gd")
-	var tutorial_was_seen: bool = tutorial_script.has_seen()
-	tutorial_script.set_seen(true)
 	var main = load("res://scenes/main.tscn").instantiate()
 	add_child(main)
 	await get_tree().create_timer(2.0).timeout
@@ -27,7 +23,6 @@ func _ready() -> void:
 
 	var player = main.get_node_or_null("Player")
 	if player == null:
-		tutorial_script.set_seen(tutorial_was_seen)
 		get_tree().quit(1)
 		return
 
@@ -87,7 +82,6 @@ func _ready() -> void:
 	GameState.optic_device = "nvg_mono"
 	player.blind(5.0)
 	print("FLASH: nvg blinded=%.1f peak=%.2f" % [player.blinded, player._blind_peak])
-	tutorial_script.set_seen(tutorial_was_seen)
 	get_tree().quit(0)
 
 

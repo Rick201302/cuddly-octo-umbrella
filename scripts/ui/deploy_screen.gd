@@ -6,20 +6,20 @@ extends CanvasLayer
 
 signal deployed
 
-const TutorialScript := preload("res://scripts/ui/tutorial.gd")
 const MapStoreScript := preload("res://scripts/game/map_store.gd")
-
+const MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
 const SLOT_KEYS := ["large1", "large2", "sidearm"]
 const SLOT_TITLES := {"large1": "主武器 1", "large2": "主武器 2", "sidearm": "手枪位"}
 # 首次打开时三个武器位是否展开。想直接得到"三行大字 + 装备区"的极简首屏，
 # 把它改成 false 即可（折叠状态在本次打开期间会被记住）。
 const DEFAULT_SECTION_EXPANDED := true
 
-## 护甲部位显示名。键与 Loadout.plate_slots() 返回的部位 id 对应。
+## 护甲部位显示名。键与 Items.PLATE_PART_CAPS 一致；界面优先用
+## Items.plate_part_label()，这里留一份给旧代码兜底。
 const PART_LABELS := {
-	"chest": "胸", "back": "背", "left_side": "左侧", "right_side": "右侧",
-	"groin": "腹股沟", "shoulders": "肩", "thighs": "大腿",
-	"knees": "膝", "upper_arms": "上臂",
+	"chest": "胸部", "abdomen": "腹部", "back": "背部",
+	"left_shoulder": "左肩", "right_shoulder": "右肩",
+	"left_side": "左侧躯干", "right_side": "右侧躯干",
 }
 
 ## 弹匣数量选项。只显示不超过胸挂上限的部分（上限见 Items.RIGS）。
@@ -80,11 +80,14 @@ const ATTACH_SHORT := {
 	"muzzle_flash_hd": "四叉消焰", "muzzle_supp_heavy": "重消音",
 	"iron_ar": "机瞄", "iron_ak": "机瞄", "iron_pistol": "机瞄",
 	"reddot_micro": "微型红点", "reddot_tube": "筒式红点", "holo_sq": "全息",
-	"prism2x": "2× 棱镜", "scope4x": "4× 镜", "scope6x": "6× 镜",
+	"prism2x": "1.5× 棱镜", "prism_thermal": "热像棱镜",
+	"scope4x": "4× 镜", "scope6x": "6× 镜",
 	"vertical": "垂直握把", "angled": "斜角握把",
 	"grip_ergo": "人体工学", "grip_stubby": "短垂直", "grip_handstop": "手挡",
-	"standard": "标准", "quick": "快拔 20", "extended": "扩容 35",
-	"drum_45": "小弹鼓 45", "drum_60": "弹鼓 60",
+	# 弹匣各档只写名字，容量按枪械口径单独算（扩容在 5.56 上是 35、在 7.62×51 上是 25），
+	# 写死在按钮上会和实际不符；具体发数放在悬停提示的“容量 N 发”里。
+	"standard": "标准", "quick": "快拔", "extended": "扩容",
+	"drum_45": "小弹鼓", "drum_60": "弹鼓",
 	"light": "轻托", "heavy": "重托", "stock_carbon": "碳纤托",
 	"stock_precision": "精射托", "stock_sniper": "狙击托",
 	"laser_red": "红激光", "laser_ir": "红外",
@@ -172,7 +175,25 @@ func setup(player_ref: Player) -> void:
 	GameState.deploying = true
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 60
-	if _is_deathmatch():
+	if GameState.campaign_active():
+		# 战役：地图/时段/派系/人数/配装全部由章节钉死，没有配装分页。
+		GameState.apply_campaign_loadout()
+		var ch: Dictionary = GameState.campaign_chapter()
+		var slots: Dictionary = ch.get("loadout", {}).get("slots", {})
+		_loadout_ids = {
+			"large1": String(slots.get("large1", "")),
+			"large2": String(slots.get("large2", "")),
+			"sidearm": String(slots.get("sidearm", "")),
+		}
+		var ammo: Dictionary = ch.get("loadout", {}).get("ammo", {})
+		_magazines = {}
+		for key in SLOT_KEYS:
+			var cfg: Dictionary = ammo.get(key, {})
+			_magazines[key] = int(cfg.get("magazines", 0))
+		_carrier_touched = true
+		_helmet_touched = true
+		_tab = "mission"
+	elif _is_deathmatch():
 		# 死亡竞赛：只有手枪 + 两个弹匣，装备全靠空投。
 		GameState.reset_deathmatch_loadout()
 		_loadout_ids = {"large1": "", "large2": "", "sidearm": "pistol"}
@@ -239,6 +260,9 @@ func _build() -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(root)
+	if GameState.campaign_active():
+		_build_campaign_brief(root)
+		return
 
 	var dim := ColorRect.new()
 	dim.color = Color(0.02, 0.03, 0.04, 0.78)
@@ -438,7 +462,7 @@ func _rebuild_content() -> void:
 				_build_spawn_section(_content)
 				_build_faction_section(_content)
 			else:
-				_build_tutorial_section(_content)
+				_build_controls_section(_content)
 				_build_mission_op_section(_content)
 				_build_boss_wars_section(_content)
 		"weapons":
@@ -553,11 +577,14 @@ func _build_mission_params_section(parent: VBoxContainer) -> void:
 	map_type_row.add_theme_constant_override("separation", 6)
 	map_type_row.add_child(_small_label("地图："))
 	var names := MapStoreScript.list_names()
+	# 旧版可能有人把「废弃工厂IND-04」存进了 user://maps；现在它是常规地图按钮，
+	# 从自定义下拉里过滤掉，避免重复入口或误读旧固定场景。
+	names.erase("废弃工厂IND-04")
 	if not names.has(GameState.custom_map_name) and not names.is_empty():
 		GameState.custom_map_name = names[0]
 	var has_custom := names.has(GameState.custom_map_name)
-	for option: Array in [["ruined", "废墟街区"], ["district", "临城街区"],
-			["longstreet", "远郊长街"], ["custom", "自定义地图"]]:
+	for option: Array in [["ruined", "废墟街区"], ["ind04", "废弃工厂"],
+			["district", "临城街区"], ["longstreet", "远郊长街"], ["custom", "自定义地图"]]:
 		var id := String(option[0])
 		var b := Button.new()
 		b.text = String(option[1])
@@ -569,6 +596,8 @@ func _build_mission_params_section(parent: VBoxContainer) -> void:
 		b.disabled = client_locked or (id != "ruined" and not preset_ok) 			or (id == "custom" and not has_custom)
 		if id == "district":
 			b.tooltip_text = "现实住宅城区：主街贯通 + 生活街块，尺寸跟随下面的「地图大小」"
+		elif id == "ind04":
+			b.tooltip_text = "程序化废弃工厂：主厂房、功能房、装卸场、两层办公楼，" 				+ "尺寸跟随下面的「地图大小」（80×70 / 100×85 / 120×100 米）"
 		elif id == "longstreet":
 			b.tooltip_text = "128×256 米荒漠公路：230 米对穿射界 + 沙丘与两座村落，" 			+ "专打狙击/精确步枪（固定尺寸，不跟「地图大小」）"
 		b.pressed.connect(func() -> void:
@@ -601,13 +630,16 @@ func _build_mission_params_section(parent: VBoxContainer) -> void:
 		# 自定义图的尺寸由地图文件（cols/rows）决定，这三档只对废墟街区生效，
 		# 选中自定义图时置灰，否则玩家会以为点了能放大。
 		# 自定义图与远郊长街的尺寸都写死在预设里，这两档置灰，否则玩家会以为点了能放大。
-		b.disabled = client_locked 			or GameState.map_id == "custom" or GameState.map_id == "longstreet"
+		b.disabled = client_locked or GameState.map_id == "custom" \
+			or GameState.map_id == "longstreet"
 		b.pressed.connect(func() -> void:
 			GameState.map_size = id
 			_rebuild_content())
 		map_row.add_child(b)
 	if GameState.map_id == "custom":
-		map_row.add_child(_small_label("（尺寸由地图文件决定）"))
+		map_row.add_child(_small_label("（固定尺寸，不跟地图大小）"))
+	elif GameState.map_id == "ind04":
+		map_row.add_child(_small_label("（当前 %s）" % _ind04_size_label()))
 	parent.add_child(map_row)
 
 	# 各图配枪建议：纯提示文案，不丢任何物件到地图里。
@@ -668,6 +700,29 @@ func _build_mission_params_section(parent: VBoxContainer) -> void:
 				_rebuild_content())
 			respawn_row.add_child(rb)
 		parent.add_child(respawn_row)
+
+		# 目标胜场（整场）：PvP 的房主独占设置，客户端看不到这一行。
+		# 部署台每张图只开一次，比赛开始后没有重开入口，因此不需要额外的锁定逻辑。
+		if _is_pvp() and not client_locked:
+			var target_row := HBoxContainer.new()
+			target_row.add_theme_constant_override("separation", 6)
+			target_row.add_child(_small_label("目标胜场："))
+			var raw_target = GameState.get("match_target_wins")
+			var target_wins := int(raw_target) if raw_target != null else 3
+			if target_wins <= 0:
+				target_wins = 3
+			for value: int in [1, 2, 3, 4, 5]:
+				var tb := Button.new()
+				tb.text = "%d 胜" % value
+				tb.custom_minimum_size = Vector2(70, 26)
+				tb.modulate = Color(1, 1, 1) if target_wins == value \
+					else Color(0.6, 0.6, 0.6)
+				tb.tooltip_text = "先拿到 %d 个小局胜利的一方赢下整场" % value
+				tb.pressed.connect(func() -> void:
+					GameState.set("match_target_wins", value)
+					_rebuild_content())
+				target_row.add_child(tb)
+			parent.add_child(target_row)
 
 	# 空投只在死亡竞赛生效，其它模式不显示这些参数，免得调了没有反应。
 	if not _is_deathmatch():
@@ -851,7 +906,7 @@ func _on_spawn_point(index: int) -> void:
 
 
 ## 首次进入时的简短操作说明。键位从 InputMap 读，暂停菜单改键后会跟着变。
-func _build_tutorial_section(parent: VBoxContainer) -> void:
+func _build_controls_section(parent: VBoxContainer) -> void:
 	parent.add_child(_section_label("操作说明"))
 	var grid := GridContainer.new()
 	grid.columns = 2
@@ -883,20 +938,9 @@ func _build_tutorial_section(parent: VBoxContainer) -> void:
 		"治疗与弹药整理都在背包里：点医疗品使用（先走条，中弹会打断）；点弹夹查看余弹并装入/取出子弹。")
 	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(tip)
-	var reset_tutorial := Button.new()
-	reset_tutorial.text = "重置新手教程"
-	reset_tutorial.custom_minimum_size = Vector2(150, 24)
-	reset_tutorial.add_theme_font_size_override("font_size", 12)
-	reset_tutorial.pressed.connect(_on_reset_tutorial.bind(reset_tutorial))
-	parent.add_child(reset_tutorial)
 
 
-func _on_reset_tutorial(button: Button) -> void:
-	TutorialScript.reset_seen()
-	button.text = "已重置，下次部署生效"
-
-
-## 读取动作当前键名。鼠标动作显示左键/右键，HUD 和教程共用同一套显示口径。
+## 读取动作当前键名。鼠标动作显示左键/右键，HUD 与操作说明共用同一套显示口径。
 func _key_text(action: String) -> String:
 	for ev in InputMap.action_get_events(action):
 		if ev is InputEventKey:
@@ -1145,6 +1189,13 @@ func _build_attachment_section(parent: VBoxContainer, loadout_key: String) -> vo
 			String(Items.SLOT_NAME.get(slot, slot)),
 			_attachment_short_name(loadout_key, weapon_id, slot)]
 		button.tooltip_text = "点击查看该槽位的可选配件"
+		# 按钮上不再写死容量（同一档位换口径就变），折叠状态下改由悬停给出实际发数。
+		if slot == "mag" and weapon_def != null:
+			var cur_mag: String = GameState.get_attachment(weapon_id, slot)
+			if cur_mag == "":
+				cur_mag = Items.default_attachment(slot)
+			button.tooltip_text += "\n当前容量 %d 发" % Items.mag_capacity(
+				cur_mag, weapon_def.caliber_id, weapon_def.mag_size)
 		button.modulate = Color(1, 1, 1) if slot == open_slot else Color(0.65, 0.65, 0.63)
 		button.pressed.connect(_on_select_attach_slot.bind(loadout_key, slot))
 		slot_grid.add_child(button)
@@ -1223,9 +1274,9 @@ func _build_armor_section(parent: VBoxContainer) -> void:
 	var current := GameState.player_loadout.carrier_id
 	for carrier: Dictionary in Items.armor_carriers():
 		var id := String(carrier.get("id", ""))
-		var plate_count := int(carrier.get("max_plates", 0))
+		var plate_count := Items.carrier_capacity(id)
 		var button := Button.new()
-		button.custom_minimum_size = Vector2(238, 26)
+		button.custom_minimum_size = Vector2(272, 26)
 		button.add_theme_font_size_override("font_size", 12)
 		button.clip_text = true
 		var price := int(carrier.get("price", 0))
@@ -1237,7 +1288,7 @@ func _build_armor_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　¥%s 未购买" % _money(price)
-		button.text = "%s (%d 块) 整备 ¥%d%s" % [
+		button.text = "%s (最多 %d 块) 整备 ¥%d%s" % [
 			String(carrier.get("name", id)), plate_count, GameState.gear_deploy_fee(price), suffix]
 		if not bool(gate["ok"]):
 			button.tooltip_text = String(gate["text"])
@@ -1254,7 +1305,6 @@ func _build_armor_section(parent: VBoxContainer) -> void:
 	parent.add_child(row)
 
 	if current == "carrier_none":
-		parent.add_child(_small_label("未穿防弹衣，无法安装插板。"))
 		return
 	_build_plate_config(parent)
 
@@ -1266,7 +1316,7 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 	var level: int = lo.plate_level
 
 	# ---- 插板型号：材质 × 等级共 16 种，逐块买断；一格同定材质与等级 ----
-	parent.add_child(_section_label("插板型号（每块单独买断）"))
+	parent.add_child(_section_label("插板型号"))
 	var combo_grid := GridContainer.new()
 	combo_grid.columns = 4
 	combo_grid.add_theme_constant_override("h_separation", 6)
@@ -1291,17 +1341,18 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 				suffix = "　需解锁"
 			elif not owned:
 				suffix = "　¥%s 未购买" % _money(price)
-			button.text = "%s %s　挡 %d%%　整备 ¥%d%s" % [
+			var hp_cap := int(round(Items.plate_max_hp(mid, lv)))
+			button.text = "%s %s　挡 %d%%　耐 %d　整备 ¥%d%s" % [
 				String(material.get("name", mid)), String(level_def.get("name", lv)),
-				block_pct, fee, suffix]
+				block_pct, hp_cap, fee, suffix]
 			if not bool(gate["ok"]):
 				button.tooltip_text = String(gate["text"])
 			elif not owned:
 				button.tooltip_text = "在「购买 · 护甲与装具」页买断这一块（¥%s）" % _money(price)
 			else:
-				button.tooltip_text = "%s\n每块 %.1fkg｜标价 ¥%d｜整备费 ¥%d\n挡弹 %d%%" % [
+				button.tooltip_text = "%s\n每块 %.1fkg｜标价 ¥%d｜整备费 ¥%d\n挡弹 %d%%｜耐久 %d" % [
 					String(material.get("desc", "")), float(material.get("weight", 0.0)),
-					price, fee, block_pct]
+					price, fee, block_pct, hp_cap]
 			button.disabled = not available
 			var selected := mid == material_id and lv == level
 			button.modulate = Color(1, 1, 1) if selected else Color(0.72, 0.72, 0.7)
@@ -1309,61 +1360,113 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 			combo_grid.add_child(button)
 	parent.add_child(combo_grid)
 
-	# ---- 部位（只列当前载体支持的槽位，装满后未选中的按钮置灰） ----
-	var part_row := HBoxContainer.new()
-	part_row.add_theme_constant_override("separation", 6)
-	part_row.add_child(_small_label("防护部位："))
-	var max_plates: int = GameState.max_plates()
-	var used: int = lo.plate_parts.size()
+	# ---- 分部位配置：每个部位一行，−/+ 增减 ----
+	parent.add_child(_section_label("分部位插板"))
+	var part_box := VBoxContainer.new()
+	part_box.add_theme_constant_override("separation", 3)
 	for part: String in GameState.plate_slots():
-		var selected: bool = part in lo.plate_parts
-		var button := Button.new()
-		button.custom_minimum_size = Vector2(70, 22)
-		button.add_theme_font_size_override("font_size", 12)
-		button.text = String(PART_LABELS.get(part, part))
-		if selected:
-			button.modulate = Color(1, 1, 1)
-			button.tooltip_text = "已装插板，点击卸下"
-		else:
-			button.modulate = Color(0.6, 0.6, 0.6)
-			button.disabled = used >= max_plates
-			if button.disabled:
-				button.tooltip_text = "插板已装满，先卸下一块"
-			else:
-				button.tooltip_text = "点击装上插板"
-		button.pressed.connect(_on_plate_part.bind(part))
-		part_row.add_child(button)
-	parent.add_child(part_row)
+		part_box.add_child(_plate_part_row(part))
+	part_box.add_child(_plate_quick_row())
+	parent.add_child(part_box)
 
-	# ---- 携带数量：按载体槽位顺序增删，数量绝不会超过防弹衣上限 ----
-	var count_row := HBoxContainer.new()
-	count_row.add_theme_constant_override("separation", 6)
-	count_row.add_child(_small_label("携带数量："))
-	var minus := Button.new()
-	minus.text = "−"
-	minus.custom_minimum_size = Vector2(30, 22)
-	minus.add_theme_font_size_override("font_size", 12)
-	minus.disabled = used <= 0
-	minus.pressed.connect(_on_plate_count.bind(-1))
-	count_row.add_child(minus)
-	count_row.add_child(_small_label("%d / %d 块（上限 %d）" % [used, max_plates, max_plates]))
-	var plus := Button.new()
-	plus.text = "+"
-	plus.custom_minimum_size = Vector2(30, 22)
-	plus.add_theme_font_size_override("font_size", 12)
-	plus.disabled = used >= max_plates
-	plus.pressed.connect(_on_plate_count.bind(1))
-	count_row.add_child(plus)
-	parent.add_child(count_row)
-
-	# ---- 总览：挡弹率 / 全套负重 / 移速与体力回复 / 插板整备费 ----
+	# ---- 总览：挡弹率 / 全套负重 / 走·冲刺·耐力 / 插板整备费 ----
 	var unit_price: int = Items.plate_price(material_id, level)
 	var summary_pct := int(round(Items.plate_block(material_id, level) * 100.0))
-	var total_fee: int = GameState.gear_deploy_fee(unit_price) * lo.plate_parts.size()
+	var used := lo.plate_parts.size()
+	var total_fee: int = GameState.gear_deploy_fee(unit_price) * used
 	parent.add_child(_small_label(
-		"挡弹 %d%% ｜ 全套负重 %.1fkg ｜ 移速 ×%.2f ｜ 体力回复 ×%.2f ｜ 插板整备费 ¥%d" % [
-			summary_pct, lo.total_weight(), lo.armor_penalty(), lo.stamina_regen_mult(),
-			total_fee]))
+		"已装 %d / %d 块 ｜ 单块挡弹 %d%%" % [used, GameState.max_plates(), summary_pct]))
+	parent.add_child(_small_label(
+		"总负重 %.1fkg（防弹衣 %.1f + 插板 %.1f）" % [
+			lo.total_weight(),
+			float(Items.armor_carrier(lo.carrier_id).get("weight", 0.0)),
+			float(used) * float(Items.plate_material(material_id).get("weight", 0.0))]))
+	parent.add_child(_small_label(
+		"走路 ×%.2f ｜ 冲刺 ×%.2f ｜ 冲刺耐力消耗 ×%.2f ｜ 站定体力回复 ×%.2f" % [
+			lo.armor_penalty(), lo.sprint_penalty(), lo.stamina_drain_mult(),
+			lo.stamina_regen_mult()]))
+	parent.add_child(_small_label("插板整备费 ¥%d" % total_fee))
+
+
+## 单个部位的配置行：名称、数量/容量、增减按钮、防护与耐久。
+## 已报废的板在部署台不会出现（部署时会换新板），所以这里只显示满耐久。
+func _plate_part_row(part: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var count := GameState.plate_part_count(part)
+	var cap := GameState.plate_part_capacity(part)
+
+	var name_label := Label.new()
+	name_label.text = Items.plate_part_label(part)
+	name_label.custom_minimum_size = Vector2(72, 22)
+	name_label.add_theme_font_size_override("font_size", 13)
+	name_label.add_theme_color_override("font_color", Color(0.84, 0.86, 0.82))
+	row.add_child(name_label)
+
+	var minus := Button.new()
+	minus.text = "−"
+	minus.custom_minimum_size = Vector2(26, 22)
+	minus.add_theme_font_size_override("font_size", 13)
+	minus.disabled = count <= 0
+	minus.pressed.connect(_on_plate_part_delta.bind(part, -1))
+	row.add_child(minus)
+
+	var count_label := Label.new()
+	count_label.text = "%d / %d" % [count, cap]
+	count_label.custom_minimum_size = Vector2(52, 22)
+	count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	count_label.add_theme_font_size_override("font_size", 13)
+	count_label.add_theme_color_override("font_color",
+		Color(1.0, 0.88, 0.55) if count > 0 else Color(0.55, 0.57, 0.53))
+	row.add_child(count_label)
+
+	var plus := Button.new()
+	plus.text = "+"
+	plus.custom_minimum_size = Vector2(26, 22)
+	plus.add_theme_font_size_override("font_size", 13)
+	plus.disabled = count >= cap
+	plus.pressed.connect(_on_plate_part_delta.bind(part, 1))
+	row.add_child(plus)
+
+	var detail := Label.new()
+	detail.add_theme_font_size_override("font_size", 12)
+	detail.add_theme_color_override("font_color", Color(0.68, 0.7, 0.66))
+	if count <= 0:
+		detail.text = "—"
+	else:
+		var pct := int(round(Items.plate_block(
+			GameState.player_loadout.plate_material,
+			GameState.player_loadout.plate_level) * 100.0))
+		detail.text = "%s %s ｜ 挡弹 %d%% ｜ 耐久 %d" % [
+			Items.plate_material(GameState.player_loadout.plate_material).get("name", ""),
+			Items.plate_level(GameState.player_loadout.plate_level).get("name", ""),
+			pct, int(round(GameState.player_loadout.plate_max_hp()))]
+	row.add_child(detail)
+	return row
+
+
+## 快捷操作：每个部位各装一块 / 全部卸下。堆满某部位仍然要玩家自己点。
+func _plate_quick_row() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var fill := Button.new()
+	fill.text = "每部位一块"
+	fill.custom_minimum_size = Vector2(96, 24)
+	fill.add_theme_font_size_override("font_size", 12)
+	fill.pressed.connect(_on_plate_fill_default)
+	row.add_child(fill)
+	var clear := Button.new()
+	clear.text = "全部卸下"
+	clear.custom_minimum_size = Vector2(96, 24)
+	clear.add_theme_font_size_override("font_size", 12)
+	clear.pressed.connect(_on_plate_clear_all)
+	row.add_child(clear)
+	var total := Label.new()
+	total.add_theme_font_size_override("font_size", 12)
+	total.add_theme_color_override("font_color", Color(0.68, 0.7, 0.66))
+	total.text = "总容量 %d 块" % GameState.max_plates()
+	row.add_child(total)
+	return row
 
 
 ## 头盔：防护完全由型号决定，没有插板。
@@ -2096,6 +2199,121 @@ func _close_confirm() -> void:
 	_confirm_layer = null
 
 
+## 弹窗骨架：整层拦截点击 + 居中面板 + 标题，返回往里面塞内容的 VBox。
+## 购买弹窗有自己一套稳定流程，这里只给配装的覆盖/重命名用。
+func _build_modal(title: String) -> VBoxContainer:
+	_close_confirm()
+	var layer := Control.new()
+	layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layer.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(layer)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.62)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	layer.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(460, 0)
+	center.add_child(panel)
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 22)
+	panel.add_child(margin)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 12)
+	margin.add_child(box)
+	box.add_child(_section_label(title))
+	_confirm_layer = layer
+	return box
+
+
+## 弹窗底部的取消/确认按钮。确认按钮按下先关弹窗，再执行回调。
+func _modal_buttons(box: VBoxContainer, confirm_text: String, on_confirm: Callable) -> void:
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 10)
+	var cancel := Button.new()
+	cancel.text = "取消"
+	cancel.custom_minimum_size = Vector2(110, 32)
+	cancel.pressed.connect(_close_confirm)
+	buttons.add_child(cancel)
+	var confirm := Button.new()
+	confirm.text = confirm_text
+	confirm.custom_minimum_size = Vector2(130, 32)
+	confirm.pressed.connect(func() -> void:
+		_close_confirm()
+		on_confirm.call()
+	)
+	buttons.add_child(confirm)
+	box.add_child(buttons)
+
+
+## 通用确认弹窗：只显示文字，动作交给调用方。
+func _open_confirm_dialog(title: String, words_text: String, detail: String,
+		confirm_text: String, on_confirm: Callable) -> void:
+	var box := _build_modal(title)
+	var words := Label.new()
+	words.text = words_text
+	words.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	words.add_theme_font_size_override("font_size", 15)
+	box.add_child(words)
+	if detail != "":
+		box.add_child(_small_label(detail))
+	_modal_buttons(box, confirm_text, on_confirm)
+
+
+## 重命名弹窗：输入新名字，校验非空/不重名后写回文件。
+func _open_rename_dialog(old_name: String) -> void:
+	var box := _build_modal("重命名配装")
+	box.add_child(_small_label("把「%s」改成：" % old_name))
+	var edit := LineEdit.new()
+	edit.text = old_name
+	edit.max_length = 24
+	edit.custom_minimum_size = Vector2(400, 30)
+	box.add_child(edit)
+	var hint := _small_label("")
+	box.add_child(hint)
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 10)
+	var cancel := Button.new()
+	cancel.text = "取消"
+	cancel.custom_minimum_size = Vector2(110, 32)
+	cancel.pressed.connect(_close_confirm)
+	buttons.add_child(cancel)
+	var confirm := Button.new()
+	confirm.text = "改名"
+	confirm.custom_minimum_size = Vector2(130, 32)
+	buttons.add_child(confirm)
+	box.add_child(buttons)
+	confirm.pressed.connect(func() -> void:
+		var new_name := edit.text.strip_edges()
+		if new_name == "":
+			hint.text = "名字不能为空"
+			return
+		if new_name == old_name:
+			_close_confirm()
+			return
+		if GameState.has_loadout_preset_named(new_name):
+			hint.text = "已经有同名配装「%s」" % new_name
+			return
+		_close_confirm()
+		if GameState.rename_loadout_preset(old_name, new_name):
+			_preset_hint = "已把「%s」重命名为「%s」" % [old_name, new_name]
+			_preset_name_text = new_name
+		else:
+			_preset_hint = "重命名失败"
+		_rebuild_content()
+	)
+
+
 ## 配装预设：命名保存多套，列出所有存档，每套可读取或删除。
 func _build_preset_tab(parent: VBoxContainer) -> void:
 	parent.add_child(_section_label("配装预设"))
@@ -2121,9 +2339,9 @@ func _build_preset_tab(parent: VBoxContainer) -> void:
 	if names.is_empty():
 		parent.add_child(_small_label("还没有保存过配装。"))
 	else:
-		# 3 列排列：名字 + 读取 + 删除，宽屏下三套并排。
+		# 2 列排列：名字 + 读取 / 保存 / 重命名 / 删除，四个按钮一行放得下。
 		var grid := GridContainer.new()
-		grid.columns = 3
+		grid.columns = 2
 		grid.add_theme_constant_override("h_separation", 10)
 		grid.add_theme_constant_override("v_separation", 6)
 		for preset_name: String in names:
@@ -2140,6 +2358,20 @@ func _build_preset_tab(parent: VBoxContainer) -> void:
 			load_button.custom_minimum_size = Vector2(64, 28)
 			load_button.pressed.connect(_on_load_preset.bind(preset_name))
 			card.add_child(load_button)
+
+			# 卡片上直接"保存"= 用当前配装覆盖这一套，方便随时把改动写回去。
+			var overwrite_button := Button.new()
+			overwrite_button.text = "保存"
+			overwrite_button.tooltip_text = "用当前部署台里的配装覆盖「%s」" % preset_name
+			overwrite_button.custom_minimum_size = Vector2(64, 28)
+			overwrite_button.pressed.connect(_request_save_preset.bind(preset_name))
+			card.add_child(overwrite_button)
+
+			var rename_button := Button.new()
+			rename_button.text = "重命名"
+			rename_button.custom_minimum_size = Vector2(76, 28)
+			rename_button.pressed.connect(_open_rename_dialog.bind(preset_name))
+			card.add_child(rename_button)
 
 			var delete_button := Button.new()
 			delete_button.text = "删除"
@@ -2165,8 +2397,27 @@ func _on_save_preset() -> void:
 	if preset_name == "":
 		preset_name = "默认"
 	_preset_name_text = preset_name
+	_request_save_preset(preset_name)
+
+
+## 顶部保存按钮和每套配装卡片上的"保存"都走这里：
+## 名字已存在就先问一句，避免手滑把旧配装覆盖掉。
+func _request_save_preset(preset_name: String) -> void:
+	if GameState.has_loadout_preset_named(preset_name):
+		_open_confirm_dialog(
+			"覆盖配装",
+			"此配装跟「%s」同名 是否覆盖" % preset_name,
+			"覆盖后原来的配装内容无法恢复。",
+			"覆盖保存",
+			_do_save_preset.bind(preset_name))
+		return
+	_do_save_preset(preset_name)
+
+
+func _do_save_preset(preset_name: String) -> void:
 	var ok := GameState.save_loadout_preset(_loadout_ids, preset_name)
 	_preset_hint = "已保存「%s」" % preset_name if ok else "保存失败"
+	_preset_name_text = preset_name
 	_rebuild_content()
 
 
@@ -2258,12 +2509,25 @@ func _small_label(text: String) -> Label:
 
 ## 按当前选中的地图给一句配枪建议（纯文案，不丢任何物件）。
 ## 近距紧凑街区→霰弹/冲锋，三层公寓楼→步枪压内门，大废墟→精确步枪/狙击。
+## 废弃工厂三档尺寸的人读文案；只用于提示，实际建图由 ind04_gen.gd 按 map_size 现算。
+func _ind04_size_label() -> String:
+	match GameState.map_size:
+		"small":
+			return "80×70 m"
+		"large":
+			return "120×100 m"
+		_:
+			return "100×85 m"
+
+
 func _weapon_hint() -> String:
 	match GameState.map_id:
 		"longstreet":
 			return "远郊长街：230 米对穿——AW50/SVD/M110/MK14 + 4x/6x 镜；" 				+ "中段过街换位时带冲锋枪或手枪，沙丘脊上趴着打最稳"
 		"district":
 			return "临城街区：巷道与院内近——霰弹枪(Benelli M4)、冲锋枪(MP7)；三层公寓楼内——步枪(M4A1/G36C)贴门清角"
+		"ind04":
+			return "废弃工厂：厂房中近距——M4A1/AKM；装卸场中距——SCAR-L；办公楼 CQB——MP5A3 + 霰弹"
 		"custom":
 			return "自定义图：距离不定，步枪 + 手枪最稳"
 		_:
@@ -2382,19 +2646,30 @@ func _on_plate_part(part: String) -> void:
 	_rebuild_content()
 
 
-## 携带数量 +/-：按载体槽位顺序补最前面的空槽，或从末尾卸下。
-## GameState.toggle_plate_part() 内部会检查 max_plates()，这里再挡一次避免越界。
-func _on_plate_count(delta: int) -> void:
-	var lo := GameState.player_loadout
+## 分部位增减：delta > 0 加一块，< 0 减一块。上限与载体部位都由 Loadout 校验。
+func _on_plate_part_delta(part: String, delta: int) -> void:
+	var changed := false
 	if delta > 0:
-		if lo.plate_parts.size() >= GameState.max_plates():
-			return
-		for part: String in GameState.plate_slots():
-			if not part in lo.plate_parts:
-				GameState.toggle_plate_part(part)
-				break
-	elif delta < 0 and not lo.plate_parts.is_empty():
-		GameState.toggle_plate_part(lo.plate_parts[lo.plate_parts.size() - 1])
+		changed = GameState.add_plate(part)
+	elif delta < 0:
+		changed = GameState.remove_plate(part)
+	if changed:
+		Sfx.play("switch", -16.0, 1.05)
+	_rebuild_content()
+
+
+## 每个可挂板部位各装一块：保留已经堆高的部位，只补空缺。
+func _on_plate_fill_default() -> void:
+	for part: String in GameState.plate_slots():
+		if GameState.plate_part_count(part) <= 0:
+			GameState.add_plate(part)
+	_rebuild_content()
+
+
+## 全部卸下：只保留防弹衣本体，负重回到最轻。
+func _on_plate_clear_all() -> void:
+	for part: String in GameState.plate_slots():
+		GameState.clear_plate_part(part)
 	_rebuild_content()
 
 
@@ -2595,7 +2870,192 @@ func _sync_current_ammo() -> void:
 		GameState.player_loadout.ammo_type = ammo_id
 
 
+func _build_campaign_brief(root: Control) -> void:
+	var ch: Dictionary = GameState.campaign_chapter()
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.03, 0.04, 0.82)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(dim)
+
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel.offset_left = 160
+	panel.offset_top = 48
+	panel.offset_right = -160
+	panel.offset_bottom = -48
+	root.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_top", 22)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margin)
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	margin.add_child(box)
+
+	var title := Label.new()
+	title.text = "战役 · 第 %s 章　%s" % [String(ch.get("id", "")), String(ch.get("name", ""))]
+	title.add_theme_font_size_override("font_size", 30)
+	box.add_child(title)
+
+	var subtitle := Label.new()
+	subtitle.text = String(ch.get("subtitle", ""))
+	subtitle.add_theme_font_size_override("font_size", 16)
+	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(subtitle)
+
+	var line := HSeparator.new()
+	box.add_child(line)
+
+	_campaign_row(box, "地图", _campaign_map_text(ch))
+	_campaign_row(box, "时段", "夜" if bool(ch.get("night", false)) else "黄昏")
+	var enemy_count := int(ch.get("enemy_count", 0))
+	var enemy_text := "%s · %d 人" % [Factions.label(String(ch.get("faction", ""))), enemy_count]
+	if enemy_count < 0:
+		var base := Factions.composition(String(ch.get("faction", ""))).size()
+		var extra := int(ch.get("extra_count", 0))
+		enemy_text = "%s · %d 人 + %s · %d 人（共 %d 人）" % [
+			Factions.label(String(ch.get("faction", ""))), base,
+			Factions.label(String(ch.get("extra_faction", ""))), extra, base + extra]
+	_campaign_row(box, "敌军", enemy_text)
+	var labels: Array[String] = []
+	for raw in ch.get("objectives", []):
+		labels.append(MissionDefsScript.label(String(raw)))
+	_campaign_row(box, "目标", " → ".join(labels) + (" → 撤离" if bool(ch.get("extraction", true)) else ""))
+	_campaign_row(box, "配装", GameState.campaign.loadout_text())
+	_campaign_row(box, "医疗", _campaign_medical_text(ch))
+	_campaign_row(box, "投掷物", _campaign_throwable_text(ch))
+
+	var tip_title := Label.new()
+	tip_title.text = "本章教学"
+	tip_title.add_theme_font_size_override("font_size", 17)
+	box.add_child(tip_title)
+	for raw in ch.get("tips", []):
+		var tip: Dictionary = raw
+		var lbl := Label.new()
+		lbl.text = "· " + String(tip.get("text", ""))
+		lbl.add_theme_font_size_override("font_size", 14)
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(lbl)
+
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.add_child(spacer)
+
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 12)
+	var back := Button.new()
+	back.name = "ExitDeployButton"
+	back.text = "返回大厅"
+	back.custom_minimum_size = Vector2(140, 42)
+	back.add_theme_font_size_override("font_size", 16)
+	back.pressed.connect(_exit_to_lobby)
+	buttons.add_child(back)
+	var grow := Control.new()
+	grow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	buttons.add_child(grow)
+	var start := Button.new()
+	start.name = "CampaignStartButton"
+	start.text = "开始行动"
+	start.custom_minimum_size = Vector2(220, 42)
+	start.add_theme_font_size_override("font_size", 17)
+	start.pressed.connect(_deploy)
+	buttons.add_child(start)
+	box.add_child(buttons)
+
+
+func _campaign_row(parent: VBoxContainer, label_text: String, value_text: String) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var key := Label.new()
+	key.text = label_text
+	key.custom_minimum_size = Vector2(72, 0)
+	key.add_theme_font_size_override("font_size", 15)
+	row.add_child(key)
+	var value := Label.new()
+	value.text = value_text
+	value.add_theme_font_size_override("font_size", 15)
+	value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(value)
+	parent.add_child(row)
+
+
+func _campaign_medical_text(ch: Dictionary) -> String:
+	var lo: Dictionary = ch.get("loadout", {})
+	var med: Dictionary = lo.get("medical", {})
+	var parts: Array[String] = []
+	for raw in med:
+		var count := int(med[raw])
+		if count <= 0:
+			continue
+		var def := Items.consumable(String(raw))
+		parts.append("%s ×%d" % [String(def.get("name", raw)), count])
+	return " · ".join(parts) if not parts.is_empty() else "无"
+
+
+func _campaign_throwable_text(ch: Dictionary) -> String:
+	var lo: Dictionary = ch.get("loadout", {})
+	var items: Dictionary = lo.get("throwables", {})
+	var names := {"grenade": "M67 破片手雷", "smoke": "M18 烟雾弹", "flash": "M84 闪光弹", "impact": "M68 碰炸手雷"}
+	var parts: Array[String] = []
+	for raw in items:
+		var count := int(items[raw])
+		if count <= 0:
+			continue
+		parts.append("%s ×%d" % [String(names.get(raw, raw)), count])
+	return " · ".join(parts) if not parts.is_empty() else "无"
+
+
+func _campaign_map_text(ch: Dictionary) -> String:
+	var map_id := String(ch.get("map_id", "ruined"))
+	if map_id == "longstreet":
+		return "远郊长街（128×256 米）"
+	var size_text: String = String({"small": "小", "medium": "中", "large": "大"}.get(String(ch.get("map_size", "medium")), "中"))
+	if map_id == "district":
+		return "临城街区 · %s" % size_text
+	return "废墟街区 · %s" % size_text
+
+
+## 战役部署：固定配装直接上场，不检查资金、解锁、买断与整备费。
+func _deploy_campaign() -> bool:
+	GameState.apply_campaign_loadout()
+	var ids: Array[String] = []
+	var slots: Array[String] = []
+	# 固定配装按槽位顺序收集，ids 与 slots 必须一一对应，_apply_reserve_magazines
+	# 用它们配对写备弹；不能按武器 id 反查，否则同一把枪占两个槽会错位。
+	for slot_key: String in SLOT_KEYS:
+		var wid := String(_loadout_ids.get(slot_key, ""))
+		if wid == "" or WeaponDefs.by_id(wid) == null:
+			continue
+		ids.append(wid)
+		slots.append(slot_key)
+	for raw_id in GameState.THROWABLE_IDS:
+		GameState.set_item_count(String(raw_id), int(GameState.deployed_throwables.get(raw_id, 0)))
+	for raw_id in GameState.MEDICAL_IDS:
+		GameState.set_item_count(String(raw_id), int(GameState.deployed_medical.get(raw_id, 0)))
+	if player != null and not ids.is_empty():
+		player.equip_weapons(ids)
+		_apply_reserve_magazines(ids, slots)
+	if player != null and player.weapon != null:
+		if not player.weapon.weapon_changed.is_connected(_on_weapon_changed):
+			player.weapon.weapon_changed.connect(_on_weapon_changed)
+	_sync_current_ammo()
+	_deployed_slots = slots
+	GameState.deploying = false
+	visible = false
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	deployed.emit()
+	return true
+
+
 func _deploy() -> bool:
+	if GameState.campaign_active():
+		return _deploy_campaign()
 	if _is_deathmatch():
 		# 死亡竞赛强制：手枪 + 两个弹匣，无甲无盔无投掷物。
 		GameState.reset_deathmatch_loadout()

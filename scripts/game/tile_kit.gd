@@ -136,9 +136,10 @@ static var _sand_tex: ImageTexture
 
 
 ## 建一块瓦片。center 是格中心（地面 y=0），rot_y 是绕 Y 的弧度。
-## 返回 {"cover": Array[Vector3], "building": Dictionary}。
+## 返回 {"node": 瓦片根节点, "cover": Array[Vector3], "building": Dictionary}。
+## node 给编辑器/尺寸预览用：要移动或删除一块瓦片时直接操作它，不必反查场景树。
 func build(parent: Node3D, id: String, center: Vector3, rot_y: float, visual_only := false) -> Dictionary:
-	var meta := {"cover": [], "building": {}}
+	var meta := {"node": null, "cover": [], "building": {}}
 	if not TileDefsScript.has_tile(id):
 		push_warning("TILE_KIT: 未知瓦片 %s" % id)
 		return meta
@@ -147,6 +148,7 @@ func build(parent: Node3D, id: String, center: Vector3, rot_y: float, visual_onl
 	pivot.position = center
 	pivot.rotation.y = rot_y
 	parent.add_child(pivot)
+	meta["node"] = pivot
 
 	match id:
 		"ground_asphalt": _ground(pivot, mat_simple(Color(0.17, 0.17, 0.18), "asphalt", 0.18), 0.0, not visual_only)

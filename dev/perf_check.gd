@@ -27,7 +27,7 @@ var _bench_done := false
 
 
 func _ready() -> void:
-	# 测试隔离：不读本机存档，避免设备/教程状态影响这局的敌人配置。
+	# 测试隔离：不读本机存档，避免设备状态影响这局的敌人配置。
 	GameState.skip_save_load = true
 	GameState.test_invincible = true
 	# 固定地图种子：每张图掩体点数、建筑数、敌人出生点都不同，不固定就没法

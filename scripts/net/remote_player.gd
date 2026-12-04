@@ -10,6 +10,7 @@ const EnemyAgentScript := preload("res://scripts/ai/enemy.gd")
 const FactionsScript := preload("res://scripts/ai/factions.gd")
 const EnemyTypesScript := preload("res://scripts/ai/enemy_types.gd")
 const WeaponDefsScript := preload("res://scripts/weapons/weapon_defs.gd")
+const WorldWeaponScript := preload("res://scripts/weapons/world_weapon.gd")
 
 ## 命中层：武器射线/手雷靠 layer 4 找到替身，这一层不能动。
 const HIT_LAYER := 4
@@ -36,8 +37,9 @@ const PUSH_MASK := 1 | 2 | 4
 const PUSH_PROBE_RADIUS := 0.36
 const PUSH_PROBE_HEIGHT := 1.74
 const PUSH_PROBE_CENTER := 0.9
-## 全蹲时的髋关节折叠角。和 enemy.gd 的蹲姿一致，约 75 度。
-const MAX_CROUCH_THETA := 1.309
+## 全蹲时的髋关节折叠角。AI 用 acos(1 - 0.30/(0.45+0.43)) ≈ 0.852 rad（49°），
+## 旧值 1.309（75°）会让替身的头比命中胶囊低 15cm，蹲着几乎判不出爆头。
+const MAX_CROUCH_THETA := 0.852
 ## 侧身到满时整具模型横向挪出的距离（米）。
 const LEAN_SHIFT := 0.28
 ## 倒地趴姿：整具模型绕 X 轴几乎放平（-87 度，留一点肩背弧度），
@@ -57,6 +59,11 @@ var downed := false
 var revive_progress := 0.0
 var _revive_bar: MeshInstance3D
 var weapon_id := ""
+## 对方瞄具 id。跟着 15Hz 状态包走，变化时用世界枪模重建替手里的枪。
+var _optic_id := ""
+## 上一次实际建出来的枪/镜，避免每个状态包都重建模型。
+var _built_weapon := ""
+var _built_optic := ""
 
 var _display_name := ""
 var _label: Label3D
@@ -73,6 +80,9 @@ var _lean := 0.0
 var _crouch := 0.0
 var _has_state := false
 var _last_label := ""
+## 替身步态：网络位置差分算速度，驱动骨架摆腿，不再像以前那样滑行。
+var _gait_phase := 0.0
+var _last_pos := Vector3.ZERO
 
 ## 对方激光的最近一帧状态：{on, ir, origin, end}。可见激光画落点，红外画光束。
 ## 两者都不该由本地再射线算一次：落点必须和开枪的人看到的完全一致。
@@ -221,11 +231,12 @@ func set_display_name(display_name: String) -> void:
 ## health/dead/weapon_id/lean/crouch 随同一个包下发；旧调用缺少新参数时保留当前状态。
 func apply_state(pos: Vector3, yaw: float, new_health := -1.0,
 		is_dead := false, new_weapon := "", new_lean := 0.0,
-		new_crouch := 0.0, new_downed := false, laser := {}) -> void:
+		new_crouch := 0.0, new_downed := false, laser := {}, new_optic := "") -> void:
 	# 第一个状态包直接落位，避免替身从世界原点滑过来。
 	if not _has_state:
 		global_position = pos
 		rotation.y = yaw
+		_last_pos = pos
 	target_position = pos
 	target_yaw = yaw
 	target_lean = clampf(new_lean, -1.0, 1.0)
@@ -234,8 +245,13 @@ func apply_state(pos: Vector3, yaw: float, new_health := -1.0,
 		health = new_health
 	dead = is_dead or health <= 0.0
 	downed = new_downed and not dead
-	if new_weapon != weapon_id:
+	if new_optic != "":
+		_optic_id = new_optic
+	if new_weapon != weapon_id or _gun == null or not is_instance_valid(_gun):
 		set_weapon(new_weapon)
+	elif new_optic != "":
+		# 只换镜不换枪：重建世界枪模，替手里的红点/倍镜立刻跟着变。
+		_rebuild_gun()
 	if laser is Dictionary:
 		_laser_state = laser
 	_refresh_death()
@@ -250,23 +266,23 @@ func apply_state(pos: Vector3, yaw: float, new_health := -1.0,
 ## 头顶标签：名字 · 武器 · 血量/阵亡。
 func set_weapon(id: String) -> void:
 	weapon_id = id
-	_apply_gun_scale()
+	_rebuild_gun()
 	_refresh_label()
 
 
-## 枪模长度按 WeaponDef.model_len 粗略缩放，至少能看出长短枪差别。
-func _apply_gun_scale() -> void:
-	if _gun == null or not is_instance_valid(_gun):
+## 用世界枪模重建替手里的枪。15Hz 的状态包每秒到 15 次，
+## 只有 weapon_id / optic_id 真的变了才重建，否则会把替身变成碎纸机。
+func _rebuild_gun() -> void:
+	if _built_weapon == weapon_id and _built_optic == _optic_id \
+			and _gun != null and is_instance_valid(_gun):
 		return
-	if weapon_id == "":
-		_gun.scale = Vector3.ONE
+	var parent: Node3D = _upper_body if _upper_body != null else _visual
+	if parent == null:
 		return
-	var def = WeaponDefsScript.by_id(weapon_id)
-	if def == null:
-		_gun.scale = Vector3.ONE
-		return
-	var factor := clampf(float(def.model_len), 0.85, 1.2)
-	_gun.scale = Vector3(1.0, 1.0, factor)
+	_gun = WorldWeaponScript.replace_gun(parent, _gun, weapon_id, _optic_id,
+		WorldWeaponScript.REFERENCE_LENGTH)
+	_built_weapon = weapon_id
+	_built_optic = _optic_id
 
 
 ## 武器射线走到这里：把伤害可靠地发给替身所属玩家，由目标本地 Player 结算护甲/死亡。
@@ -276,6 +292,15 @@ func take_hit(amount: float, part: String, hit_dir := Vector3.ZERO) -> void:
 	if Net.online():
 		Net.rpc_id(peer_id, "apply_player_damage", amount, part,
 			GameState.player_loadout.ammo_type, "")
+
+
+## AI 射线命中替身：弹种由开枪的 AI 决定（不是本地配装的弹种），
+## 否则远距离衰减/穿甲修正会按玩家自己的子弹算。
+func take_hit_from_ai(amount: float, part: String, ammo_id: String) -> void:
+	if dead or peer_id == 0:
+		return
+	if Net.online():
+		Net.rpc_id(peer_id, "apply_player_damage", amount, part, ammo_id, "", true)
 
 
 ## 精确护甲部位版本：chest/back/left_side 等由开枪端射线算好，
@@ -348,6 +373,14 @@ func _process(delta: float) -> void:
 	rotation.y = lerp_angle(rotation.y, target_yaw, weight)
 	_lean = lerpf(_lean, target_lean, weight)
 	_crouch = lerpf(_crouch, target_crouch, weight)
+	# 网络位置差分 → 步态速度：骨架自己会把站定时的摆幅平滑收回，
+	# 不再出现「人停了腿还定格在迈步中间」。
+	var speed := global_position.distance_to(_last_pos) / maxf(delta, 0.001)
+	_last_pos = global_position
+	if _rig != null:
+		if speed > 0.4:
+			_gait_phase += delta * (3.0 + speed * 1.6)
+		_rig.animate_locomotion(delta, speed, _gait_phase)
 	_apply_pose()
 	_refresh_laser()
 

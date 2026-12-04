@@ -2334,7 +2334,10 @@ func _merge_static_tree(root: Node3D) -> void:
 			continue
 		var mi := n as MeshInstance3D
 		# 灯头要单独控制显隐、挂脚本的节点可能被逻辑引用，都不合并。
-		if mi.is_in_group("street_light_heads") or mi.get_script() != null:
+		# 可击破玻璃的网格也不能合并：它碎了要隐藏的是自己这一块，
+		# 一旦并进整面墙的合并网格，隐藏原节点画面也不会消失。
+		if mi.is_in_group("street_light_heads") or mi.get_script() != null \
+				or _inside_breakable_glass(mi):
 			continue
 		if mi.mesh == null or mi.material_override == null:
 			continue
@@ -2369,6 +2372,16 @@ func _merge_static_tree(root: Node3D) -> void:
 			if parent != null:
 				parent.remove_child(mi)
 			mi.queue_free()
+
+
+## 网格是否挂在 BreakableGlass 下。玻璃碎后要按块隐藏，不能进静态合批。
+func _inside_breakable_glass(node: Node) -> bool:
+	var p := node.get_parent()
+	while p != null:
+		if p is BreakableGlass:
+			return true
+		p = p.get_parent()
+	return false
 
 
 func _parent() -> Node3D:

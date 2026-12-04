@@ -71,7 +71,10 @@ func get_loadout() -> Loadout:
 	return loadout
 
 
-func take_hit(amount: float, part: String) -> void:
+## 第三个参数是命中方向：玩家 / 敌人 / 联机替身的 take_hit 都有它，
+## 靶子这边也必须收下，否则 AI 对空还击或支援武器打到靶子时会抛
+## "Invalid call to function 'take_hit' ... Expected 2 argument(s)"。
+func take_hit(amount: float, part: String, _dir: Vector3 = Vector3.ZERO) -> void:
 	health -= amount
 	var part_name: String = PART_NAMES.get(part, part)
 	_label.text = "%s  -%d" % [part_name, int(round(amount))]

@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://reddot_ads_probe"]
+
+[ext_resource type="Script" path="res://dev/reddot_ads.gd" id="1_rdot"]
+
+[node name="RedDotADS" type="Node"]
+script = ExtResource("1_rdot")

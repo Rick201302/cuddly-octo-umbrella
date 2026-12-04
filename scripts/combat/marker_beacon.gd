@@ -1,6 +1,8 @@
 class_name MarkerBeacon
 extends Node3D
 
+const JammerFieldScript := preload("res://scripts/combat/jammer_field.gd")
+
 ## 支援信标：标记弹落地后立在落点上的「支援还在路上」指示物。
 ##
 ## 两种形态，由标记弹种类决定（见 Grenade.SUPPORT_MARKERS 的 beacon 字段）：
@@ -25,6 +27,9 @@ const SMOKE_RATE := 26.0
 const FADE_OUT := 4.5
 ## 兜底：支援被冷却拒绝、或对端没接住 arrived 时，最多亮这么久就必须自己收。
 const MAX_LIFE := 32.0
+## 被信号干扰器压制时多久复查一次。0.4 秒足够让玩家看不出延迟，
+## 又不会因为每帧查一遍干扰器列表把开销摊到所有信标上。
+const JAM_CHECK_INTERVAL := 0.4
 ## 频闪节奏：0.85 秒一个周期，亮 0.085 秒 —— 现实中的红外频闪器就是这个量级。
 const STROBE_PERIOD := 0.85
 const STROBE_FLASH := 0.085
@@ -45,6 +50,9 @@ var _smoke_material: StandardMaterial3D
 var _age := 0.0
 var _phase := 0.0
 var _fading := false
+## 被信号干扰器压制中：不频闪、不冒烟，但仍留在原地（打掉干扰器就会恢复）。
+var _suppressed := false
+var _jam_tick := 0.0
 
 
 ## 在 root 下生成一个信标。root 必须是场景根（不是标记弹自己——弹体落地就 queue_free 了）。
@@ -71,13 +79,20 @@ func _ready() -> void:
 		_build_smoke()
 	if Support.has_signal("support_arrived") and not Support.support_arrived.is_connected(_on_support_arrived):
 		Support.support_arrived.connect(_on_support_arrived)
+	# 落在干扰器作用范围里就直接是"哑"的：这是信号干扰器最关键的那一下手感。
+	_refresh_jam()
 
 
 func _process(delta: float) -> void:
 	_age += delta
 	if not _fading and _age > MAX_LIFE:
 		begin_fade()
-	if mode != "strobe" or _fading or _light == null:
+	# 干扰器随时可能被搓出来或被打掉，信标自己定期复查，不靠外部推。
+	_jam_tick += delta
+	if not _fading and _jam_tick >= JAM_CHECK_INTERVAL:
+		_jam_tick = 0.0
+		_refresh_jam()
+	if mode != "strobe" or _fading or _light == null or _suppressed:
 		return
 	_phase += delta
 	var t := fmod(_phase, STROBE_PERIOD)
@@ -202,8 +217,33 @@ func begin_fade() -> void:
 	tween.tween_callback(queue_free)
 
 
+## 干扰器压制/解除：停烟、灯灭，节点本身留着 —— 打掉干扰器当场恢复。
+func _refresh_jam() -> void:
+	if _fading:
+		return
+	var jammed: bool = JammerFieldScript.is_jammed(global_position)
+	if jammed == _suppressed:
+		return
+	_set_suppressed(jammed)
+
+
+func _set_suppressed(on: bool) -> void:
+	_suppressed = on
+	if _plume != null and is_instance_valid(_plume):
+		_plume.emitting = not on
+	if _light != null and is_instance_valid(_light):
+		_light.visible = not on
+
+
+## 只给自检用：信标当前是否被干扰器压着。
+func is_suppressed() -> bool:
+	return _suppressed
+
+
 ## 只给自检用：烟柱当前还在不在发烟。
 func is_emitting() -> bool:
+	if _suppressed:
+		return false
 	if mode == "strobe":
 		return _light != null and is_instance_valid(_light) and _light.light_energy > 0.6
 	return _plume != null and is_instance_valid(_plume) and _plume.emitting

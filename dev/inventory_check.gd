@@ -9,15 +9,11 @@ func _ready() -> void:
 	GameState.skip_save_load = true
 	# 测试期间敌人会开火，必须开无敌，否则装填/换镜会被无关枪击打断而随机失败。
 	GameState.test_invincible = true
-	var tutorial := preload("res://scripts/ui/tutorial.gd")
-	var was_seen: bool = tutorial.has_seen()
-	tutorial.set_seen(true)
 	var main = load("res://scenes/main.tscn").instantiate()
 	add_child(main)
 	await get_tree().create_timer(1.5).timeout
 	var player = main.get_node_or_null("Player")
 	if player == null or player.weapon == null:
-		tutorial.set_seen(was_seen)
 		get_tree().quit(1)
 		return
 
@@ -32,7 +28,6 @@ func _ready() -> void:
 	var mags: Array[Dictionary] = player.weapon.all_magazines()
 	if mags.is_empty():
 		print("INV: FAIL 没有弹匣")
-		tutorial.set_seen(was_seen)
 		get_tree().quit(1)
 		return
 	var test_mag: Dictionary = mags[0]
@@ -81,7 +76,12 @@ func _ready() -> void:
 	print("INV: interrupted=%s rounds=%d" % [str(interrupted), rounds_after])
 
 	# 4) 备用瞄具：携带后出现在网格，点选开始换镜，走完装到枪上。
+	# 军械库：付费瞄具要先买断才能带进背包；本探针只测换镜流程，直接记账。
+	for optic_id in ["scope4x", "reddot_micro"]:
+		if not GameState.equipped_attachments.has(optic_id):
+			GameState.equipped_attachments.append(optic_id)
 	GameState.carry_optic("scope4x")
+	GameState.carry_optic("reddot_micro")
 	InventoryUI.open()
 	await get_tree().process_frame
 	var optic_cards := 0
@@ -186,7 +186,6 @@ func _ready() -> void:
 		and swap_interrupted and second_swapping \
 		and mag_drop_ok and loaded_guard and reloaded_drop_guard and synced_index \
 		and base_optic_ok and low_amount > 0.5 and select_ok
-	tutorial.set_seen(was_seen)
 	player.health = player.MAX_HEALTH
 	print("INV: %s" % ("通过" if ok else "失败"))
 	get_tree().quit(0 if ok else 1)

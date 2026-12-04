@@ -54,6 +54,8 @@ var _reticle: ReticleCanvas
 var _recon: ReconCanvas
 var _scope_root: Control
 var _scope_material: ShaderMaterial
+var _scope_mask: ColorRect
+
 
 # 低体力暗角、失血脉动、治疗进度条都画在这张覆盖层上。
 var _effects: EffectsCanvas
@@ -123,6 +125,16 @@ void fragment() {
 
 # 热成像开枪闪光：热像仪在枪口焰面前会瞬间过曝，整幅画面白掉一下。
 const THERMAL_FLASH_TIME := 0.32
+## 热源专用渲染层。热像棱镜开镜时把它从主相机的 cull_mask 里摘掉，
+## 品红键色只留在画中画的镜片相机里，玩家自己的视野看不到紫色敌人。
+## 位序号避开 weapon_model 的 SCOPE_LAYER(1<<1) / VIEWMODEL_LAYER(1<<2)。
+const HOT_LAYER := 1 << 3
+## 热源原网格挪到这层：主相机照常看（正常材质、不变紫），镜片相机排除它，
+## 只拍 HOT_LAYER 上的品红副本。
+const ENEMY_LAYER := 1 << 4
+## 热源补扫间隔（毫秒）。敌人换装/换模型/新刷出时会新建网格，
+## 500ms 的空窗在热像里就是"敌人凭空消失"，压到 200ms。
+const THERMAL_SCAN_MS := 200
 
 # 三种像管的参数。gain 是亮度增益，noise 是噪点，vignette 是暗角，fov 是相机额外视野。
 # circles/radius/offset 描述圆形视场：双管两个圆、单管一个圆居中，半径和偏移按屏幕高度归一化。
@@ -180,10 +192,15 @@ var _nvg_applied_night := false
 var _thermal_hot_mat: StandardMaterial3D
 var _thermal_applied := false
 var _thermal_next_scan_ms := 0
-# 原 material_override 记录：instance id → 原材质（可能为 null），关闭热成像时逐个还原。
+# 热源记录：原网格 instance id → {"mesh", "layers", "clone"}。
+# 副本不是一次性快照：每帧把 transform/可见性同步过来，失效条目当场清掉。
 var _thermal_restore: Dictionary = {}
-# 被临时摘掉 "reload_mat" 标记的节点：换弹逻辑靠这个标记判断材质是否已经复制过。
-var _thermal_meta_guard: Dictionary = {}
+# 主相机是否已经摘掉 HOT_LAYER，以及摘之前原始的 cull_mask。
+var _hot_mask_applied := false
+var _hot_mask_default := 0
+# 镜片相机的原始 cull_mask：开热像棱镜时它排除 ENEMY_LAYER，退出时还原。
+var _scope_cam_saved: Camera3D
+var _scope_cam_default := 0
 # 热成像期间临时关掉辉光。敌人模型是许多薄方块拼的，辉光会把它们糊成一团灰雾，
 # 关掉后每个热源才是干净的白块。
 var _thermal_env: Environment
@@ -210,6 +227,8 @@ func bind(player_ref: Player, squad_ref: Squad) -> void:
 			player.heal_used.connect(_on_heal_used)
 		if not player.heal_failed.is_connected(_on_heal_failed):
 			player.heal_failed.connect(_on_heal_failed)
+		if not player.defib_failed.is_connected(_on_defib_failed):
+			player.defib_failed.connect(_on_defib_failed)
 		if player.weapon != null and not player.weapon.fired.is_connected(_on_weapon_fired):
 			player.weapon.fired.connect(_on_weapon_fired)
 	if squad and not squad.leader_killed.is_connected(_on_leader_killed):
@@ -290,9 +309,11 @@ func _ignore_mouse(node: Node) -> void:
 func _build_optics(root: Control) -> void:
 	# 热源键色用品红：场景里没有任何材质用这个颜色，色键不会误命中普通物体。
 	# UNSHADED 让远近、光照都不影响键色纯度，关雾避免远处热源被雾染灰后检不出来。
+	# 亮度压到 0.5：热像棱镜是画中画，镜片外面的世界照常显示，纯亮品红会在镜片外
+	# 漏出一个刺眼的粉色人形；压暗后镜片外只是一点暗紫，镜片内侧仍能满键提白。
 	_thermal_hot_mat = StandardMaterial3D.new()
 	_thermal_hot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_thermal_hot_mat.albedo_color = Color(1.0, 0.0, 1.0)
+	_thermal_hot_mat.albedo_color = Color(0.5, 0.0, 0.5)
 	_thermal_hot_mat.disable_fog = true
 
 	_nvg_rect = ColorRect.new()
@@ -393,7 +414,11 @@ func _build_scope(root: Control) -> void:
 	_scope_root.visible = false
 	root.add_child(_scope_root)
 
-	# 圆形镜筒遮罩：圆外纯黑，圆内透出放大画面。
+	# 倍镜的放大画面不再由 HUD 画：每一块镜片都是枪上真实的 3D 目镜（模型里的 ScopeView），
+	# 画面和红点镜片一样随枪摆动，外面能看到真实的镜体与枪身。
+	# 这里只保留热成像设备用的全屏圆形遮罩（optic_device == "thermal" 那条独立链路）。
+	# 圆形遮罩只剩热成像设备在用（全屏白热圆盘），普通倍镜走上面的方窗。
+	# 圆外纯黑，圆内透出放大画面。
 	var mask := ColorRect.new()
 	mask.set_anchors_preset(Control.PRESET_FULL_RECT)
 	mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -405,6 +430,7 @@ func _build_scope(root: Control) -> void:
 	mat.set_shader_parameter("center", Vector2(0.5, 0.5))
 	mask.material = mat
 	_scope_root.add_child(mask)
+	_scope_mask = mask
 	_scope_material = mat
 	# 十字线不在这里建：分划统一由 ReticleCanvas 画，且画在遮罩之上。
 
@@ -826,6 +852,10 @@ func _on_heal_failed(reason: String) -> void:
 	_note(reason)
 
 
+func _on_defib_failed(reason: String) -> void:
+	_note(reason, 2.6)
+
+
 func _note(text: String, duration := 1.8) -> void:
 	if _note_label == null:
 		return
@@ -931,6 +961,12 @@ func _update_optics() -> void:
 	var device: String = GameState.optic_device
 	var nvg_on := device.begins_with("nvg_")
 	var thermal_on := device == "thermal"
+	# 热成像棱镜（枪上瞄具）开镜后是画中画：全屏热像盘不出现，白热在枪上镜片的
+	# shader 里做（同样带点阵/扫描线），但穿烟、扫描替换、曝光仍按热像处理。
+	var scope_thermal := false
+	if player != null and player.weapon != null:
+		scope_thermal = player.weapon.is_scoped() 				and Optics.is_thermal(player.weapon.current_optic())
+	var thermal_view := thermal_on or scope_thermal
 
 	if _nvg_rect != null:
 		_nvg_rect.visible = nvg_on
@@ -942,9 +978,12 @@ func _update_optics() -> void:
 		elif not nvg_on:
 			_nvg_applied_mode = ""
 	if _thermal_rect != null:
+		# 全屏热像盘只给头戴热像仪；热像棱镜的放大画面在镜片里，盖全屏会把枪和镜体糊掉。
 		_thermal_rect.visible = thermal_on
 		# 枪口焰把整幅热像冲白：热源和墙体轮廓一起被过曝盖住，持续 0.32 秒。
 		if thermal_on and _thermal_material != null:
+			_thermal_material.set_shader_parameter("circle_radius", 0.32)
+			_thermal_material.set_shader_parameter("pixel_grid", 0.0)
 			_thermal_material.set_shader_parameter(
 				"flash", clampf(_thermal_flash / THERMAL_FLASH_TIME, 0.0, 1.0))
 			# 场景已切到白天底图，把背景灰阶抬到能读出街道和建筑轮廓，敌人仍是纯白。
@@ -952,20 +991,28 @@ func _update_optics() -> void:
 			_thermal_material.set_shader_parameter("ambient_gain", 0.78)
 
 	# 热成像不是全屏滤镜，而是先把热源换成品红键色再提白，所以开关时要扫描/还原场景。
-	# 开启期间每 0.5 秒补扫一次，换枪或换瞄具重建出来的武器网格才会被补上。
-	if thermal_on != _thermal_applied:
-		_thermal_applied = thermal_on
+	# 开启期间按 THERMAL_SCAN_MS 补扫一次，换枪或换瞄具重建出来的武器网格才会被补上。
+	if thermal_view != _thermal_applied:
+		_thermal_applied = thermal_view
 		# 直接捡起空投热成像不会走 _set_optic_device，这里补一次烟团透明度调整。
-		_apply_smoke_density(thermal_on)
-		if thermal_on:
+		_apply_smoke_density(thermal_view)
+		if thermal_view:
 			_thermal_next_scan_ms = 0
 			_thermal_toggle_glow(true)
 		else:
 			_thermal_restore_all()
 			_thermal_toggle_glow(false)
-	if thermal_on and Time.get_ticks_msec() >= _thermal_next_scan_ms:
-		_thermal_next_scan_ms = Time.get_ticks_msec() + 500
+	if thermal_view and Time.get_ticks_msec() >= _thermal_next_scan_ms:
+		_thermal_next_scan_ms = Time.get_ticks_msec() + THERMAL_SCAN_MS
 		_thermal_scan_hot()
+	# 副本必须跟着本体走：敌人走路/换装/换姿势时如果只靠补扫，镜片里的白热人形
+	# 会停在扫描那一刻的位置上，看起来就是"热成像里没有敌人"。
+	if thermal_view:
+		_thermal_sync_hot()
+
+	# 热源用"本体 + 品红副本"两套渲染：热像棱镜开镜时主视野拍本体（正常外观、
+	# 敌人照常可见），镜片相机拍副本（键色提白）；头戴整屏热像则相反，只拍副本。
+	_apply_hot_mask(scope_thermal, thermal_on)
 
 	if _device_label != null:
 		_device_label.visible = device != ""
@@ -973,7 +1020,7 @@ func _update_optics() -> void:
 			_device_label.text = String(OPTIC_LABELS.get(device, device))
 
 	_apply_nvg_fov(device)
-	_apply_vision_exposure(nvg_on, thermal_on)
+	_apply_vision_exposure(nvg_on, thermal_view)
 
 
 ## 夜视/热成像专用曝光。夜间环境亮度只有 0.01 量级，屏幕纹理里的暗部已经量化成 0，
@@ -1062,64 +1109,191 @@ func _thermal_toggle_glow(on: bool) -> void:
 ## 扫描热源：只处理敌人和联机对手，绝不能扫本地玩家——
 ## 否则第一人称武器/手臂会被涂成品红色，屏幕上只剩一把发亮的枪。
 ## 开启瞬间扫一次，之后每 0.5 秒补扫，接住换枪/换瞄具重建出来的新武器网格。
+## 热像棱镜开镜时把热源层从主相机摘掉/挂回。只动玩家主相机，
+## 镜片相机与头戴热像（整屏滤镜需要热源可见）都不受影响。
+func _apply_hot_mask(scope_thermal: bool, head_thermal: bool) -> void:
+	if player == null or player.camera == null:
+		return
+	var cam: Camera3D = player.camera
+	if scope_thermal or head_thermal:
+		if not _hot_mask_applied:
+			_hot_mask_default = cam.cull_mask
+			_hot_mask_applied = true
+		var mask := _hot_mask_default
+		if scope_thermal:
+			# 画中画：主视野只看敌人本体（正常材质），品红副本留给镜片相机。
+			mask &= ~HOT_LAYER
+		elif head_thermal:
+			# 头戴整屏热像：主视野看品红副本供全屏提白，敌人本体要排除掉，
+			# 否则正常材质会盖在副本上，热源变成一团杂色。
+			mask &= ~ENEMY_LAYER
+		cam.cull_mask = mask
+	else:
+		if _hot_mask_applied:
+			cam.cull_mask = _hot_mask_default
+			_hot_mask_applied = false
+	_apply_scope_cam_mask(scope_thermal)
+
+
+## 镜片相机反过来：排除敌人本体、只拍 HOT_LAYER 上的品红副本，镜片里才是白热。
+## 相机在换枪时会重建，所以记录跟着实例走，而不是只记一次。
+func _apply_scope_cam_mask(on: bool) -> void:
+	if player == null or player.weapon == null:
+		return
+	var sc: Camera3D = player.weapon._scope_camera
+	if sc == null or not is_instance_valid(sc):
+		return
+	if on:
+		if _scope_cam_saved != sc:
+			_scope_cam_default = sc.cull_mask
+			_scope_cam_saved = sc
+		sc.cull_mask = _scope_cam_default & ~ENEMY_LAYER
+	elif _scope_cam_saved != null and is_instance_valid(_scope_cam_saved):
+		_scope_cam_saved.cull_mask = _scope_cam_default
+		_scope_cam_saved = null
+
+
 func _thermal_scan_hot() -> void:
 	var tree := get_tree()
 	if tree == null or _thermal_hot_mat == null:
 		return
+	# seen 记录本轮真正扫到的原网格。没被扫到的条目（敌人死亡、被移出场景、
+	# 换了模型）必须清掉，否则它们会一直占着 instance id，新的网格拿不到副本。
+	var seen: Dictionary = {}
 	for node in tree.get_nodes_in_group("enemies"):
-		_thermal_scan_branch(node)
+		_thermal_scan_branch(node, seen)
 	for node in tree.get_nodes_in_group("remote_players"):
-		_thermal_scan_branch(node)
+		_thermal_scan_branch(node, seen)
+	_thermal_prune(seen)
 
 
-func _thermal_scan_branch(node: Node) -> void:
+func _thermal_scan_branch(node: Node, seen: Dictionary) -> void:
 	if node is MeshInstance3D:
-		_thermal_scan_mesh(node)
+		_thermal_scan_mesh(node, seen)
 	for child in node.get_children():
-		_thermal_scan_branch(child)
+		_thermal_scan_branch(child, seen)
 
 
-func _thermal_scan_mesh(mesh: MeshInstance3D) -> void:
-	if mesh.material_override == _thermal_hot_mat:
-		return
-	# 已经记过原值的节点不重复覆盖：换弹期间 weapon_controller 会临时换一份半透明材质，
-	# 那属于它自己的动画状态，覆盖回去会打断淡出，还会把记录的原值改错。
-	var id := mesh.get_instance_id()
-	if _thermal_restore.has(id):
-		return
-	# 倍镜镜片用自定义 ShaderMaterial 承载 SubViewport 画面；覆盖后换镜重建会绑不上
-	# ViewportTexture，关闭热成像后镜片就没画面。不开镜时它本来就隐藏，不影响热像观感。
+## 热源不直接改原网格的材质：主视野会跟着变紫。给每个热源网格造一个品红副本，
+## 副本只放 HOT_LAYER，本体挪到 ENEMY_LAYER —— 主相机拍本体（正常外观），
+## 镜片相机排除本体、只拍副本（键色提白），两套画面互不干扰。
+func _thermal_scan_mesh(mesh: MeshInstance3D, seen: Dictionary) -> void:
+	# 倍镜镜片用自定义 ShaderMaterial 承载 SubViewport 画面，绝不能动它的层。
 	if mesh.name == "ScopeView":
 		return
-	# 换弹逻辑会把 material_override 当自己的材质改 alpha。如果它记住的是共享的热源材质，
-	# 一次淡出就会把所有热源一起改透明、色键失效；先摘掉标记，让它下次重新复制一份。
-	if mesh.has_meta("reload_mat"):
-		mesh.remove_meta("reload_mat")
-		_thermal_meta_guard[id] = true
-	_thermal_restore[id] = mesh.material_override
-	mesh.material_override = _thermal_hot_mat
+	# 已经是品红副本的节点不能再被当成热源扫描一遍：否则会生出副本的副本，
+	# 并把父副本挪回可见层，主视野里就冒出紫色小人。
+	if mesh.material_override == _thermal_hot_mat or mesh.layers == HOT_LAYER:
+		return
+	var id := mesh.get_instance_id()
+	seen[id] = true
+	# 权威关联挂在网格自己身上（meta），不是只靠全局字典：
+	# 网格被重建/换装时 meta 跟着网格一起消失，不会留下"有记录、没副本"的脏条目；
+	# 副本被误释放时 meta 指向的节点会失效，这里当场重建。
+	# 旧写法只判断 _thermal_restore.has(id)，副本一丢就永久短路，热成像里敌人凭空消失。
+	# Godot 4 的 get_meta(name, null) 把 null 当成"没给默认值"，缺 key 时直接报错并返回 null，
+	# 于是每个网格每轮都走重建分支 —— 必须先 has_meta 再取。
+	var linked: Variant = null
+	if mesh.has_meta("thermal_clone"):
+		linked = mesh.get_meta("thermal_clone")
+	if is_instance_valid(linked):
+		return
+	if mesh.has_meta("thermal_clone"):
+		mesh.remove_meta("thermal_clone")
+	_thermal_restore.erase(id)
+	var parent := mesh.get_parent()
+	if parent == null:
+		return
+	var dup := MeshInstance3D.new()
+	dup.name = "ThermalHot"
+	dup.mesh = mesh.mesh
+	# 复制皮肤/骨骼引用，骨骼驱动的敌人部件才会跟着动画一起动。
+	dup.skin = mesh.skin
+	dup.skeleton = mesh.skeleton
+	dup.transform = mesh.transform
+	dup.material_override = _thermal_hot_mat
+	dup.layers = HOT_LAYER
+	dup.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(dup)
+	mesh.set_meta("thermal_clone", dup)
+	_thermal_restore[id] = {"mesh": mesh, "layers": mesh.layers, "clone": dup}
+	mesh.layers = ENEMY_LAYER
 
 
-## 关闭热成像：按记录还原每个网格原来的 material_override，已释放的节点直接跳过。
-func _thermal_restore_all() -> void:
+## 每帧把副本对齐到本体：位置、朝向、可见性，并强制层值。
+## 敌人走动、换姿势、部件显隐都会立刻反映到镜片画面里，不再停留在补扫那一刻。
+func _thermal_sync_hot() -> void:
+	if _thermal_restore.is_empty():
+		return
+	var dead: Array = []
 	for id in _thermal_restore:
-		var mesh := instance_from_id(id) as MeshInstance3D
-		if mesh == null or not is_instance_valid(mesh):
+		var rec: Dictionary = _thermal_restore[id]
+		var src: Variant = rec.get("mesh")
+		var dup: Variant = rec.get("clone")
+		if not is_instance_valid(src) or not is_instance_valid(dup):
+			dead.append(id)
 			continue
-		var original: Material = _thermal_restore[id]
-		# 覆盖期间换弹逻辑可能改过它自己那份材质；交还时把 alpha 归位，
-		# 否则关闭热成像后会留下一个半透明的幽灵弹匣。
-		if bool(_thermal_meta_guard.get(id, false)) and original is StandardMaterial3D:
-			var opaque := original as StandardMaterial3D
-			var color := opaque.albedo_color
-			color.a = 1.0
-			opaque.albedo_color = color
-		mesh.material_override = original
-		if bool(_thermal_meta_guard.get(id, false)) and not mesh.has_meta("reload_mat"):
-			# 归还换弹逻辑的标记，它才能在下次淡出时按原来的方式复制材质。
-			mesh.set_meta("reload_mat", true)
+		var mesh := src as MeshInstance3D
+		var clone := dup as MeshInstance3D
+		clone.global_transform = mesh.global_transform
+		clone.visible = mesh.is_visible_in_tree()
+		if clone.layers != HOT_LAYER:
+			clone.layers = HOT_LAYER
+		# _thermal_clear_strays 会把品红材质摘掉（清布娃娃碎块），副本要重新挂回去，
+		# 否则镜片里会出现一个"没白热"的敌人本体。
+		if clone.material_override != _thermal_hot_mat:
+			clone.material_override = _thermal_hot_mat
+		if mesh.layers != ENEMY_LAYER:
+			mesh.layers = ENEMY_LAYER
+	for id in dead:
+		_thermal_drop(id)
+
+
+## 清掉一条热源记录：释放副本、还原本体原层。对已释放对象是安全的。
+func _thermal_drop(id: int) -> void:
+	var rec: Dictionary = _thermal_restore.get(id, {})
+	if rec.is_empty():
+		return
+	_thermal_restore.erase(id)
+	var dup: Variant = rec.get("clone")
+	if is_instance_valid(dup):
+		(dup as Node).queue_free()
+	var src: Variant = rec.get("mesh")
+	if is_instance_valid(src):
+		var mesh := src as MeshInstance3D
+		if mesh.has_meta("thermal_clone"):
+			mesh.remove_meta("thermal_clone")
+		mesh.layers = int(rec.get("layers", 1))
+
+
+func _thermal_prune(seen: Dictionary) -> void:
+	var dead: Array = []
+	for id in _thermal_restore:
+		if not seen.has(id):
+			dead.append(id)
+	for id in dead:
+		_thermal_drop(id)
+
+
+## 关闭热成像：删掉品红副本、还原每个网格原来的渲染层，已释放的节点直接跳过。
+func _thermal_restore_all() -> void:
+	# 先把记录整体摘走再逐条处理：旧写法在循环里用 "as MeshInstance3D" 强转
+	# 已释放的网格会抛 "Trying to cast a freed object" 并中断整个函数，
+	# 结果副本都 queue_free 了、记录却留在字典里，下次开镜就永久短路。
+	# 现在字典先清空，中途无论如何都不会留下"有记录、没副本"的脏条目。
+	var records: Dictionary = _thermal_restore.duplicate()
 	_thermal_restore.clear()
-	_thermal_meta_guard.clear()
+	for id in records:
+		var rec: Dictionary = records[id]
+		var dup: Variant = rec.get("clone")
+		if is_instance_valid(dup):
+			(dup as Node).queue_free()
+		var src: Variant = rec.get("mesh")
+		if is_instance_valid(src):
+			var mesh := src as MeshInstance3D
+			if mesh.has_meta("thermal_clone"):
+				mesh.remove_meta("thermal_clone")
+			mesh.layers = int(rec.get("layers", 1))
 	# 热源材质可能被布娃娃碎块复制走（碎块不在 enemies 组里，没进记录），
 	# 不清理的话关闭热成像后地上会留下品红尸体。
 	var tree := get_tree()
@@ -1244,10 +1418,13 @@ func _process(delta: float) -> void:
 func _update_reticle(w: WeaponController) -> void:
 	# 热成像也能开镜：除机瞄以外，任何镜片开镜后都换成不透明白盘（看不到镜片外面），
 	# 机瞄照常靠模型自身对准。热成像里不再画任何准星/分划。
-	if GameState.optic_device == "thermal":
+	# 装备热成像棱镜时白热由枪上镜片的 shader 直接输出，不再叠加全屏热像设备。
+	if GameState.optic_device == "thermal" \
+			and not Optics.is_thermal(w.current_optic()):
 		var t_disk: bool = w.is_aiming() and not Optics.is_iron(w.current_optic())
 		_hip_cross.visible = false
 		_scope_root.visible = t_disk
+		_scope_mask.visible = true
 		_reticle.visible = false
 		_set_scope_fill(t_disk)
 		if t_disk and _scope_material != null:
@@ -1269,29 +1446,53 @@ func _update_reticle(w: WeaponController) -> void:
 	# 玩家要求去掉屏幕中央准星：腰射不再画十字，只保留瞄具本身的分划。
 	# 机械瞄具开镜后靠模型自身对准，同样不叠 HUD 准星 —— 否则会和实物照门打架。
 	_hip_cross.visible = false
-	_scope_root.visible = is_scope
+	# 放大画面在枪上的 3D 目镜镜片里，HUD 既不画取景框也不盖遮罩；
+	# 圆形遮罩只留给热成像设备的全屏白热盘。
+	_scope_root.visible = false
+	_scope_mask.visible = false
 	_set_scope_fill(false)
-
-	if is_scope and _scope_material:
-		# 遮罩半径不再写死屏幕比例：按镜片真实位置投影到屏幕，
-		# 圆形遮罩才能和 3D 目镜的圆形镜片严格重合。
-		var mask_radius: float = w.scope_screen_radius()
-		if mask_radius > 0.0:
-			_scope_material.set_shader_parameter("radius", mask_radius)
-		# 开镜过渡时目镜还没到屏幕中心，圆心也要跟着镜片的投影位置。
-		_scope_material.set_shader_parameter("center", w.scope_screen_center())
 
 	var style := ""
 	var center := Vector2.INF
+	var lens_scale := 1.0
+	# 镜片在屏幕上的直径（像素）：分划与刻度都要按它收放，所以提到分支外声明。
+	var lens_px := 120.0
 	if aiming and not Optics.is_iron(optic):
 		style = Optics.reticle_of(optic)
-		# 红点/全息画在镜片的真实投影位置上：枪身因后坐/摆动偏移时，
-		# 分划会跟着镜片一起动，不会出现"红点留在屏幕中心、镜片跑到一边"。
-		if style == "dot" or style == "ring_dot":
+		# 所有光学分划（含热成像棱镜）都画在镜片的真实投影位置上：枪身因后坐/摆动
+		# 偏移时，分划跟着镜片一起动，不会出现"准星留在屏幕中心、镜片跑到一边"。
+		if is_scope:
+			center = w.scope_screen_center()
+			# 分划按镜片在屏幕上的半径缩放：镜片只有几十像素时，28px 的十字会捅出镜口。
+			var lens_uv: float = w.scope_lens_screen_radius()
+			var screen_h: float = get_viewport().get_visible_rect().size.y
+			# scope_lens_screen_radius() 返回的是半径（0.5 = 屏幕半高），
+			# 这里要的是镜片直径：漏乘 2 会让所有分划与密位刻度小一半，密位间距也失真。
+			lens_px = lens_uv * screen_h * 2.0
+			lens_scale = clampf(lens_px / 120.0, 0.22, 1.30)
+		else:
 			center = w.optic_screen_center()
-	if style != _reticle.style or center != _reticle.center:
+	# 镜口半径要单独参与重绘判定：lens_scale 有 1.3 的上限，1.5 倍和 8 倍的
+	# lens_scale 都是 1.3，只看 lens_scale 的话换倍镜后密位长度不会更新，会溢出镜片。
+	var lens_limit: float = lens_px * 0.5 if aiming and is_scope else 0.0
+	# 真实密位换算：1 mil = 0.001 rad。镜片的屏幕直径对应镜内竖直视场角，
+	# 所以每 mil 的屏幕像素 = 镜片直径 / (视场角(度) * 1000 * PI/180)。
+	# 再除以分划画布自己的缩放（zoom_scale），得到画布坐标下的 1 mil 长度。
+	var mil_scale := 0.0
+	if aiming and is_scope and lens_px > 4.0:
+		var fov_deg: float = w.scope_view_fov()
+		if fov_deg > 0.5:
+			var fov_mil: float = fov_deg * 1000.0 * PI / 180.0
+			mil_scale = (lens_px / fov_mil) / maxf(lens_scale, 0.001)
+	if style != _reticle.style or center != _reticle.center \
+			or not is_equal_approx(lens_scale, _reticle.zoom_scale) \
+			or not is_equal_approx(lens_limit, _reticle.lens_limit) \
+			or not is_equal_approx(mil_scale, _reticle.mil_scale):
 		_reticle.style = style
 		_reticle.center = center
+		_reticle.zoom_scale = lens_scale
+		_reticle.lens_limit = lens_limit
+		_reticle.mil_scale = mil_scale
 		_reticle.queue_redraw()
 	_reticle.visible = style != ""
 
@@ -1549,21 +1750,80 @@ class ReticleCanvas extends Control:
 	var style := ""
 	## 镜片投影位置（0-1 归一化）。Vector2.INF 表示退回屏幕中心。
 	var center := Vector2.INF
+	## 镜片在屏幕上的大小比例：分划必须缩放到镜口里，否则会画出镜片边框外。
+	var zoom_scale := 1.0
+	## 镜片在屏幕上的半径（像素）。用来把 mil_cross 这类长刻度裁进镜口，
+	## 否则高倍镜的十字会横穿整个屏幕，看起来分划是画在屏幕上而不是镜片里。
+	var lens_limit := 0.0
+	## 绘制坐标下 1 mil（0.001 rad）的长度。由镜内视场角和镜片投影直径换算，
+	## 刻度才是真实角度单位，而不是画在屏幕上的装饰像素。
+	var mil_scale := 0.0
 
 	func _draw() -> void:
-		var c: Vector2 = size * 0.5
+		var screen_pos: Vector2 = size * 0.5
 		if center.is_finite():
-			c = Vector2(center.x * size.x, center.y * size.y)
+			screen_pos = Vector2(center.x * size.x, center.y * size.y)
+		# 以镜片投影点为原点、按镜片大小缩放：下面所有图形的坐标都相对镜心。
+		draw_set_transform(screen_pos, 0.0, Vector2(zoom_scale, zoom_scale))
+		var c := Vector2.ZERO
 		match style:
 			"dot":
-				draw_circle(c, 2.6, RED)
-			"ring_dot":
-				draw_arc(c, 26.0, 0.0, TAU, 48, RED, 2.0, true)
-				draw_circle(c, 2.2, RED)
+				# 红点半径 3.2px（用户 m03198：稍微变大点），原来 2.6px 在亮天空下偏细。
+				draw_circle(c, 3.2, RED)
+			"holo_box":
+				# 方形全息分划（用户 m03035 定稿）：不要外框、不要中心点，
+				# 只有"大十字 + 套在交点上的小圈"。
+				# 外框（括号弧 + 封口线）原本画在镜片投影里，会和镜体自己的方形窗框
+				# 叠成两层框，看着脏；去掉后分划只剩十字与圈，远处目标不被遮挡。
+				draw_line(c - Vector2(14.0, 0.0), c + Vector2(14.0, 0.0), RED, 2.0, true)
+				draw_line(c - Vector2(0.0, 14.0), c + Vector2(0.0, 14.0), RED, 2.0, true)
+				# 圈半径 6px：3.5px 时被 2px 宽的十字完全盖住、等于没画（实测截图看不出来），
+				# 6px 才能露出四段弧又不挡住远处目标；线宽比十字细，视觉重心仍在线条交点。
+				draw_arc(c, 6.0, 0.0, TAU, 24, RED, 1.4, true)
 			"cross":
-				draw_line(c - Vector2(28.0, 0.0), c + Vector2(28.0, 0.0), INK, 1.0, true)
-				draw_line(c - Vector2(0.0, 28.0), c + Vector2(0.0, 28.0), INK, 1.0, true)
-				draw_circle(c, 2.0, RED)
+				# 4 倍镜分划（用户 m03943）：整条十字拉到接近镜口，中心一段细、越往外越粗。
+				# reach 按镜片投影半径裁（0.90 倍留一圈余量），任何分辨率/倍率下都不会
+				# 顶出镜片边框；中心细才不糊住远处目标，外段粗才能在亮天空下看得见。
+				# 0.78 是实测值：lens_limit 取的是镜片投影的外接半尺寸，比可见圆半径
+				# 大 15% 左右（4 倍镜 161px vs 实际 135px），用 0.90 会捅出圆边。
+				var reach := 34.0
+				if lens_limit > 0.0 and zoom_scale > 0.001:
+					reach = clampf(lens_limit * 0.78 / zoom_scale, 34.0, 400.0)
+				var thin := reach * 0.42
+				# 中心不画红点（用户 m04116）：4 倍镜只要十字，交点就是瞄点。
+				for d: Vector2 in [Vector2(1.0, 0.0), Vector2(-1.0, 0.0),
+						Vector2(0.0, 1.0), Vector2(0.0, -1.0)]:
+					draw_line(c + d * thin, c + d * reach, INK, 3.0, true)
+					draw_line(c, c + d * thin, INK, 1.0, true)
+			"red_cross":
+				# 1.5 倍棱镜用的小红十字：臂长 16px、3px 线宽，不画中心点（十字交点即准心）。
+				# 比高倍镜的 28px 黑十字短，但足够在逆光和暗处一眼抓到手，也不遮远处目标。
+				draw_line(c - Vector2(16.0, 0.0), c + Vector2(16.0, 0.0), RED, 3.0, true)
+				draw_line(c - Vector2(0.0, 16.0), c + Vector2(0.0, 16.0), RED, 3.0, true)
+			"chevron_dots":
+				# ACOG 式分划：顶点即瞄点，两臂向下外张成 ▲；下方三个等距点做 BDC 落点。
+				# 光纤/氚点亮的准星是唯一亮点，所以整组只用一个红色，不加深色底衬。
+				draw_line(c, c + Vector2(-11.0, 13.0), RED, 3.0, true)
+				draw_line(c, c + Vector2(11.0, 13.0), RED, 3.0, true)
+				for k in 3:
+					draw_circle(c + Vector2(0.0, 26.0 + 13.0 * float(k)), 2.3, RED)
+			"hot_cross":
+				# 热成像棱镜：白热画面从纯黑到过曝都有，单色分划总有一段看不见，
+				# 所以用「黑底 + 白线」双层描边；四段线在中心留出 8px 缺口形成空十，
+				# 缺口本身当瞄点 —— 不画中心点，远处只剩一点的热目标也不会被盖住。
+				var arm := 22.0
+				var gap := 8.0
+				var segs: Array = [
+					[Vector2(-arm, 0.0), Vector2(-gap, 0.0)],
+					[Vector2(gap, 0.0), Vector2(arm, 0.0)],
+					[Vector2(0.0, -arm), Vector2(0.0, -gap)],
+					[Vector2(0.0, gap), Vector2(0.0, arm)],
+				]
+				for s: Array in segs:
+					draw_line(c + (s[0] as Vector2), c + (s[1] as Vector2), INK, 4.0, true)
+				for s: Array in segs:
+					draw_line(c + (s[0] as Vector2), c + (s[1] as Vector2),
+						Color(0.92, 0.94, 0.90, 0.95), 1.6, true)
 			"thermal_cross":
 				# 热成像只有机瞄：四段短白线留出中心缺口，不画红点。
 				var col := Color(0.88, 0.9, 0.86, 0.88)
@@ -1572,16 +1832,75 @@ class ReticleCanvas extends Control:
 				draw_line(c - Vector2(0.0, 20.0), c - Vector2(0.0, 6.0), col, 1.5, true)
 				draw_line(c + Vector2(0.0, 6.0), c + Vector2(0.0, 20.0), col, 1.5, true)
 			"mil_cross":
+				# 真实密位分划（8 倍镜）。mil_scale = 1 mil 在本画布坐标下的长度，
+				# 由 HUD 按「镜片屏幕直径 ↔ 镜内竖直视场角」换算后传进来：
+				#   1 mil = 0.001 rad，半视场角(mil) = fov/2(度) * 1000 * PI/180。
+				# 刻度按 mil 递增，不再用固定 40px 的装饰格子 —— 同一格里量到的角度
+				# 在任何分辨率、任何倍率下都一样，可以照着刻度做提前量。
 				var span := 300.0
-				draw_line(c - Vector2(span, 0.0), c + Vector2(span, 0.0), INK, 1.0, true)
-				draw_line(c - Vector2(0.0, span), c + Vector2(0.0, span), INK, 1.0, true)
-				var i := 1
-				while i <= 7:
-					var off := 40.0 * i
-					var half := 7.0 if i % 2 == 1 else 11.0
-					draw_line(c + Vector2(-half, off), c + Vector2(half, off), INK, 1.0, true)
-					draw_line(c + Vector2(-half, -off), c + Vector2(half, -off), INK, 1.0, true)
-					i += 1
+				if lens_limit > 0.0 and zoom_scale > 0.001:
+					span = minf(span, lens_limit * 0.88 / zoom_scale)
+				var mil := mil_scale
+				if mil <= 0.01:
+					# 还没算出来（比如刚开镜第一帧）时按 8 倍镜的典型值退一个，
+					# 保证分划不会消失或碎成一堆线。
+					mil = 7.5
+				# 1 mil 间距小于 7px 时太密（4 倍镜约 3.7px），改成每 2 mil 一格。
+				var step: float = 1.0 if mil >= 7.0 else 2.0
+				var span_mil: float = span / mil
+				# 分划线先收集再统一画两遍：浅色底衬 + 黑色刻线。
+				# 真实高倍镜刻线是黑的，但镜内画面可能是暗巷/逆光，纯黑线会整片消失，
+				# 所以黑线下面垫一层半透明白，亮背景看得清黑线、暗背景靠白边兜底。
+				var segs: Array = []
+				# 中心细十字：臂长 2.5 mil，中心留 0.4 mil 缺口当瞄点。
+				var arm: float = minf(span_mil, 2.5) * mil
+				var gap: float = minf(0.4 * mil, span * 0.5)
+				segs.append([c + Vector2(-arm, 0.0), c + Vector2(-gap, 0.0)])
+				segs.append([c + Vector2(gap, 0.0), c + Vector2(arm, 0.0)])
+				segs.append([c + Vector2(0.0, -arm), c + Vector2(0.0, -gap)])
+				segs.append([c + Vector2(0.0, gap), c + Vector2(0.0, arm)])
+				# 刻度从中心十字之外开始（3 mil），否则 1/2 mil 的横杠会和十字臂叠成一段粗线。
+				var first: float = maxf(step, ceilf(3.0 / step) * step)
+				# 竖直轴：每 mil 一根横杠，5 mil 整数倍加长并在右侧标数字 ——
+				# 竖直方向读数用来算落点/弹道下坠与对移动目标的提前量。
+				var marks: Array = []
+				var dots: Array = []
+				var k: float = first
+				while k <= span_mil:
+					var off: float = k * mil
+					var major: bool = int(round(k)) % 5 == 0
+					var half: float = 7.0 if major else 3.2
+					segs.append([c + Vector2(-half, off), c + Vector2(half, off)])
+					segs.append([c + Vector2(-half, -off), c + Vector2(half, -off)])
+					if major:
+						# 水平轴 5 mil 用竖杠，其余用点：一排 15 根短竖线会糊成梳子。
+						segs.append([c + Vector2(off, -half), c + Vector2(off, half)])
+						segs.append([c + Vector2(-off, -half), c + Vector2(-off, half)])
+						marks.append([off, int(round(k))])
+					else:
+						dots.append(c + Vector2(off, 0.0))
+						dots.append(c + Vector2(-off, 0.0))
+					k += step
+				var halo := Color(0.86, 0.88, 0.83, 0.42)
+				for s: Array in segs:
+					draw_line(s[0] as Vector2, s[1] as Vector2, halo, 2.6, true)
+				for s: Array in segs:
+					draw_line(s[0] as Vector2, s[1] as Vector2, INK, 1.1, true)
+				for dot: Vector2 in dots:
+					draw_circle(dot, 1.9, halo)
+				for dot: Vector2 in dots:
+					draw_circle(dot, 1.1, INK)
+				# 5 mil 整数倍标数字：白字 + 右下 1px 黑影，亮天空与暗墙前都能读。
+				var font: Font = ThemeDB.fallback_font
+				for m: Array in marks:
+					var off: float = float(m[0])
+					var label := str(m[1])
+					for sign_y: float in [-1.0, 1.0]:
+						var at: Vector2 = c + Vector2(9.5, off * sign_y + 4.0)
+						draw_string(font, at + Vector2(1.0, 1.0), label,
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, INK)
+						draw_string(font, at, label,
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.94, 0.95, 0.90, 0.95))
 				draw_circle(c, 1.8, RED)
 
 
@@ -1857,15 +2176,22 @@ func _refresh_support_label() -> void:
 	var support_kind := Support.kind_of_marker(kind)
 	var lead := Support.lead_left(support_kind)
 	var cd := player.support_cooldown_left()
+	# 本局呼叫次数（每小局限次）：标记弹余量和支援次数是两回事，一起显示玩家才看得懂。
+	var round_left: int = Support.uses_left(support_kind)
+	var round_max: int = Support.uses_max(support_kind)
 	if lead > 0.05:
 		_support_label.text = "支援模式 · %s · 引导中 %.1fs" % [title, lead]
 		_support_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.35))
 	elif left <= 0:
-		_support_label.text = "支援模式 · %s · 已用尽" % title
+		_support_label.text = "支援模式 · %s · 标记弹已用尽" % title
+		_support_label.add_theme_color_override("font_color", Color(0.60, 0.45, 0.42))
+	elif round_left <= 0:
+		# 弹还有、次数没了：扔出去也只会响一声被拒，先在这里说清楚。
+		_support_label.text = "支援模式 · %s ×%d · 本局已用完 %d/%d" % [title, left, round_max, round_max]
 		_support_label.add_theme_color_override("font_color", Color(0.60, 0.45, 0.42))
 	elif cd > 0.05:
-		_support_label.text = "支援模式 · %s ×%d · 冷却 %.0fs" % [title, left, cd]
+		_support_label.text = "支援模式 · %s ×%d · 本局 %d/%d · 冷却 %.0fs" % [title, left, round_left, round_max, cd]
 		_support_label.add_theme_color_override("font_color", Color(0.72, 0.70, 0.58))
 	else:
-		_support_label.text = "支援模式 · %s ×%d · 可用" % [title, left]
+		_support_label.text = "支援模式 · %s ×%d · 本局 %d/%d · 可用" % [title, left, round_left, round_max]
 		_support_label.add_theme_color_override("font_color", Color(0.90, 0.78, 0.52))

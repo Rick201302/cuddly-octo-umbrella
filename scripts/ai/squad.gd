@@ -209,7 +209,7 @@ func _resolve_faction_id() -> String:
 
 
 func _spawn() -> void:
-	# respawn() 不经过 activate()；教程局未激活时绝不能再把敌人建出来。
+	# respawn() 不经过 activate()；未激活时绝不能再把敌人建出来。
 	if not _active or level == null:
 		return
 	var spawns := level.enemy_spawns

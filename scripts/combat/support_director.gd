@@ -6,15 +6,19 @@ const SmokeTextureScript := preload("res://scripts/combat/smoke_texture.gd")
 const HeliFlightScript := preload("res://scripts/combat/heli_flight.gd")
 ## 直升机整条航线（进场 → 盘旋 → 离场）的连续积分模型，见 heli_pilot.gd。
 const HeliPilotScript := preload("res://scripts/combat/heli_pilot.gd")
+const JammerDeviceScript := preload("res://scripts/combat/jammer_device.gd")
+const JammerFieldScript := preload("res://scripts/combat/jammer_field.gd")
 
 ## 呼叫式火力支援：标记弹落地 → 倒计时 → 落点打击。
 ##
-## 五种支援，各有自己的标记弹（投掷物 Grenade.kind）：
+## 七种支援，各有自己的标记弹（投掷物 Grenade.kind）：
 ##   marker_smoke    黄色烟标记 → 烟雾弹迫击炮（3 发，落点间距 12 米，9 米/35 秒封视野）
 ##   marker_ir       红外频闪标记 → 轻型导弹（单发大威力，落点更准）
 ##   marker_supply   绿色烟标记 → 物资增援（复用空投箱，掉一箱补给）
 ##   marker_heli     蓝色烟标记 → 直升机盘旋扫射（100 发无 AoE，炮手自动索敌）
 ##   marker_ir_recon 红外频闪标记 → 地面频闪器（10 秒窗口，18 米内人形亮标，出圈保留 3 秒）
+##   marker_jammer   灰色方箱     → 信号干扰器（C-130 投箱展开，60 米内支援信标全部作废，可击毁）
+##   marker_chaff    银白罐       → 铝箔烟雾（套导弹弹道，落地零伤害，18 米/55 秒，热像也看不透）
 ##
 ## 双方共用：玩家投标记弹；Boss 在阶段切换时直接调 request_support()。
 ## 打击弹体复用 Grenade(kind="impact")：伤害、遮挡减伤、碎块、AI 躲避全部沿用现成实现，
@@ -131,6 +135,27 @@ const HELI_RELOAD_PAUSE := 0.8
 ## 弹着判定半径：无爆炸范围，只结算弹着点本身（0.9 米内最近的一个目标）。
 const HELI_HIT_RADIUS := 0.9
 
+## ---- 直升机可选部件：三样都能单独隐藏（以后要用，别删） ----------------------
+## 需求原话：机枪炮手、外挂架、外挂架上的武器，都必须可以隐藏。
+## 做法：这三类部件的根节点在建模时打 meta("heli_part", ...) 并加进 "heli_optional" 组，
+## 运行时调 set_heli_part_visible(机体, HELI_PART_XXX, false) 即可，不用改建模代码。
+##   HELI_PART_GUNNER → 舱门炮手：人 + 舱门机枪 + 命中盒。命中盒会一起关碰撞层，
+##                      否则"看不见的人还能被打中"，还会被地面 AI 当成对空目标。
+##   HELI_PART_PYLON  → 外挂架本体（短翼 + 挂梁 + 斜撑），不含挂在上面的武器。
+##   HELI_PART_WEAPON → 挂架武器（左 7.62 三管 + 火箭巢 / 右 20mm 双管 + 火箭巢）。
+## 三者互相独立：只关 pylon 时武器还挂在原位（看着悬空），这是有意保留的调试状态。
+## 注意：隐藏炮手 ≠ 没有火力。_heli_attack_mount() 会自动把火力改到挂架武器上，
+## 扫射机制（100 发弹链、索敌、视距、换弹链、离场）全部照旧。
+const HELI_PART_GUNNER := "gunner"
+const HELI_PART_PYLON := "pylon"
+const HELI_PART_WEAPON := "weapon"
+## 外挂架（ESSS 短翼）的纵向位置：放在舱门之后、旋翼轴之前，翼下挂梁不挡舱门射界。
+const HELI_PYLON_Z := 0.35
+## 出厂默认可见性：改这三行就能整套换装（轻装版 / 纯运输版 / 满挂版）。
+const HELI_SHOW_GUNNERS := true
+const HELI_SHOW_PYLONS := true
+const HELI_SHOW_PYLON_WEAPONS := true
+
 const DRONE_DELAY := 2.0
 ## 频闪器窗口 10 秒、半径 18 米（原来是 45 米，等于半个图白给情报）。
 const DRONE_DURATION := 10.0
@@ -155,6 +180,26 @@ const DRONE_APPROACH_CLIMB := 24.0
 const DRONE_EXIT_DISTANCE := 180.0
 const DRONE_EXIT_TIME := 6.0
 
+## ---- 信号干扰器 ------------------------------------------------------------
+## C-130 掠过落点投一个灰色箱子，箱子挂伞落地后展开成一台无线电台。
+## 它不是打击支援：没有伤害、没有落弹倒计时，只有"半径内支援信标全部作废"。
+## 前摇只等箱子落地（飞机航线 + 伞降），不再另等落弹。
+## 取 3.2 而不是 3.0：导弹已经是 3.0，七种支援的前摇要两两不同（smoke 会查），
+## HUD 上只显示秒数时玩家也得能分辨是哪一种。
+const JAMMER_DELAY := 3.2
+## 箱子从机腹释放到落地的高度与时长（跟物资空投一个量级）。
+const JAMMER_FALL_HEIGHT := 62.0
+const JAMMER_FALL_TIME := 3.4
+
+## ---- 铝箔烟雾 --------------------------------------------------------------
+## 套导弹的投放方式（同一套弹体与飞行代码），落地不炸、只放一团银白烟。
+## 比导弹多 1 秒前摇：玩家有反应时间绕开落点。
+const CHAFF_DELAY := 4.0
+## 烟团半径 18 米、持续 55 秒；粒子故意不进 "smoke_clouds" 组，
+## 所以热成像也压不淡它 —— 这就是"热像跟肉眼一样看不透"。
+const CHAFF_RADIUS := 18.0
+const CHAFF_LIFETIME := 55.0
+
 ## 玩家连呼冷却，避免对着门口连点两发把整张图平掉。Boss 侧由阶段一次性触发，不受限。
 ## 越贵的支援等得越久：导弹/物资 60 秒，直升机 90 秒。
 const PLAYER_COOLDOWN := 45.0
@@ -164,6 +209,25 @@ const COOLDOWNS := {
 	"supply": 60.0,
 	"heli": 90.0,
 	"drone": 45.0,
+	"jammer": 90.0,
+	"chaff": 60.0,
+}
+
+## 每小局每种支援的可用次数（用户 m02849 指定）。
+## 与 COOLDOWNS 是两套独立限制：冷却管"多快能再用"，次数管"一局里总共几发"。
+## 用户原话里的名字对应：导弹=missile、直升机扫射=heli、烟雾弹迫击炮=mortar、
+## 热烟导弹=chaff（铝箔烟雾，套导弹投放的那种）、侦察飞机=drone、物资空投=supply、
+## 电磁干扰=jammer（信号干扰器）。
+## 点数是临时状态（Support 是 autoload，不能带进下一局）：单机每进一次任务、
+## PvP 每个小局开始时清零，见 reset_round_uses()。
+const ROUND_USES := {
+	"mortar": 3,
+	"missile": 2,
+	"supply": 3,
+	"heli": 1,
+	"drone": 2,
+	"jammer": 2,
+	"chaff": 2,
 }
 
 const LABELS := {
@@ -172,6 +236,8 @@ const LABELS := {
 	"supply": "物资增援",
 	"heli": "直升机扫射",
 	"drone": "红外频闪侦察",
+	"jammer": "信号干扰器",
+	"chaff": "铝箔烟雾",
 }
 
 ## 前摇：呼叫被受理到第一发真正落地（或侦察机就位）的秒数。
@@ -183,6 +249,8 @@ const LEAD_TIMES := {
 	"supply": SUPPLY_DELAY,
 	"heli": HELI_DELAY,
 	"drone": DRONE_DELAY,
+	"jammer": JAMMER_DELAY,
+	"chaff": CHAFF_DELAY,
 }
 
 ## 支援真正开始执行（前摇结束、第一发落地/机体到场）时发出。
@@ -200,6 +268,8 @@ const INCOMING_RADIUS := {
 	"supply": 6.0,
 	"heli": 24.0,
 	"drone": 8.0,
+	"jammer": 12.0,
+	"chaff": CHAFF_RADIUS,
 }
 ## 前摇结束之后再多留几秒：落弹那一下还没跑出去，别急着往回冲。
 const INCOMING_GRACE := 2.5
@@ -220,8 +290,14 @@ var drone_recon_center := Vector3.ZERO
 var drone_marks := 0
 ## 迫击炮铺出的烟团数（冒烟据此断言「3 发都起烟」）。
 var mortar_smokes := 0
+## 落地展开的信号干扰器台数（冒烟据此断言「真的投下来了」）。
+var jammer_count := 0
+## 炸开的铝箔烟雾团数（冒烟据此断言「真的起烟了」）。
+var chaff_count := 0
 
 var _player_cooldown := {}
+## 本局已用掉的次数（kind -> 已用发数）。只增不减，靠 reset_round_uses() 清零。
+var _round_uses := {}
 ## 前摇计时：最近一次呼叫的种类与受理时刻，供 HUD 倒计时。
 var _lead_kind := ""
 var _lead_started := 0.0
@@ -284,12 +360,29 @@ func cooldown_left(kind: String) -> float:
 	return maxf(0.0, float(_player_cooldown.get(kind, 0.0)) - _now())
 
 
+## 本局该支援的次数上限；未知种类返回 0（当作用不了）。
+func uses_max(kind: String) -> int:
+	return int(ROUND_USES.get(kind, 0))
+
+
+## 本局还剩几次。HUD 与 request_support 共用，扣减只发生在 request_support。
+func uses_left(kind: String) -> int:
+	return maxi(0, uses_max(kind) - int(_round_uses.get(kind, 0)))
+
+
+## 新一局开始：本局次数全部复位。和 reset_cooldowns() 分开是因为 PvP 小局切换
+## 只该清次数（冷却本来就该继续跑），而整局重开两边一起清。
+func reset_round_uses() -> void:
+	_round_uses.clear()
+
+
 ## 新一局开始时清掉本局临时状态。Support 是 autoload，不随场景重载销毁，
 ## 而 _player_cooldown 存的是 Time.get_ticks_msec() 的绝对时间戳：不清就会把上一局的
 ## 冷却带进新局（刚开局直升机就显示还要等 90 秒）。由 main.gd 在部署确认时调用。
 ## 两端各自清本地时间戳，不需要广播。
 func reset_cooldowns() -> void:
 	_player_cooldown.clear()
+	_round_uses.clear()
 	# 前摇倒计时同理：上一局最后一发的受理时刻留着，HUD 会显示幽灵倒计时。
 	_lead_kind = ""
 	_lead_started = 0.0
@@ -350,6 +443,10 @@ func kind_of_marker(marker_id: String) -> String:
 			return "heli"
 		"marker_ir_recon":
 			return "drone"
+		"marker_jammer":
+			return "jammer"
+		"marker_chaff":
+			return "chaff"
 		# 旧 id 保留一版映射：存档/旧冒烟里可能还有，避免直接掉到 mortar。
 		"marker_drone":
 			return "drone"
@@ -384,7 +481,11 @@ func request_support(kind: String, pos: Vector3, from_player: bool) -> bool:
 	if from_player:
 		if cooldown_left(kind) > 0.0:
 			return false
+		# 次数限制：本局用完了就直接拒绝（信标已经放出去了，由调用方播提示音）。
+		if uses_left(kind) <= 0:
+			return false
 		_player_cooldown[kind] = _now() + cooldown_for(kind)
+		_round_uses[kind] = int(_round_uses.get(kind, 0)) + 1
 	last_call_kind = kind
 	last_call_pos = pos
 	_lead_started = _now()
@@ -436,6 +537,16 @@ func _run_strike(kind: String, pos: Vector3, from_player: bool, visual_only := f
 		return
 	if kind == "drone":
 		await _run_drone_recon(pos, visual_only)
+		return
+	if kind == "jammer":
+		await get_tree().create_timer(JAMMER_DELAY).timeout
+		_arrive("jammer", pos)
+		_run_jammer_drop(pos)
+		return
+	if kind == "chaff":
+		await get_tree().create_timer(CHAFF_DELAY).timeout
+		_arrive("chaff", pos)
+		await _launch_chaff(pos, visual_only)
 
 
 ## 对外发「这一发已经到场」的唯一出口，顺便挡住重复发送。
@@ -604,6 +715,158 @@ func _supply_manager_node() -> AirdropManager:
 	return _supply_manager
 
 
+## ---- 信号干扰器 ------------------------------------------------------------
+## C-130 掠过落点，机腹投下一个灰色箱子；箱子挂伞落地后展开成一台无线电台。
+## 干扰判定不在这个文件：JammerField 记范围，JammerDevice 是可击毁实体。
+func _run_jammer_drop(pos: Vector3) -> void:
+	var root := _scene_root()
+	if root == null:
+		return
+	var drop_pos := Vector3(pos.x, maxf(0.2, pos.y), pos.z)
+	var flyby := C130Flyby.new()
+	root.add_child(flyby)
+	flyby.flyover(drop_pos, func() -> void: _drop_jammer_crate(drop_pos))
+
+
+func _drop_jammer_crate(pos: Vector3) -> void:
+	var root := _scene_root()
+	if root == null:
+		return
+	var crate := _build_jammer_crate()
+	root.add_child(crate)
+	crate.global_position = pos + Vector3(0, JAMMER_FALL_HEIGHT, 0)
+	var tween := crate.create_tween()
+	tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	tween.tween_property(crate, "global_position", pos + Vector3(0, 0.5, 0), JAMMER_FALL_TIME)
+	tween.tween_callback(func() -> void:
+		if is_instance_valid(crate):
+			crate.queue_free()
+		_spawn_jammer(pos))
+
+
+## 灰色投放箱 + 伞盖。跟物资空投箱（绿）区分开：这个箱子上有两道深色束带，伞也是暗灰。
+func _build_jammer_crate() -> Node3D:
+	var crate := Node3D.new()
+	crate.name = "JammerCrate"
+	var box_mat := _flat_material(Color(0.47, 0.48, 0.45))
+	box_mat.roughness = 0.88
+	crate.add_child(_box(Vector3(1.1, 0.9, 0.9), Vector3.ZERO, box_mat))
+	var strap_mat := _flat_material(Color(0.16, 0.16, 0.15))
+	crate.add_child(_box(Vector3(1.14, 0.94, 0.12), Vector3(0, 0, -0.22), strap_mat))
+	crate.add_child(_box(Vector3(0.12, 0.94, 0.94), Vector3.ZERO, strap_mat))
+	var chute := MeshInstance3D.new()
+	var dome := SphereMesh.new()
+	dome.radius = 1.7
+	dome.height = 1.4
+	dome.radial_segments = 16
+	dome.rings = 8
+	dome.is_hemisphere = true
+	var chute_mat := _flat_material(Color(0.30, 0.32, 0.30))
+	chute_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	chute_mat.albedo_color = Color(0.30, 0.32, 0.30, 0.9)
+	dome.material = chute_mat
+	chute.mesh = dome
+	chute.position = Vector3(0, 2.2, 0)
+	crate.add_child(chute)
+	return crate
+
+
+func _spawn_jammer(pos: Vector3) -> void:
+	var root := _scene_root()
+	if root == null:
+		return
+	var jammer: Node3D = JammerDeviceScript.new()
+	jammer.name = "JammerDevice"
+	root.add_child(jammer)
+	# add_child 会先跑 _ready，那时 global_position 还是原点；
+	# 所以注册放在这里、坐标设好之后，否则干扰圈会画在地图原点。
+	jammer.global_position = pos
+	JammerFieldScript.register(jammer.global_position, JammerFieldScript.JAM_RADIUS, jammer)
+	jammer_count += 1
+	# 机械展开声：短促一声就够了，这东西不炸。
+	Sfx.play_at("switch", pos + Vector3(0, 0.8, 0), 0.0, 0.8)
+
+
+## ---- 铝箔烟雾 --------------------------------------------------------------
+## 跟轻型导弹共用弹体与弹道，区别只有最后一下：不结算伤害，改成炸开一团银白烟。
+func _launch_chaff(target: Vector3, visual_only := false) -> void:
+	var root := _scene_root()
+	if root == null:
+		return
+	var angle := randf() * TAU
+	var start := target + Vector3(cos(angle) * 55.0, 95.0, sin(angle) * 55.0)
+	var canister := _build_missile()
+	root.add_child(canister)
+	canister.global_position = start
+	canister.look_at(target, Vector3.UP)
+	var flight_time := 2.4
+	var tween := canister.create_tween()
+	tween.tween_property(canister, "global_position", target, flight_time)
+	tween.tween_callback(canister.queue_free)
+	await get_tree().create_timer(flight_time).timeout
+	_burst_chaff(target, visual_only)
+
+
+## 18 米半径、55 秒的银白烟团。
+## 关键：粒子不加 "smoke_clouds" 组 —— HUD 切热成像时会把该组不透明度压到 5%，
+## 而铝箔烟雾的要求正是"热像跟肉眼一样看不透"，所以它必须留在组外。
+func _burst_chaff(pos: Vector3, visual_only := false) -> void:
+	var root := _scene_root()
+	if root == null:
+		return
+	var cloud := GPUParticles3D.new()
+	cloud.name = "ChaffCloud"
+	# 观感对齐迫击炮烟：不要"爆炸式球形烟花"，而是落地铺开、慢慢洇成一团浓烟。
+	# 420 个粒子 + 大初速会变成一堆清晰可数的圆饼，所以数量回到 200、初速压低、
+	# 靠 8 米级的发射半径直接铺满落点。
+	cloud.amount = 200
+	cloud.lifetime = 10.0
+	cloud.one_shot = false
+	cloud.emitting = true
+	cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	pm.emission_sphere_radius = CHAFF_RADIUS * 0.45
+	pm.direction = Vector3(0, 1, 0)
+	pm.spread = 180.0
+	pm.initial_velocity_min = 0.4
+	pm.initial_velocity_max = 1.0
+	pm.damping_min = 0.6
+	pm.damping_max = 1.2
+	pm.gravity = Vector3(0, 0.12, 0)
+	pm.scale_min = 3.0
+	pm.scale_max = 6.0
+	pm.angle_min = -180.0
+	pm.angle_max = 180.0
+	pm.color = Color(0.93, 0.94, 0.96)
+	cloud.process_material = pm
+
+	var quad := QuadMesh.new()
+	quad.size = Vector2(4.8, 4.8)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = SmokeTextureScript.make()
+	mat.albedo_color = Color(0.94, 0.94, 0.95, 0.58)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	quad.material = mat
+	cloud.draw_pass_1 = quad
+	cloud.visibility_aabb = AABB(Vector3(-CHAFF_RADIUS, -4.0, -CHAFF_RADIUS),
+		Vector3(CHAFF_RADIUS * 2.0, CHAFF_RADIUS + 12.0, CHAFF_RADIUS * 2.0))
+	root.add_child(cloud)
+	cloud.global_position = pos + Vector3(0, 1.0, 0)
+	# AI 的视线判定只查 SmokeField，跟粒子视觉解耦；两边都要注册。
+	SmokeField.register(pos, CHAFF_RADIUS, CHAFF_LIFETIME)
+	chaff_count += 1
+	Sfx.play_at("explosion", pos, -8.0, 0.7)
+	# 同 _spawn_jammer_crate：SceneTreeTimer 不跟云团一起销毁，绑方法避免
+	# 云团先被释放时报 "Lambda capture at index 0 was freed"。
+	var timer := get_tree().create_timer(CHAFF_LIFETIME)
+	timer.timeout.connect(cloud.queue_free)
+
+
 ## ---- 直升机扫射 ------------------------------------------------------------
 ## 一架直升机从地图边缘之外飞进来，在落点上空 26 米盘旋，侧舱机枪洒 100 发小口径弹。
 ## 进场 → 盘旋 → 离场是**同一条航线**，由 HeliPilot 每帧积分（见 heli_pilot.gd）：
@@ -667,7 +930,8 @@ func _run_heli_strike(pos: Vector3, from_player: bool, visual_only := false,
 	# 谁先看到谁先打，两边的弹都从同一条弹链里扣。
 	var states: Array = []
 	for suffix in ["L", "R"]:
-		var mount := heli.get_node_or_null("HeliDoorGun" + suffix) as Node3D
+		# 挂点可能是舱门炮塔，也可能是被隐藏炮手后自动改用的外挂架武器（见 _heli_attack_mount）。
+		var mount := _heli_attack_mount(heli, suffix)
 		var who := heli.get_node_or_null("HeliGunner" + suffix) as HeliGunner
 		if mount == null:
 			continue
@@ -928,169 +1192,475 @@ func _is_caller(body: Node3D, caller_id: int) -> bool:
 	return false
 
 
+## 给可选部件的根节点打标记。set_heli_part_visible() 靠 meta 找节点，
+## 不依赖具体层级——以后往机体里加新的可选件，只要调一次这个函数。
+func _mark_heli_part(node: Node3D, part: String) -> void:
+	node.set_meta("heli_part", part)
+	node.add_to_group("heli_optional")
+
+
+## 显隐一类可选部件。part 取 HELI_PART_GUNNER / HELI_PART_PYLON / HELI_PART_WEAPON。
+## 炮手连命中盒一起处理：隐藏时碰撞层清零，显示时恢复成敌人层 4（已经死了的不复活）。
+## 碰撞层必须在物理帧外改，所以用 set_deferred。
+func set_heli_part_visible(heli: Node3D, part: String, on: bool) -> void:
+	if heli == null or not is_instance_valid(heli):
+		return
+	for child in heli.get_children():
+		if not child.has_meta("heli_part"):
+			continue
+		if String(child.get_meta("heli_part")) != part:
+			continue
+		if child is Node3D:
+			(child as Node3D).visible = on
+		if child is HeliGunner:
+			var gunner := child as HeliGunner
+			gunner.set_deferred("collision_layer", 4 if on and not gunner.is_dead() else 0)
+
+
+## 一键开关三样可选部件，方便做"满挂 / 轻装"预设。
+## 参数顺序：炮手、外挂架、挂架武器。
+func set_heli_loadout(heli: Node3D, gunners: bool, pylons: bool, weapons: bool) -> void:
+	set_heli_part_visible(heli, HELI_PART_GUNNER, gunners)
+	set_heli_part_visible(heli, HELI_PART_PYLON, pylons)
+	set_heli_part_visible(heli, HELI_PART_WEAPON, weapons)
+
+
+## ---- 直升机模型（UH-60 外形，整机哑光黑） ------------------------------------
+## 需求（用户原话）：颜色改黑、外形改 UH-60、炮手和扫射机制一个不能少、
+## 桨叶旋转沿用旧写法、必须带外挂架（左：7.62mm 三管急射机枪 + 火箭巢；
+## 右：20mm 双管机炮 + 火箭巢），而且「炮手 / 外挂架 / 挂架武器」三样都要能单独隐藏。
+##
+## 节点契约（玩法代码和 dev 检查都按名字找，改名等于拆机制）：
+##   HeliDoorGunL/R   舱门机枪炮塔：局部 -Z 为枪口方向，枪口距节点 1.35 米
+##   HeliGunnerL/R    舱门炮手命中盒（层 4 / 100 血；隐藏时连同碰撞层一起关掉）
+##   PylonL/R         外挂架结构（可隐藏）
+##   WeaponGunL       左侧外挂 7.62mm 三管机枪（可隐藏，muzzle_z = -1.05）
+##   WeaponCannonR    右侧外挂 20mm 双管机炮（可隐藏，muzzle_z = -1.12）
+##   RocketPodL/R     两侧火箭巢（可隐藏）
+##   MainRotor / TailRotor  主/尾旋翼（转速仍是旧写法：0.18 / 0.10 秒一圈）
+## ---- 直升机模型（UH-60 外形，整机哑光黑） ------------------------------------
+## 需求（用户原话）：颜色改黑、外形改 UH-60、机身加长、要有驾驶舱（玻璃不透光，
+## 看起来像就行）、要有后舱（真实内部空间，以后要用）、炮手和扫射机制一个不能少、
+## 桨叶旋转沿用旧写法、必须带外挂架（左：7.62mm 三管急射机枪 + 火箭巢；
+## 右：20mm 双管机炮 + 火箭巢），而且「炮手 / 外挂架 / 挂架武器」三样都要能单独隐藏。
+##
+## 机身尺寸（米，机身局部坐标，机头朝 -Z）：
+##   机鼻尖 −3.70 / 座舱 −3.20~−2.25 / 货舱 −2.25~+1.45 / 尾段收窄 1.45~2.15 /
+##   尾梁 2.15~5.35 / 垂尾 5.15 / 全长约 9.0，货舱内部 1.62 宽 × 3.7 长 × 1.28 高。
+##   旋翼直径仍是 7.0（旧桨叶尺寸不变），机身比旧版长一截，剪影才像黑鹰。
+##
+## 节点契约（玩法代码和 dev 检查都按名字找，改名等于拆机制）：
+##   HeliDoorGunL/R   舱门机枪炮塔：局部 -Z 为枪口方向，枪口距节点 1.35 米
+##   HeliGunnerL/R    舱门炮手命中盒（层 4 / 100 血；隐藏时连同碰撞层一起关掉）
+##   PylonL/R         外挂架结构（可隐藏）
+##   WeaponGunL       左侧外挂 7.62mm 三管机枪（可隐藏，muzzle_z = -1.05）
+##   WeaponCannonR    右侧外挂 20mm 双管机炮（可隐藏，muzzle_z = -1.12）
+##   RocketPodL/R     两侧火箭巢（可隐藏）
+##   Cabin            货舱内部（CabinFloor / CabinBenchL/R / CabinCeiling）
+##   Cockpit          驾驶舱内部（CockpitSeatL/R / Panel / CyclicL/R）
+##   MainRotor / TailRotor  主/尾旋翼（转速仍是旧写法：0.18 / 0.10 秒一圈）
 func _build_helicopter(gun_side := -1.0) -> Node3D:
 	var heli := Node3D.new()
 	heli.name = "SupportHeli"
-	# 配色分三层：机身橄榄绿、尾梁/引擎深灰绿、武器近黑，另加警示黄做识别。
-	# 以前整机一个近黑色，从地面看就是一团影子——改涂装比加零件更能提高辨识度。
-	var hull := _flat_material(Color(0.30, 0.33, 0.24))
-	var hull_dark := _flat_material(Color(0.16, 0.18, 0.16))
-	var dark := _flat_material(Color(0.09, 0.10, 0.09))
-	var warn := _flat_material(Color(0.62, 0.48, 0.10))
-	var canopy_mat := _flat_material(Color(0.05, 0.09, 0.13))
-	canopy_mat.metallic = 0.55
-	canopy_mat.roughness = 0.15
-	# 机身：机头朝 -Z（look_at 的约定），所以尾梁加在 +Z。
-	# 不封成一整个盒子：舱门段（z −1.66 ~ −0.52）左右两侧留空，顶板/底板/前后段各自成块，
-	# 这样从地面能看进机舱，舱门里的人和内部设施才是"真的在里面"。
-	heli.add_child(_box(Vector3(1.7, 0.16, 4.4), Vector3(0.0, 0.67, 0.0), hull))
-	heli.add_child(_box(Vector3(1.7, 0.18, 4.4), Vector3(0.0, -0.66, 0.0), hull))
-	heli.add_child(_box(Vector3(1.7, 1.16, 0.54), Vector3(0.0, 0.0, -1.93), hull))
-	heli.add_child(_box(Vector3(1.7, 1.16, 2.7), Vector3(0.0, 0.0, 0.83), hull))
-	heli.add_child(_box(Vector3(0.55, 0.55, 3.6), Vector3(0.0, 0.25, 3.6), hull_dark))
-	heli.add_child(_box(Vector3(0.14, 1.3, 0.5), Vector3(0.0, 0.9, 5.2), hull_dark))
-	# 平尾：尾梁后段两侧的水平安定面。
-	heli.add_child(_box(Vector3(1.35, 0.1, 0.42), Vector3(0.0, 0.2, 4.5), hull_dark))
-	# 尾梁识别环：两道警示黄，远处一眼能认出这是直升机的尾梁。
-	for z_ring in [3.35, 3.95]:
-		heli.add_child(_box(Vector3(0.6, 0.6, 0.12), Vector3(0.0, 0.25, float(z_ring)), warn))
-	# 引擎舱 + 两侧排气口。
-	heli.add_child(_box(Vector3(0.95, 0.36, 1.9), Vector3(0.0, 0.88, 0.45), hull_dark))
+
+	# ---- 涂装 --------------------------------------------------------------
+	# 整机改黑：UH-60 的低可视度涂装本来就是哑光黑，机鼻、货舱、尾梁同色。
+	# 注意 Godot 的 albedo 是**线性**颜色：0.055 线性 ≈ 0.26 sRGB，看着是中灰而不是黑。
+	# 要真黑得压到 0.01 量级（≈ 0.1 sRGB），所以下面这些数值都很小。
+	# 三层深浅不同的黑拉开结构（机身 0.012 / 蒙皮分块 0.022 / 细节 0.005），
+	# 否则 26 米高空看下来是一整块死黑，连机头朝哪都分不出来。
+	var hull := _flat_material(Color(0.012, 0.013, 0.015))
+	var panel := _flat_material(Color(0.022, 0.023, 0.026))
+	var dark := _flat_material(Color(0.005, 0.005, 0.006))
+	var metal := _flat_material(Color(0.045, 0.047, 0.05))
+	var mark := _flat_material(Color(0.16, 0.16, 0.15))
+	# 桨尖比桨叶亮一档：转起来才看得见盘面在动。但不能用 mark 那种 0.3 的灰，近看像白胶布。
+	var tip_mat := _flat_material(Color(0.075, 0.075, 0.07))
+	# 座舱玻璃：不透明。用户要的是"像玻璃就行"，所以只用底色 + 高金属度 + 低粗糙度
+	# 做反光，不接 TRANSPARENCY——真透明会露出后面的空壳，反而更假。
+	# 玻璃比机身稍亮一点、偏蓝，金属度高：靠天光反射读出"这是玻璃"，
+	# 太黑的话和机身糊成一片，从侧面完全看不出驾驶舱在哪。
+	var canopy_mat := _flat_material(Color(0.020, 0.030, 0.045))
+	canopy_mat.metallic = 0.90
+	canopy_mat.roughness = 0.06
+	var inner_mat := _flat_material(Color(0.055, 0.057, 0.06))
+	var seat_mat := _flat_material(Color(0.035, 0.036, 0.038))
+	var cabin_mat := _flat_material(Color(0.045, 0.047, 0.05))
+
+	# 机身分四段：座舱段 / 货舱段（两侧开舱门）/ 尾段收窄 / 尾梁。
+	# 不封成一整个盒子，舱门里的人和货舱内部才是"真的在里面"。
+	const CZ_FRONT := -2.25  # 货舱前隔框
+	const CZ_REAR := 1.45    # 货舱后隔框
+	const CZ_DOOR_F := -1.75 # 舱门开口前缘
+	const CZ_DOOR_R := -0.45 # 舱门开口后缘
+	const CW := 0.90         # 货舱半宽（内部 0.86）
+
+	# ---- 机身壳体：横截面放样 ----------------------------------------------
+	# 黑鹰的机身是一条连续曲面：机鼻从风挡根部往前收成一个钝圆，货舱是等宽圆角方箱，
+	# 尾部上翘收细成尾梁。之前用方块去堆，正面一定是台阶加一块"突出来的圆筒机鼻"，
+	# 所以这里改成给一串横截面、让曲面自己连起来：正面是收窄的圆弧，侧面肩线连续。
+	#
+	# 每个截面 6 个数：[z, 截面中心高度, 半宽, 上半高, 下半高, 超椭圆指数]
+	#   指数 1.0 = 正椭圆；越小越"方"。0.70 约等于圆角方箱，正是货舱那一段该有的形状。
+	# 截面 z 的取值不是随便排的：−1.75 / −0.45 正好是舱门前后缘，
+	# 这样门洞的边能落在截面线上，开口边缘是直的，不会啃成锯齿。
+	var sections := [
+		[-4.06, -0.02, 0.19, 0.14, 0.12, 0.85],  # 鼻尖（钝圆，不是锥子）
+		[-3.94, -0.01, 0.34, 0.22, 0.20, 0.80],
+		[-3.76, 0.00, 0.48, 0.26, 0.29, 0.76],
+		[-3.52, 0.02, 0.58, 0.25, 0.37, 0.72],   # 风挡下沿
+		[-3.24, 0.03, 0.66, 0.38, 0.45, 0.70],   # 风挡中段（约 42° 斜面）
+		[-2.92, 0.04, 0.72, 0.66, 0.53, 0.70],   # 风挡上沿
+		[-2.55, 0.05, 0.78, 0.78, 0.62, 0.70],   # 座舱顶
+		[-2.25, 0.06, 0.82, 0.79, 0.68, 0.70],   # 货舱前隔框
+		[-1.75, 0.06, 0.90, 0.79, 0.72, 0.70],   # 舱门开口前缘
+		[-0.45, 0.06, 0.90, 0.79, 0.72, 0.70],   # 舱门开口后缘
+		[0.35, 0.06, 0.90, 0.79, 0.72, 0.70],
+		[1.45, 0.06, 0.86, 0.76, 0.66, 0.72],    # 货舱后隔框
+		[1.95, 0.18, 0.64, 0.56, 0.44, 0.75],    # 尾段上翘收窄
+		[2.45, 0.34, 0.40, 0.34, 0.26, 0.80],
+		[2.95, 0.44, 0.26, 0.24, 0.18, 0.85],    # 尾梁起点
+		[4.35, 0.48, 0.19, 0.19, 0.15, 0.90],
+		[5.10, 0.50, 0.17, 0.17, 0.13, 0.90],    # 尾梁末端（接垂尾）
+	]
+	# 玻璃区域：[z 前, z 后, y 下, y 上, |x| 内, |x| 外]。
+	# 落在框里的四边形直接刷成玻璃材质——玻璃和机身是同一张曲面，
+	# 不像贴片那样翘边、穿模，也就不需要"把窗框硬塞进蒙皮"这种土办法。
+	# 用户要求玻璃"不用透光、像即可"，所以只换材质，不开 TRANSPARENCY。
+	var glass_zones := [
+		[-3.46, -2.90, 0.02, 1.20, 0.00, 0.95],  # 前风挡（一整片，中柱后面单独加）
+		[-2.88, -2.36, 0.14, 0.60, 0.56, 0.95],  # 座舱侧窗
+	]
+	# 舱门开口：门洞里的四边形整块跳过，形成真正的洞（不是贴一张黑片）。
+	var door_box := {"z0": CZ_DOOR_F, "z1": CZ_DOOR_R, "y0": -0.50, "y1": 0.58, "x": 0.58}
+	heli.add_child(_loft_hull(sections, hull, canopy_mat, glass_zones, door_box))
+	# 风挡中柱：玻璃是一整片，中间插一根立柱，才有"左右两个飞行员"的位置感。
+	var wpost := _box(Vector3(0.07, 0.46, 0.07), Vector3(0.0, 0.56, -3.10), dark)
+	wpost.rotation.x = deg_to_rad(48.0)
+	heli.add_child(wpost)
+	# 下颌整流 + 传感器罩（原来下颌炮塔的位置，武器现在全在外挂架上）。
+	heli.add_child(_box(Vector3(0.44, 0.14, 0.52), Vector3(0.0, -0.30, -3.62), panel))
+	heli.add_child(_box(Vector3(0.16, 0.14, 0.16), Vector3(0.0, -0.36, -3.86), dark))
+	# 空速管：机鼻两侧各一根细杆。
 	for side_raw in [-1.0, 1.0]:
-		var vent_side := float(side_raw)
-		heli.add_child(_box(Vector3(0.24, 0.22, 0.55), Vector3(0.6 * vent_side, 0.62, 1.45), dark))
-	# 天线：机背一侧的细杆。
-	heli.add_child(_box(Vector3(0.03, 0.5, 0.03), Vector3(0.42, 1.1, 2.55), dark))
-	# 座舱风挡：侧飞时从地面最容易被认出来的部位，前倾 10° 模拟风挡斜面。
-	var canopy := _box(Vector3(1.5, 0.78, 1.5), Vector3(0.0, 0.45, -1.3), canopy_mat)
-	canopy.rotation.x = deg_to_rad(-10.0)
-	heli.add_child(canopy)
-	# 机鼻整流罩 + 下颌炮塔：机头收窄，机腹下一根短炮管。
-	heli.add_child(_box(Vector3(1.15, 0.85, 0.85), Vector3(0.0, -0.05, -2.45), hull))
-	heli.add_child(_box(Vector3(0.28, 0.28, 0.95), Vector3(0.0, -0.68, -2.35), dark))
-	# 短翼 + 火箭巢：左右各一具，挂在机身中段；巢口用警示黄盖板。
+		heli.add_child(_box(Vector3(0.03, 0.03, 0.34), Vector3(0.44 * float(side_raw), -0.22, -3.66), metal))
+
+	# ---- 驾驶舱内部（玻璃不透明，但舱内还是要能看出"这是驾驶舱"） ----------
+	# 从敞开的舱门往前看，能看见两张座椅和仪表板；停机特写也站得住。
+	var cockpit := Node3D.new()
+	cockpit.name = "Cockpit"
+	heli.add_child(cockpit)
+	cockpit.add_child(_box(Vector3(1.08, 0.06, 1.00), Vector3(0.0, -0.34, -2.74), cabin_mat))
+	# 仪表板 + 中央控制台 + 顶部断路器板。
+	var dash := _box(Vector3(1.34, 0.30, 0.16), Vector3(0.0, 0.26, -3.14), inner_mat)
+	dash.rotation.x = deg_to_rad(-14.0)
+	cockpit.add_child(dash)
+	cockpit.add_child(_box(Vector3(0.22, 0.18, 0.70), Vector3(0.0, -0.12, -2.92), inner_mat))
+	cockpit.add_child(_box(Vector3(0.74, 0.10, 0.46), Vector3(0.0, 0.62, -2.72), inner_mat))
+	# 两张座椅：坐垫 + 靠背 + 头枕 + 周期变距杆 + 脚蹬。
 	for side_raw in [-1.0, 1.0]:
 		var side := float(side_raw)
-		heli.add_child(_box(Vector3(1.5, 0.14, 0.6), Vector3(0.92 * side, -0.32, 0.2), hull))
-		var pod := MeshInstance3D.new()
-		var pod_mesh := CylinderMesh.new()
-		pod_mesh.top_radius = 0.26
-		pod_mesh.bottom_radius = 0.26
-		pod_mesh.height = 0.9
-		pod_mesh.radial_segments = 10
-		pod_mesh.rings = 1
-		pod_mesh.material = dark
-		pod.mesh = pod_mesh
-		pod.rotation.x = deg_to_rad(90.0)
-		pod.position = Vector3(1.5 * side, -0.52, 0.2)
-		heli.add_child(pod)
-		heli.add_child(_box(Vector3(0.44, 0.44, 0.06), Vector3(1.5 * side, -0.52, -0.27), warn))
-	# 滑橇：两根纵管 + 四根支柱，不再是底部一根横条。
+		var seat := Node3D.new()
+		seat.name = "CockpitSeatL" if side < 0.0 else "CockpitSeatR"
+		cockpit.add_child(seat)
+		seat.add_child(_box(Vector3(0.42, 0.10, 0.46), Vector3(0.38 * side, -0.16, -2.76), seat_mat))
+		seat.add_child(_box(Vector3(0.42, 0.52, 0.10), Vector3(0.38 * side, 0.14, -2.50), seat_mat))
+		seat.add_child(_box(Vector3(0.26, 0.16, 0.10), Vector3(0.38 * side, 0.46, -2.50), seat_mat))
+		# 座椅底下的滑轨/装甲板。
+		seat.add_child(_box(Vector3(0.36, 0.16, 0.36), Vector3(0.38 * side, -0.28, -2.72), cabin_mat))
+		var stick := Node3D.new()
+		stick.name = "CyclicL" if side < 0.0 else "CyclicR"
+		stick.position = Vector3(0.38 * side, -0.10, -2.98)
+		cockpit.add_child(stick)
+		stick.add_child(_box(Vector3(0.04, 0.34, 0.04), Vector3(0.0, 0.10, 0.0), dark))
+		stick.add_child(_box(Vector3(0.08, 0.08, 0.08), Vector3(0.0, 0.28, 0.0), metal))
+		cockpit.add_child(_box(Vector3(0.10, 0.05, 0.20), Vector3(0.38 * side, -0.30, -3.06), dark))
+
+	# ---- 后舱（真实内部空间：地板 / 舱壁 / 长凳 / 顶棚 / 系留环） ----------
+	# 用户要求"后座要有真实空间，以后有用"，所以这里不是贴图，是真正的容积：
+	# 内部 1.62 × 1.28 × 3.66 米，两侧各一条折叠长凳（可坐 4 人），中间留 1 米过道，
+	# 地板离地 0.60，头顶到顶棚还有 1.28 米。以后加机降兵、担架、货箱都往 Cabin 里塞。
+	var cabin := Node3D.new()
+	cabin.name = "Cabin"
+	heli.add_child(cabin)
+	# 地板 / 顶棚要窄于蒙皮：机身是曲面，越往上/往下越收，板子按旧的 1.62 宽做会从蒙皮里顶出来。
+	cabin.add_child(_box(Vector3(1.26, 0.06, 3.60), Vector3(0.0, -0.56, -0.40), cabin_mat))
+	cabin.add_child(_box(Vector3(1.22, 0.05, 3.60), Vector3(0.0, 0.62, -0.40), inner_mat))
 	for side_raw in [-1.0, 1.0]:
 		var side := float(side_raw)
-		heli.add_child(_box(Vector3(0.12, 0.12, 2.9), Vector3(0.72 * side, -0.92, -0.2), dark))
-		heli.add_child(_box(Vector3(0.1, 0.42, 0.1), Vector3(0.72 * side, -0.72, -1.0), dark))
-		heli.add_child(_box(Vector3(0.1, 0.42, 0.1), Vector3(0.72 * side, -0.72, 0.6), dark))
-	heli.add_child(_box(Vector3(1.55, 0.1, 0.1), Vector3(0.0, -0.92, -1.0), dark))
-	heli.add_child(_box(Vector3(1.55, 0.1, 0.1), Vector3(0.0, -0.92, 0.6), dark))
-	# 主旋翼：桨毂 + 4 片桨叶 + 半透明旋转盘。
-	# 以前是一整块实心圆盘，从地面往上看就是一块黑饼，把机身和侧飞姿态全遮了；
-	# 现在桨叶清晰可辨，盘面只留一层淡影表示旋翼扫掠面。
+		# 内侧舱壁（门洞处断开：前段 / 后段各一块）。
+		cabin.add_child(_box(Vector3(0.05, 1.26, 0.48), Vector3(0.84 * side, 0.04, -2.00), inner_mat))
+		cabin.add_child(_box(Vector3(0.05, 1.26, 1.86), Vector3(0.84 * side, 0.04, 0.48), inner_mat))
+		# 折叠长凳：坐垫 + 靠背，离地板 0.34 米（真实高度），长 2.4 米。
+		cabin.add_child(_box(Vector3(0.36, 0.07, 2.40), Vector3(0.62 * side, -0.36, 0.05), seat_mat))
+		var back := _box(Vector3(0.07, 0.44, 2.40), Vector3(0.78 * side, -0.12, 0.05), cabin_mat)
+		back.rotation.z = deg_to_rad(-8.0 * side)
+		cabin.add_child(back)
+		# 长凳下的支撑腿 + 地板系留环（以后绑货/绑担架用的锚点）。
+		for z_leg in [-0.85, 0.20, 0.95]:
+			cabin.add_child(_box(Vector3(0.06, 0.22, 0.06),
+				Vector3(0.62 * side, -0.50, float(z_leg)), metal))
+		for z_ring in [-1.30, -0.30, 0.70]:
+			cabin.add_child(_box(Vector3(0.10, 0.02, 0.10),
+				Vector3(0.30 * side, -0.55, float(z_ring)), metal))
+	# 顶棚加强肋 + 后隔板上的舱门（尾舱通道，纯装饰）。
+	for z_rib in [-1.90, -0.90, 0.10, 1.10]:
+		cabin.add_child(_box(Vector3(1.18, 0.05, 0.10), Vector3(0.0, 0.58, float(z_rib)), inner_mat))
+	cabin.add_child(_box(Vector3(0.60, 0.90, 0.06), Vector3(0.0, 0.08, 1.36), inner_mat))
+	# 两只弹箱（给舱门机枪供弹，也顺便标出地板高度）。
+	cabin.add_child(_box(Vector3(0.34, 0.24, 0.48), Vector3(-0.44, -0.43, 0.72), mark))
+	cabin.add_child(_box(Vector3(0.34, 0.24, 0.48), Vector3(0.44, -0.43, 0.72), dark))
+	# 舱内顶灯：一盏很弱的暖光，从地面抬头能看见舱里不是黑的（不影响外部观感）。
+	var cabin_light := OmniLight3D.new()
+	cabin_light.name = "CabinLight"
+	cabin_light.position = Vector3(0.0, 0.52, -0.40)
+	cabin_light.light_color = Color(0.55, 0.48, 0.36)
+	cabin_light.light_energy = 0.35
+	cabin_light.omni_range = 2.6
+	cabin_light.shadow_enabled = false
+	cabin.add_child(cabin_light)
+
+	# ---- 垂尾 / 平尾 -------------------------------------------------------
+	# 垂尾带 9° 侧倾（UH-60 的尾桨轴是斜的），尾桨装在机身左侧。
+	# 垂尾不是一块方板：黑鹰的垂尾前缘往后掠、后缘近乎垂直，所以按 (z, y) 多边形
+	# 挤出一块薄板，再整体侧倾 9°（尾桨轴是斜的，这是黑鹰的招牌特征）。
+	var fin := _plate([Vector2(-0.34, -0.50), Vector2(0.30, -0.62),
+		Vector2(0.34, 0.60), Vector2(0.06, 0.90)], 0.15, hull)
+	fin.name = "VerticalFin"
+	fin.position = Vector3(0.0, 1.02, 5.30)
+	fin.rotation.z = deg_to_rad(9.0)
+	heli.add_child(fin)
+	heli.add_child(_box(Vector3(0.10, 0.16, 0.30), Vector3(0.02, 1.82, 5.38), panel))
+	# 平尾（stabilator）：装在尾梁根部两侧，不在垂尾上。
+	heli.add_child(_box(Vector3(1.58, 0.07, 0.40), Vector3(0.0, 0.40, 4.60), hull))
+	for side_raw in [-1.0, 1.0]:
+		heli.add_child(_box(Vector3(0.10, 0.22, 0.34), Vector3(0.76 * float(side_raw), 0.40, 4.60), panel))
+
+	# ---- 起落架：UH-60 是轮式前三点，不是滑橇 -------------------------------
+	for side_raw in [-1.0, 1.0]:
+		var side := float(side_raw)
+		var leg := _box(Vector3(0.10, 0.50, 0.10), Vector3(0.88 * side, -0.90, -0.55), metal)
+		leg.rotation.z = deg_to_rad(-11.0 * side)
+		heli.add_child(leg)
+		heli.add_child(_box(Vector3(0.22, 0.10, 0.16), Vector3(0.94 * side, -0.72, -0.55), metal))
+		var wheel := _cylinder(0.26, 0.17, 12, dark)
+		wheel.rotation.z = deg_to_rad(90.0)
+		wheel.position = Vector3(1.02 * side, -1.06, -0.55)
+		heli.add_child(wheel)
+		# 轮毂：一个小圆柱，轮子才不会看成一颗黑球。
+		var hub_cap := _cylinder(0.10, 0.19, 10, metal)
+		hub_cap.rotation.z = deg_to_rad(90.0)
+		hub_cap.position = Vector3(1.02 * side, -1.06, -0.55)
+		heli.add_child(hub_cap)
+	# 尾轮：尾梁根部下方的小轮。
+	heli.add_child(_box(Vector3(0.07, 0.44, 0.07), Vector3(0.0, 0.10, 4.66), metal))
+	var tail_wheel := _cylinder(0.15, 0.11, 10, dark)
+	tail_wheel.rotation.z = deg_to_rad(90.0)
+	tail_wheel.position = Vector3(0.0, -0.12, 4.66)
+	heli.add_child(tail_wheel)
+
+	# ---- 引擎舱 / 传动舱 ---------------------------------------------------
+	# 两台发动机就挂在主旋翼轴两侧：前面是进气口，后面朝外下方排气。
+	for side_raw in [-1.0, 1.0]:
+		var side := float(side_raw)
+		# 引擎舱：主箱体 + 顶部倒角 + 前段斜削。三块拼出一个"从机顶鼓起来再收回去"的鼓包，
+		# 比一整块方砖压在机顶上顺眼得多（这块是黑鹰头顶最显眼的轮廓）。
+		heli.add_child(_box(Vector3(0.54, 0.28, 1.52), Vector3(0.42 * side, 0.90, 0.28), panel))
+		heli.add_child(_box(Vector3(0.40, 0.10, 1.36), Vector3(0.42 * side, 1.06, 0.28), panel))
+		var nacelle_nose := _box(Vector3(0.50, 0.26, 0.34), Vector3(0.42 * side, 0.92, -0.56), panel)
+		nacelle_nose.rotation.x = deg_to_rad(-22.0)
+		heli.add_child(nacelle_nose)
+		heli.add_child(_box(Vector3(0.34, 0.22, 0.10), Vector3(0.38 * side, 0.94, -0.70), dark))
+		var exhaust := _box(Vector3(0.30, 0.22, 0.28), Vector3(0.48 * side, 0.84, 1.04), dark)
+		exhaust.rotation.y = deg_to_rad(-14.0 * side)
+		heli.add_child(exhaust)
+	# 传动舱整流罩（旋翼轴根部）+ 天线。
+	var doghouse := _box(Vector3(1.00, 0.20, 1.44), Vector3(0.0, 0.84, 0.10), hull)
+	doghouse.rotation.x = deg_to_rad(-3.0)
+	heli.add_child(doghouse)
+	heli.add_child(_box(Vector3(0.03, 0.52, 0.03), Vector3(0.44, 1.12, 2.00), dark))
+
+	# ---- 两侧舱门 + 炮手 ---------------------------------------------------
+	# 左右各一个舱门、各一名挂安全带的机枪手：两人血条独立，弹链共用（见 _run_heli_strike）。
+	# 每人只打自己那一侧舷窗外的目标，所以有意把两人的射界分开。
+	# 人的所有网格都收在 DoorGunnerL/R 下面，隐藏时整组一起关（见 set_heli_part_visible）。
+	var uniform := _flat_material(Color(0.09, 0.095, 0.09))
+	var vest := _flat_material(Color(0.045, 0.048, 0.045))
+	var skin := _flat_material(Color(0.30, 0.21, 0.15))
+	var gun_steel := _flat_material(Color(0.03, 0.032, 0.034))
+	var door_mid := (CZ_DOOR_F + CZ_DOOR_R) * 0.5
+	var door_len := CZ_DOOR_R - CZ_DOOR_F
+	for side_raw in [-1.0, 1.0]:
+		var side := float(side_raw)
+		var suffix := "L" if side < 0.0 else "R"
+		var door_x := CW * side
+		var torso_x := 1.01 * side
+		# 门框：上下横梁 + 前后门柱 + 门边扶手（黑色涂装不再用亮黄警示色，改用暗灰）。
+		heli.add_child(_box(Vector3(0.14, 0.10, door_len), Vector3(door_x, 0.54, door_mid), panel))
+		heli.add_child(_box(Vector3(0.14, 0.10, door_len), Vector3(door_x, -0.44, door_mid), panel))
+		heli.add_child(_box(Vector3(0.14, 1.00, 0.13), Vector3(door_x, 0.05, CZ_DOOR_F), panel))
+		heli.add_child(_box(Vector3(0.14, 1.00, 0.13), Vector3(door_x, 0.05, CZ_DOOR_R), panel))
+		heli.add_child(_box(Vector3(0.05, 0.05, 1.20), Vector3(door_x + 0.06 * side, 0.56, door_mid), mark))
+
+		# 人：躯干探出门外、头盔、护目镜、双臂抱枪、双腿在舱内。
+		var figure := Node3D.new()
+		figure.name = "DoorGunner" + suffix
+		_mark_heli_part(figure, HELI_PART_GUNNER)
+		heli.add_child(figure)
+		figure.add_child(_box(Vector3(0.34, 0.48, 0.36), Vector3(torso_x, 0.08, -1.05), uniform))
+		figure.add_child(_box(Vector3(0.09, 0.34, 0.40), Vector3(torso_x + 0.16 * side, 0.12, -1.05), vest))
+		figure.add_child(_box(Vector3(0.05, 0.05, 0.30), Vector3(torso_x + 0.20 * side, 0.30, -1.05), mark))
+		figure.add_child(_box(Vector3(0.11, 0.09, 0.11), Vector3(torso_x + 0.02 * side, 0.37, -1.05), skin))
+		figure.add_child(_box(Vector3(0.23, 0.25, 0.23), Vector3(torso_x + 0.03 * side, 0.52, -1.05), skin))
+		figure.add_child(_box(Vector3(0.27, 0.17, 0.27), Vector3(torso_x + 0.03 * side, 0.65, -1.05), dark))
+		figure.add_child(_box(Vector3(0.29, 0.05, 0.29), Vector3(torso_x + 0.03 * side, 0.75, -1.05), uniform))
+		figure.add_child(_box(Vector3(0.21, 0.06, 0.06), Vector3(torso_x + 0.03 * side, 0.55, -1.18), dark))
+		var strap := _box(Vector3(0.05, 0.70, 0.05), Vector3(torso_x - 0.26 * side, 0.08, -0.88), mark)
+		strap.rotation.z = deg_to_rad(26.0) * side
+		figure.add_child(strap)
+		var grip := Vector3(1.10 * side, -0.02, -1.16)
+		for arm_side in [-1.0, 1.0]:
+			var arm := _box(Vector3(0.11, 0.11, 0.46), Vector3(torso_x + 0.10 * side, 0.14, -1.14), uniform)
+			arm.rotation.x = deg_to_rad(-22.0 + 12.0 * arm_side)
+			arm.rotation.y = deg_to_rad(14.0 * arm_side)
+			figure.add_child(arm)
+		figure.add_child(_box(Vector3(0.11, 0.11, 0.11), grip, skin))
+		figure.add_child(_box(Vector3(0.11, 0.11, 0.11), grip + Vector3(0.0, 0.02, 0.38), skin))
+		for leg_side in [-1.0, 1.0]:
+			var thigh := _box(Vector3(0.15, 0.15, 0.44),
+				Vector3(torso_x - 0.20 * side, -0.14, -1.05 + 0.17 * leg_side), uniform)
+			thigh.rotation.y = deg_to_rad(10.0 * leg_side)
+			figure.add_child(thigh)
+			figure.add_child(_box(Vector3(0.13, 0.34, 0.13),
+				Vector3(torso_x - 0.38 * side, -0.38, -1.05 + 0.17 * leg_side), uniform))
+
+		# 命中盒：只覆盖舱门口这个人，机体本身没有碰撞体。不画头顶血条。
+		var gunner := HeliGunner.new()
+		gunner.name = "HeliGunner" + suffix
+		gunner.position = Vector3(torso_x, 0.16, -1.05)
+		_mark_heli_part(gunner, HELI_PART_GUNNER)
+		heli.add_child(gunner)
+
+		# 炮塔 + 舱门机枪：枪口朝机体局部 -Z，_aim_heli_gun() 每 0.3 秒把它转向目标。
+		var gun_mount := Node3D.new()
+		gun_mount.name = "HeliDoorGun" + suffix
+		gun_mount.position = Vector3(1.08 * side, 0.04, -1.05)
+		_mark_heli_part(gun_mount, HELI_PART_GUNNER)
+		heli.add_child(gun_mount)
+		_build_door_gun(gun_mount, side, gun_steel, vest, mark)
+
+	# ---- 外挂架（ESSS）+ 挂架武器 -----------------------------------------
+	# 左：7.62mm 三管急射机枪（内挂点）+ 火箭巢（外挂点）
+	# 右：20mm 双管机炮（内挂点）+ 火箭巢（外挂点）
+	# 和舱门炮手一样，架子和武器分别打 meta 标记，能各自隐藏。
+	for side_raw in [-1.0, 1.0]:
+		var side := float(side_raw)
+		_build_heli_pylon(heli, side, hull, panel, metal)
+		if side < 0.0:
+			_build_pylon_minigun(heli, side, metal, dark, vest)
+		else:
+			_build_pylon_cannon(heli, side, metal, dark, vest)
+		_build_rocket_pod(heli, side, panel, dark, mark)
+
+	# ---- 主旋翼：桨毂 + 4 片桨叶 + 半透明旋转盘 -----------------------------
+	# 转速/写法沿用旧版（tween + as_relative，0.18 秒一圈 ≈ 333 rpm），不改成 _process 手写累加：
+	# 旧写法的 tween 会随节点一起释放，不用另外 kill，也不受扫射 0.16 秒节拍影响。
 	var rotor := Node3D.new()
 	rotor.name = "MainRotor"
-	rotor.position = Vector3(0.0, 1.0, 0.0)
+	rotor.position = Vector3(0.0, 1.06, 0.10)
 	heli.add_child(rotor)
-	var hub := MeshInstance3D.new()
-	var hub_mesh := CylinderMesh.new()
-	hub_mesh.top_radius = 0.26
-	hub_mesh.bottom_radius = 0.32
-	hub_mesh.height = 0.24
-	hub_mesh.radial_segments = 8
-	hub_mesh.rings = 1
-	hub_mesh.material = hull_dark
-	hub.mesh = hub_mesh
-	hub.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	rotor.add_child(hub)
+	# 旋翼轴整流。
+	heli.add_child(_box(Vector3(0.36, 0.22, 0.36), Vector3(0.0, 0.96, 0.10), panel))
+	var rotor_hub := _cylinder(0.27, 0.24, 8, panel)
+	rotor_hub.mesh.set("top_radius", 0.24)
+	rotor_hub.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	rotor_hub.position = Vector3(0.0, 0.10, 0.0)
+	rotor.add_child(rotor_hub)
+	# 主旋翼半径：黑鹰的桨盘直径和机身长度几乎相等（16.4 m 对 15.3 m），
+	# 而这里的机身是 9.16 米，所以半径取 4.82（直径 9.64）。
+	# 旧值 3.55 只有机身长度的 78%，从侧面看像一架"小直升机"，这是改这个数的唯一原因。
+	# 要再调，只动这一行：桨叶长度、桨尖位置、半透明桨盘三者都从这里算出来。
+	const ROTOR_R := 4.82
+	# 桨叶根部离桨毂中心留 0.25 米（真实桨叶不会顶到轴心）。
+	var blade_len := ROTOR_R - 0.25
 	for i in 4:
 		var arm := Node3D.new()
 		arm.rotation.y = deg_to_rad(90.0) * float(i)
 		rotor.add_child(arm)
-		var blade := _box(Vector3(0.30, 0.05, 3.3), Vector3(0.0, 0.0, -1.85), dark)
+		var blade := _box(Vector3(0.34, 0.05, blade_len),
+			Vector3(0.0, 0.0, -(0.25 + blade_len * 0.5)), dark)
+		blade.rotation.x = deg_to_rad(-2.0)  # 一点点下垂，4 片桨叶不会像一块平板
 		blade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		arm.add_child(blade)
-		var tip := _box(Vector3(0.32, 0.06, 0.4), Vector3(0.0, 0.0, -3.4), warn)
+		# 桨尖：0.45 米长的浅色块，是远处唯一还能看出"盘面在转"的线索。
+		var tip := _box(Vector3(0.36, 0.06, 0.45),
+			Vector3(0.0, 0.0, -(ROTOR_R - 0.225)), tip_mat)
 		tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		arm.add_child(tip)
-	# 旋翼盘：25% 不透明度的淡影，保留「在转」的观感又不遮机身。
+	# 旋翼盘：低不透明度的淡影，保留"在转"的观感又不遮机身。
 	var disc := MeshInstance3D.new()
 	var disc_mesh := CylinderMesh.new()
-	disc_mesh.top_radius = 3.55
-	disc_mesh.bottom_radius = 3.55
+	disc_mesh.top_radius = ROTOR_R + 0.03
+	disc_mesh.bottom_radius = ROTOR_R + 0.03
 	disc_mesh.height = 0.02
-	disc_mesh.radial_segments = 16
+	disc_mesh.radial_segments = 20
 	disc_mesh.rings = 1
-	var disc_mat := _flat_material(Color(0.10, 0.11, 0.10))
+	var disc_mat := _flat_material(Color(0.012, 0.013, 0.014))
 	disc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	disc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	disc_mat.albedo_color = Color(0.10, 0.11, 0.10, 0.25)
+	disc_mat.albedo_color = Color(0.012, 0.013, 0.014, 0.18)
 	disc_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	disc_mesh.material = disc_mat
 	disc.mesh = disc_mesh
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	rotor.add_child(disc)
-	# 旋翼自转：用 tween 而不是 _process 里手写累加——不受 _run_heli_strike 那个 0.06 秒
-	# 开火节拍影响，机体销毁时 tween 随节点一起释放，不用另外 kill。
-	# as_relative() 不能省：绝对值写法只在第一圈有效，第二圈起「从 TAU 转到 TAU」等于停住。
-	# 0.18 秒一圈 ≈ 333 rpm，真机量级。
+	# 旋翼自转：仍是旧写法。as_relative() 不能省——绝对值写法第二圈起等于停住。
 	var spin := rotor.create_tween().set_loops()
 	spin.tween_property(rotor, "rotation:y", TAU, 0.18).as_relative()
-	# 尾桨：垂尾右侧。父节点先绕 Z 转 90°，让桨盘法线朝 +X，
-	# 桨盘再绕自己的 Y 轴自转——和主旋翼同一套 tween 写法，不另起机制。
-	# 原来只有一个实心圆柱，看着就是块死铁片；改成桨毂 + 2 片薄桨叶 + 淡透明模糊盘，
-	# 硬桨叶与虚盘叠加才有「在转」的观感（与主旋翼同一张 disc_mat，不另建材质）。
+
+	# ---- 尾桨：4 片桨叶 + 淡透明盘，装在垂尾左侧 ----------------------------
+	# 父节点绕 Z 转 -90°，让桨盘法线朝 -X（机身左侧）；桨盘再绕自己的 Y 轴自转。
 	var tail_hub := Node3D.new()
-	tail_hub.position = Vector3(0.34, 0.78, 5.15)
-	tail_hub.rotation.z = deg_to_rad(90.0)
+	tail_hub.position = Vector3(-0.14, 1.04, 5.24)
+	tail_hub.rotation.z = deg_to_rad(-90.0)
 	heli.add_child(tail_hub)
 	var tail_rotor := Node3D.new()
 	tail_rotor.name = "TailRotor"
 	tail_hub.add_child(tail_rotor)
-	var tail_hub_mesh := MeshInstance3D.new()
-	var tail_hub_cyl := CylinderMesh.new()
-	tail_hub_cyl.top_radius = 0.11
-	tail_hub_cyl.bottom_radius = 0.13
-	tail_hub_cyl.height = 0.14
-	tail_hub_cyl.radial_segments = 8
-	tail_hub_cyl.rings = 1
-	tail_hub_cyl.material = hull_dark
-	tail_hub_mesh.mesh = tail_hub_cyl
+	var tail_hub_mesh := _cylinder(0.12, 0.14, 8, panel)
+	tail_hub_mesh.mesh.set("top_radius", 0.10)
 	tail_hub_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tail_rotor.add_child(tail_hub_mesh)
-	for i in 2:
+	for i in 4:
 		var tail_arm := Node3D.new()
-		tail_arm.rotation.y = PI * float(i)
+		tail_arm.rotation.y = PI * 0.5 * float(i)
 		tail_rotor.add_child(tail_arm)
-		var tail_blade := _box(Vector3(0.10, 0.03, 1.5), Vector3(0.0, 0.0, -0.76), dark)
+		var tail_blade := _box(Vector3(0.09, 0.03, 0.96), Vector3(0.0, 0.0, -0.52), dark)
 		tail_blade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		tail_arm.add_child(tail_blade)
 	var tail_disc := MeshInstance3D.new()
 	var tail_disc_cyl := CylinderMesh.new()
-	tail_disc_cyl.top_radius = 0.76
-	tail_disc_cyl.bottom_radius = 0.76
+	tail_disc_cyl.top_radius = 0.94
+	tail_disc_cyl.bottom_radius = 0.94
 	tail_disc_cyl.height = 0.02
-	tail_disc_cyl.radial_segments = 12
+	tail_disc_cyl.radial_segments = 14
 	tail_disc_cyl.rings = 1
-	tail_disc_cyl.material = disc_mat
+	# 尾桨盘正对镜头看，沿用主桨盘的不透明度会糊成一块灰板，这里单独调淡。
+	var tail_disc_mat := _flat_material(Color(0.012, 0.013, 0.014))
+	tail_disc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tail_disc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tail_disc_mat.albedo_color = Color(0.012, 0.013, 0.014, 0.045)
+	tail_disc_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	tail_disc_cyl.material = tail_disc_mat
 	tail_disc.mesh = tail_disc_cyl
 	tail_disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tail_rotor.add_child(tail_disc)
-	# 尾桨比主旋翼快一倍多（0.10 秒一圈 ≈ 600 rpm），否则两者看着像同一根轴上的齿轮。
+	# 尾桨比主旋翼快一倍多（0.10 秒一圈 ≈ 600 rpm），也是旧写法。
 	var tail_spin := tail_rotor.create_tween().set_loops()
 	tail_spin.tween_property(tail_rotor, "rotation:y", TAU, 0.10).as_relative()
 
 	# 真实旋翼录音（Freesound "Helicopter Rotor Loop"，qubodup，CC0）：
 	# 音源挂在机体上跟着飞，距离衰减与多普勒由引擎算，掠过时自然由远及近再远去。
-	# autoplay 在入树那一刻起播，避免 play() 早于进场景树而无效。
 	var engine := AudioStreamPlayer3D.new()
 	engine.name = "HeliRotor"
 	engine.stream = Sfx.heli_rotor_stream()
@@ -1102,137 +1672,352 @@ func _build_helicopter(gun_side := -1.0) -> Node3D:
 		engine.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 		heli.add_child(engine)
 
-	# ---- 机舱内部 ----------------------------------------------------------
-	# 门开着就要能看见舱里：地板、后排长凳、后隔板、顶棚加强肋、两只弹箱。
-	# 原来只贴了一块深色板冒充"舱内黑"，从地面看是块死板，人也像贴在机身外面。
-	var cabin_mat := _flat_material(Color(0.20, 0.22, 0.18))
-	var seat_mat := _flat_material(Color(0.25, 0.26, 0.21))
-	var inner_mat := _flat_material(Color(0.35, 0.37, 0.30))
-	heli.add_child(_box(Vector3(1.44, 0.05, 2.3), Vector3(0.0, -0.55, 0.35), cabin_mat))
-	for side_raw in [-1.0, 1.0]:
-		var bench := float(side_raw)
-		heli.add_child(_box(Vector3(0.34, 0.07, 1.45), Vector3(0.47 * bench, -0.30, 0.55), seat_mat))
-		heli.add_child(_box(Vector3(0.08, 0.32, 1.45), Vector3(0.63 * bench, -0.15, 0.55), seat_mat))
-		# 舱门滑轨：门是拉开挂在滑轨上的，不是挖个洞。
-		heli.add_child(_box(Vector3(0.10, 0.06, 1.55), Vector3(0.86 * bench, 0.60, -1.05), hull_dark))
-	heli.add_child(_box(Vector3(1.46, 1.10, 0.06), Vector3(0.0, 0.0, 1.55), inner_mat))
-	for z_rib in [-1.2, -0.2, 0.8]:
-		heli.add_child(_box(Vector3(1.52, 0.05, 0.10), Vector3(0.0, 0.58, float(z_rib)), inner_mat))
-	heli.add_child(_box(Vector3(0.30, 0.22, 0.46), Vector3(-0.46, -0.44, 1.15), warn))
-	heli.add_child(_box(Vector3(0.30, 0.22, 0.46), Vector3(0.46, -0.44, 1.15), hull_dark))
-
-	# ---- 两侧舱门 + 炮手 ---------------------------------------------------
-	# 左右各一个舱门、各一名挂安全带的机枪手：两人血条独立，弹链共用（见 _run_heli_strike）。
-	# 每人只打自己那一侧舷窗外的目标，所以有意把两人的射界分开。
-	# 门洞只做 1.15 米宽：洞越小，门口那个人在剪影里越显眼。
-	var uniform := _flat_material(Color(0.42, 0.44, 0.33))
-	var vest := _flat_material(Color(0.20, 0.22, 0.17))
-	var skin := _flat_material(Color(0.66, 0.51, 0.39))
-	var gun_steel := _flat_material(Color(0.13, 0.14, 0.13))
-	for side_raw in [-1.0, 1.0]:
-		var side := float(side_raw)
-		var suffix := "L" if side < 0.0 else "R"
-		var door_x := 0.86 * side
-		var torso_x := 0.97 * side
-		# 门框：上下横梁 + 前后门柱 + 门边黄扶手。
-		heli.add_child(_box(Vector3(0.14, 0.10, 1.42), Vector3(door_x, 0.54, -1.1), hull_dark))
-		heli.add_child(_box(Vector3(0.14, 0.10, 1.42), Vector3(door_x, -0.42, -1.1), hull_dark))
-		heli.add_child(_box(Vector3(0.14, 1.00, 0.13), Vector3(door_x, 0.06, -1.68), hull_dark))
-		heli.add_child(_box(Vector3(0.14, 1.00, 0.13), Vector3(door_x, 0.06, -0.52), hull_dark))
-		heli.add_child(_box(Vector3(0.05, 0.05, 1.2), Vector3(door_x + 0.06 * side, 0.56, -1.1), warn))
-
-		# 人：躯干探出门外、头盔、护目镜、双臂抱枪、双腿在舱内。
-		heli.add_child(_box(Vector3(0.34, 0.48, 0.36), Vector3(torso_x, 0.08, -1.05), uniform))
-		heli.add_child(_box(Vector3(0.09, 0.34, 0.40), Vector3(torso_x + 0.16 * side, 0.12, -1.05), vest))
-		heli.add_child(_box(Vector3(0.05, 0.05, 0.30), Vector3(torso_x + 0.20 * side, 0.30, -1.05), warn))
-		heli.add_child(_box(Vector3(0.11, 0.09, 0.11), Vector3(torso_x + 0.02 * side, 0.37, -1.05), skin))
-		heli.add_child(_box(Vector3(0.23, 0.25, 0.23), Vector3(torso_x + 0.03 * side, 0.52, -1.05), skin))
-		heli.add_child(_box(Vector3(0.27, 0.17, 0.27), Vector3(torso_x + 0.03 * side, 0.65, -1.05), hull_dark))
-		heli.add_child(_box(Vector3(0.29, 0.05, 0.29), Vector3(torso_x + 0.03 * side, 0.75, -1.05), uniform))
-		heli.add_child(_box(Vector3(0.21, 0.06, 0.06), Vector3(torso_x + 0.03 * side, 0.55, -1.18), dark))
-		var strap := _box(Vector3(0.05, 0.70, 0.05), Vector3(torso_x - 0.26 * side, 0.08, -0.88), warn)
-		strap.rotation.z = deg_to_rad(26.0) * side
-		heli.add_child(strap)
-		var grip := Vector3(1.06 * side, -0.02, -1.16)
-		for arm_side in [-1.0, 1.0]:
-			var arm := _box(Vector3(0.11, 0.11, 0.46), Vector3(torso_x + 0.10 * side, 0.14, -1.14), uniform)
-			arm.rotation.x = deg_to_rad(-22.0 + 12.0 * arm_side)
-			arm.rotation.y = deg_to_rad(14.0 * arm_side)
-			heli.add_child(arm)
-		heli.add_child(_box(Vector3(0.11, 0.11, 0.11), grip, skin))
-		heli.add_child(_box(Vector3(0.11, 0.11, 0.11), grip + Vector3(0.0, 0.02, 0.38), skin))
-		for leg_side in [-1.0, 1.0]:
-			var thigh := _box(Vector3(0.14, 0.14, 0.42), Vector3(torso_x - 0.16 * side, -0.14, -1.05 + 0.17 * leg_side), uniform)
-			thigh.rotation.y = deg_to_rad(10.0 * leg_side)
-			heli.add_child(thigh)
-			heli.add_child(_box(Vector3(0.13, 0.34, 0.13), Vector3(torso_x - 0.34 * side, -0.38, -1.05 + 0.17 * leg_side), uniform))
-
-		# 命中盒：只覆盖舱门口这个人，机体本身没有碰撞体。不画头顶血条。
-		var gunner := HeliGunner.new()
-		gunner.name = "HeliGunner" + suffix
-		gunner.position = Vector3(torso_x, 0.16, -1.05)
-		heli.add_child(gunner)
-
-		# 炮塔 + 舱门机枪：枪口朝机体局部 -Z，_aim_heli_gun() 每 0.3 秒把它转向目标。
-		var gun_mount := Node3D.new()
-		gun_mount.name = "HeliDoorGun" + suffix
-		gun_mount.position = Vector3(1.04 * side, 0.04, -1.05)
-		heli.add_child(gun_mount)
-		_build_door_gun(gun_mount, side, gun_steel, vest, warn)
-
-	# ---- 侧挂架急射小机枪（模型预留，暂不接火控） ---------------------------
-	# 短翼下挂一具三管旋转机枪：机匣 + 三根枪管 + 供弹鼓 + 一根从机身引出的弹链。
-	# 只搭模型不参与结算——以后要给它开火时，直接读 SideMinigunL/R 的枪口即可。
-	for side_raw in [-1.0, 1.0]:
-		var side := float(side_raw)
-		var suffix := "L" if side < 0.0 else "R"
-		# 挂在后舱侧面、舱门之后：翼下已经有火箭巢，再叠一具会互相穿模；
-		# 这个位置从地面/侧面都看得见，三根枪管也伸得出去（枪口在 z≈0.53，不碰火箭巢）。
-		heli.add_child(_box(Vector3(0.12, 0.34, 0.30), Vector3(0.84 * side, -0.28, 1.45), hull_dark))
-		var pod := Node3D.new()
-		pod.name = "SideMinigun" + suffix
-		pod.position = Vector3(1.02 * side, -0.44, 1.45)
-		heli.add_child(pod)
-		pod.add_child(_box(Vector3(0.34, 0.30, 0.62), Vector3(0.0, 0.0, 0.0), gun_steel))
-		pod.add_child(_box(Vector3(0.36, 0.05, 1.10), Vector3(0.0, 0.17, -0.20), dark))
-		var drum := MeshInstance3D.new()
-		var drum_mesh := CylinderMesh.new()
-		drum_mesh.top_radius = 0.17
-		drum_mesh.bottom_radius = 0.17
-		drum_mesh.height = 0.26
-		drum_mesh.radial_segments = 10
-		drum_mesh.rings = 1
-		drum_mesh.material = vest
-		drum.mesh = drum_mesh
-		drum.rotation.z = deg_to_rad(90.0)
-		drum.position = Vector3(0.0, -0.20, 0.18)
-		pod.add_child(drum)
-		var cluster := Node3D.new()
-		cluster.name = "Barrels"
-		cluster.position = Vector3(0.0, 0.0, -0.34)
-		pod.add_child(cluster)
-		for i in 3:
-			var barrel := MeshInstance3D.new()
-			var barrel_mesh := CylinderMesh.new()
-			barrel_mesh.top_radius = 0.022
-			barrel_mesh.bottom_radius = 0.022
-			barrel_mesh.height = 0.92
-			barrel_mesh.radial_segments = 6
-			barrel_mesh.rings = 1
-			barrel_mesh.material = gun_steel
-			barrel.mesh = barrel_mesh
-			barrel.rotation.x = deg_to_rad(90.0)
-			var ang := TAU * float(i) / 3.0
-			barrel.position = Vector3(cos(ang) * 0.055, sin(ang) * 0.055, -0.46)
-			cluster.add_child(barrel)
-		var minigun_spin := cluster.create_tween().set_loops()
-		minigun_spin.tween_property(cluster, "rotation:z", TAU, 0.5).as_relative()
-		# 弹链：从机腹弹箱斜拉到枪匣后部。
-		var feed := _box(Vector3(0.06, 0.06, 0.34), Vector3(-0.10 * side, -0.16, 0.34), warn)
-		feed.rotation.x = deg_to_rad(28.0)
-		pod.add_child(feed)
+	# ---- 默认可见性（三个常量见文件顶部「可选部件」） -----------------------
+	if not HELI_SHOW_GUNNERS:
+		set_heli_part_visible(heli, HELI_PART_GUNNER, false)
+	if not HELI_SHOW_PYLONS:
+		set_heli_part_visible(heli, HELI_PART_PYLON, false)
+	if not HELI_SHOW_PYLON_WEAPONS:
+		set_heli_part_visible(heli, HELI_PART_WEAPON, false)
 
 	return heli
+
+
+## 外挂架本体（ESSS 短翼）：翼根接货舱侧壁上半部，短翼 + 两根挂梁 + 一根斜撑。
+## 只搭结构，武器在 WeaponGunL / WeaponCannonR / RocketPodL/R 上单独挂（见下面三个函数），
+## 这样"隐藏架子但保留武器"这种调试状态才成立。
+## 带符号的幂：超椭圆截面用。保留符号，负半轴不会被 pow() 吃掉。
+func _spow(v: float, e: float) -> float:
+	if v >= 0.0:
+		return pow(v, e)
+	return -pow(-v, e)
+
+
+## 这个四边形是不是落在舱门洞里（门洞里的整块跳过，机身就是开口的）。
+func _heli_in_door(p: Vector3, door: Dictionary) -> bool:
+	if door.is_empty():
+		return false
+	if p.z < float(door["z0"]) or p.z > float(door["z1"]):
+		return false
+	if p.y < float(door["y0"]) or p.y > float(door["y1"]):
+		return false
+	return absf(p.x) > float(door["x"])
+
+
+## 这个四边形是不是玻璃（风挡 / 侧窗）。
+func _heli_is_glass(p: Vector3, zones: Array) -> bool:
+	for z in zones:
+		if p.z < float(z[0]) or p.z > float(z[1]):
+			continue
+		if p.y < float(z[2]) or p.y > float(z[3]):
+			continue
+		var ax := absf(p.x)
+		if ax < float(z[4]) or ax > float(z[5]):
+			continue
+		return true
+	return false
+
+
+## 按 (z, y) 平面上的多边形挤出成一块薄板（沿 X 给厚度）。
+## 垂尾、平尾这种"斜着削出来的翼面"用它；方块无论怎么转都还是一块砖。
+## 点的顺序随意：每个三角面都按"远离截面中心"重新定一次朝向，
+## 所以不用操心顺/逆时针，也不会出现一面亮一面死黑。
+func _plate(points: Array, thickness: float, mat: Material) -> MeshInstance3D:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var h := thickness * 0.5
+	var n := points.size()
+	var ctr := Vector2.ZERO
+	for p in points:
+		ctr += p
+	ctr /= float(n)
+
+	# 两个端面（±X）：多边形是凸的，扇形三角化就够。
+	for sx in [-1.0, 1.0]:
+		var nx := Vector3(float(sx), 0.0, 0.0)
+		for k in range(1, n - 1):
+			var p0: Vector2 = points[0]
+			var p1: Vector2 = points[k]
+			var p2: Vector2 = points[k + 1]
+			var v0 := Vector3(h * float(sx), p0.y, p0.x)
+			var v1 := Vector3(h * float(sx), p1.y, p1.x)
+			var v2 := Vector3(h * float(sx), p2.y, p2.x)
+			if (v1 - v0).cross(v2 - v0).dot(nx) < 0.0:
+				var tmp := v1
+				v1 = v2
+				v2 = tmp
+			st.set_normal(nx)
+			st.add_vertex(v0)
+			st.set_normal(nx)
+			st.add_vertex(v1)
+			st.set_normal(nx)
+			st.add_vertex(v2)
+
+	# 侧壁：相邻两点之间拉一块矩形。
+	for i in n:
+		var a: Vector2 = points[i]
+		var b: Vector2 = points[(i + 1) % n]
+		var edge := b - a
+		var out2 := Vector2(edge.y, -edge.x).normalized()
+		if out2.dot((a + b) * 0.5 - ctr) < 0.0:
+			out2 = -out2
+		var nrm := Vector3(0.0, out2.y, out2.x)
+		var q := [Vector3(-h, a.y, a.x), Vector3(-h, b.y, b.x),
+			Vector3(h, b.y, b.x), Vector3(h, a.y, a.x)]
+		for k in [[0, 1, 2], [0, 2, 3]]:
+			for idx in k:
+				st.set_normal(nrm)
+				st.add_vertex(q[idx])
+
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	return mi
+
+
+## 机身壳体：把一串横截面放样成一张曲面。
+## 分成两个 SurfaceTool（蒙皮 / 玻璃）分别提交——SurfaceTool 一次 commit 只能出一个材质，
+## 所以要玻璃就得单独一份网格，好处是两者严丝合缝贴在同一个曲面上。
+## 返回一个 Node3D，里面最多两个 MeshInstance3D。法线全部自动生成（曲面是光滑的）。
+func _loft_hull(sections: Array, hull: Material, glass: Material,
+		glass_zones: Array, door: Dictionary) -> Node3D:
+	var root := Node3D.new()
+	root.name = "Hull"
+	# 24 边：再密看不出区别，少一圈侧壁就不够平（舱门框要贴在侧壁上）。
+	const SEG := 24
+	var rings: Array = []
+	for sec in sections:
+		var ring: Array = []
+		var z := float(sec[0])
+		var cy := float(sec[1])
+		var w := float(sec[2])
+		var ht := float(sec[3])
+		var hb := float(sec[4])
+		var ex := float(sec[5])
+		for i in SEG:
+			var t := TAU * float(i) / float(SEG)
+			var c := cos(t)
+			var sn := sin(t)
+			var hh := ht if sn >= 0.0 else hb
+			ring.append(Vector3(w * _spow(c, ex), cy + hh * _spow(sn, ex), z))
+		rings.append(ring)
+
+	var st_hull := SurfaceTool.new()
+	st_hull.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_glass := SurfaceTool.new()
+	st_glass.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	for r in rings.size() - 1:
+		var ra: Array = rings[r]
+		var rb: Array = rings[r + 1]
+		for i in SEG:
+			var j := (i + 1) % SEG
+			var a: Vector3 = ra[i]
+			var b: Vector3 = ra[j]
+			var c2: Vector3 = rb[j]
+			var d: Vector3 = rb[i]
+			var mid := (a + b + c2 + d) * 0.25
+			if _heli_in_door(mid, door):
+				continue
+			var st := st_glass if _heli_is_glass(mid, glass_zones) else st_hull
+			# 绕向：Godot 的正面是**顺时针**，所以顺序是 a→c→b（不是直觉上的 a→b→c）。
+			# 写反了不会报错，只会让整个机身从外面看是"透明"的——只能看见对面内壁，
+			# 腹部还会直接看进舱里。这个坑踩过一次，别再改顺序。
+			st.add_vertex(a)
+			st.add_vertex(c2)
+			st.add_vertex(b)
+			st.add_vertex(a)
+			st.add_vertex(d)
+			st.add_vertex(c2)
+
+	# 首尾封口：两端各用一个扇形封住（鼻尖 / 尾梁末端），否则能直接看进空壳里。
+	for cap in [[0, -1.0], [rings.size() - 1, 1.0]]:
+		var ri := int(cap[0])
+		var facing := float(cap[1])
+		var ring: Array = rings[ri]
+		var center := Vector3.ZERO
+		for v in ring:
+			center += v
+		center /= float(ring.size())
+		for i in SEG:
+			var j := (i + 1) % SEG
+			var a: Vector3 = ring[i]
+			var b: Vector3 = ring[j]
+			if facing < 0.0:
+				st_hull.add_vertex(center)
+				st_hull.add_vertex(a)
+				st_hull.add_vertex(b)
+			else:
+				st_hull.add_vertex(center)
+				st_hull.add_vertex(b)
+				st_hull.add_vertex(a)
+
+	for pair in [[st_hull, hull], [st_glass, glass]]:
+		var st: SurfaceTool = pair[0]
+		st.generate_normals()
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		if mi.mesh != null and (mi.mesh as ArrayMesh).get_surface_count() > 0:
+			mi.material_override = pair[1]
+			root.add_child(mi)
+	return root
+
+
+func _build_heli_pylon(heli: Node3D, side: float, hull: Material, panel: Material,
+		metal: Material) -> Node3D:
+	var pylon := Node3D.new()
+	pylon.name = "PylonL" if side < 0.0 else "PylonR"
+	_mark_heli_part(pylon, HELI_PART_PYLON)
+	heli.add_child(pylon)
+	# 短翼：外端略上翘 5°（真实 ESSS 装在货舱侧壁上半部，翼下再挂梁）。
+	var wing := _box(Vector3(1.34, 0.12, 0.88), Vector3(1.02 * side, 0.06, HELI_PYLON_Z), panel)
+	wing.rotation.z = deg_to_rad(5.0 * side)
+	pylon.add_child(wing)
+	# 翼根整流罩 + 斜撑杆（从机腹斜拉到翼下，剪影里是 ESSS 的标志性三角）。
+	pylon.add_child(_box(Vector3(0.32, 0.28, 0.72), Vector3(0.74 * side, 0.02, HELI_PYLON_Z), hull))
+	var strut := _box(Vector3(0.48, 0.08, 0.10), Vector3(0.94 * side, -0.26, HELI_PYLON_Z + 0.04), metal)
+	strut.rotation.z = deg_to_rad(-26.0 * side)
+	pylon.add_child(strut)
+	# 两根挂梁：内侧挂机枪/机炮，外侧挂火箭巢。
+	for station in [1.16, 1.62]:
+		pylon.add_child(_box(Vector3(0.22, 0.14, 0.46),
+			Vector3(float(station) * side, -0.12, HELI_PYLON_Z), hull))
+	return pylon
+
+
+## 左侧外挂 7.62mm 三管急射机枪（M134 轮廓）：机匣圆筒 + 三根枪管 + 弹鼓 + 弹链。
+## 节点名 WeaponGunL，muzzle_z = -1.05：以后要给它接火控，直接拿这个节点当炮塔即可
+## （_aim_heli_gun / _heli_muzzle_pos 都按"局部 -Z 是枪口"处理）。
+func _build_pylon_minigun(heli: Node3D, side: float, metal: Material, dark: Material,
+		vest: Material) -> Node3D:
+	var gun := Node3D.new()
+	gun.name = "WeaponGunL"
+	_mark_heli_part(gun, HELI_PART_WEAPON)
+	gun.set_meta("muzzle_z", -1.05)
+	gun.position = Vector3(1.16 * side, -0.36, HELI_PYLON_Z)
+	heli.add_child(gun)
+	# 机匣：横卧圆筒 + 顶部供弹盖（三管机枪的机匣是圆的，不是方盒子）。
+	var receiver := _cylinder(0.13, 0.62, 10, dark)
+	receiver.rotation.x = deg_to_rad(90.0)
+	receiver.position = Vector3(0.0, 0.0, 0.06)
+	gun.add_child(receiver)
+	gun.add_child(_box(Vector3(0.20, 0.10, 0.30), Vector3(0.0, 0.12, 0.06), metal))
+	# 弹鼓 + 从弹鼓爬到机匣的弹链。
+	var drum := _cylinder(0.16, 0.20, 10, vest)
+	drum.rotation.z = deg_to_rad(90.0)
+	drum.position = Vector3(0.14 * side, -0.02, 0.24)
+	gun.add_child(drum)
+	var feed := _box(Vector3(0.07, 0.07, 0.30), Vector3(0.06 * side, -0.02, 0.30), metal)
+	feed.rotation.x = deg_to_rad(24.0)
+	gun.add_child(feed)
+	# 三根枪管：绕枪轴 120° 均匀分布，整组自转（旧写法同样的 tween）。
+	var cluster := Node3D.new()
+	cluster.name = "Barrels"
+	cluster.position = Vector3(0.0, 0.0, -0.28)
+	gun.add_child(cluster)
+	for i in 3:
+		var barrel := _cylinder(0.024, 0.80, 6, dark)
+		barrel.rotation.x = deg_to_rad(90.0)
+		var ang := TAU * float(i) / 3.0
+		barrel.position = Vector3(cos(ang) * 0.052, sin(ang) * 0.052, -0.40)
+		cluster.add_child(barrel)
+	var cluster_spin := cluster.create_tween().set_loops()
+	cluster_spin.tween_property(cluster, "rotation:z", TAU, 0.5).as_relative()
+	# 枪口火光 + 3D 音源：和舱门机枪同一套接口（_flash_heli_muzzle / _play_heli_gun）。
+	_add_gun_fx(gun, Vector3(0.0, 0.0, -1.02), 0.6)
+	return gun
+
+
+## 右侧外挂 20mm 双管机炮（炮塔吊舱轮廓）：方机匣 + 两根粗炮管 + 炮口制退器 + 弹箱。
+## 节点名 WeaponCannonR，muzzle_z = -1.12。
+func _build_pylon_cannon(heli: Node3D, side: float, metal: Material, dark: Material,
+		vest: Material) -> Node3D:
+	var gun := Node3D.new()
+	gun.name = "WeaponCannonR"
+	_mark_heli_part(gun, HELI_PART_WEAPON)
+	gun.set_meta("muzzle_z", -1.12)
+	gun.position = Vector3(1.16 * side, -0.36, HELI_PYLON_Z)
+	heli.add_child(gun)
+	# 机匣：方箱（机炮不是圆筒），上面一块散热盖板。
+	gun.add_child(_box(Vector3(0.28, 0.26, 0.74), Vector3(0.0, 0.0, 0.04), dark))
+	gun.add_child(_box(Vector3(0.30, 0.06, 0.40), Vector3(0.0, 0.15, 0.02), metal))
+	# 弹箱：挂在机匣后下方，带一条短供弹槽。
+	gun.add_child(_box(Vector3(0.22, 0.22, 0.34), Vector3(0.0, -0.20, 0.24), vest))
+	# 两根炮管：口径明显比机枪粗（0.045 vs 0.024），远看也能分出哪边是机炮。
+	var cluster := Node3D.new()
+	cluster.name = "Barrels"
+	cluster.position = Vector3(0.0, 0.0, -0.34)
+	gun.add_child(cluster)
+	for barrel_side in [-1.0, 1.0]:
+		var barrel := _cylinder(0.045, 0.92, 8, metal)
+		barrel.rotation.x = deg_to_rad(90.0)
+		barrel.position = Vector3(0.075 * float(barrel_side), 0.0, -0.46)
+		cluster.add_child(barrel)
+		# 炮口制退器。
+		var brake := _cylinder(0.062, 0.14, 8, dark)
+		brake.rotation.x = deg_to_rad(90.0)
+		brake.position = Vector3(0.075 * float(barrel_side), 0.0, -0.96)
+		cluster.add_child(brake)
+	_add_gun_fx(gun, Vector3(0.0, 0.0, -1.12), 0.7)
+	return gun
+
+
+## 火箭巢（7 管）：两侧外挂点各一具，巢口朝机头（-Z）。
+## 节点名 RocketPodL/R。以后要打火箭弹，就从这里取发射方向与巢口位置。
+func _build_rocket_pod(heli: Node3D, side: float, panel: Material, dark: Material,
+		mark: Material) -> Node3D:
+	var pod := Node3D.new()
+	pod.name = "RocketPodL" if side < 0.0 else "RocketPodR"
+	_mark_heli_part(pod, HELI_PART_WEAPON)
+	pod.position = Vector3(1.62 * side, -0.40, HELI_PYLON_Z)
+	heli.add_child(pod)
+	# 巢体 + 前端加强环 + 挂耳。
+	var body := _cylinder(0.24, 1.02, 12, panel)
+	body.rotation.x = deg_to_rad(90.0)
+	pod.add_child(body)
+	var rim := _cylinder(0.252, 0.07, 12, mark)
+	rim.rotation.x = deg_to_rad(90.0)
+	rim.position = Vector3(0.0, 0.0, -0.49)
+	pod.add_child(rim)
+	pod.add_child(_box(Vector3(0.12, 0.14, 0.30), Vector3(0.0, 0.26, 0.10), dark))
+	# 巢口：中间 1 管 + 外围 6 管（7 管巢），每个口都是一小段深色圆筒。
+	var tubes := Node3D.new()
+	tubes.name = "Tubes"
+	tubes.position = Vector3(0.0, 0.0, -0.50)
+	pod.add_child(tubes)
+	var holes: Array = [Vector3.ZERO]
+	for i in 6:
+		var ang := TAU * float(i) / 6.0
+		holes.append(Vector3(cos(ang) * 0.13, sin(ang) * 0.13, 0.0))
+	for hole in holes:
+		var tube := _cylinder(0.058, 0.10, 8, dark)
+		tube.rotation.x = deg_to_rad(90.0)
+		tube.position = (hole as Vector3) + Vector3(0.0, 0.0, -0.02)
+		tubes.add_child(tube)
+	return pod
+
+
+## 枪口火光 + 3D 音源：舱门机枪和外挂机枪/机炮共用，
+## 保证"炮手被隐藏、火力改从挂架出"时，火光和枪声不跟着一起消失。
+func _add_gun_fx(gun_mount: Node3D, muzzle_pos: Vector3, flash_energy: float) -> void:
+	var flash := OmniLight3D.new()
+	flash.name = "MuzzleFlash"
+	flash.position = muzzle_pos
+	flash.light_color = Color(1.0, 0.72, 0.3)
+	flash.light_energy = 0.0
+	flash.omni_range = 8.0
+	flash.shadow_enabled = false
+	flash.set_meta("flash_energy", flash_energy)
+	gun_mount.add_child(flash)
+	var audio := AudioStreamPlayer3D.new()
+	audio.name = "GunAudio"
+	audio.stream = Sfx.stream_for("m249")
+	audio.volume_db = -3.0
+	audio.unit_size = 34.0
+	audio.max_distance = 420.0
+	audio.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+	audio.max_polyphony = 4
+	gun_mount.add_child(audio)
 
 
 ## 舱门机枪（M249 轮廓）：机匣 + 提把 + 前托 + 长枪管 + 消焰器 + 折叠两脚架 +
@@ -1316,11 +2101,33 @@ func _heli_round_damage() -> float:
 	return maxf(1.0, Items.caliber_damage(rpk.caliber_id) * rpk.damage_scale)
 
 
-## 炮手枪口的世界坐标：炮塔节点局部 -Z 1.35 米处（枪管末端）。
+## 炮手枪口的世界坐标：炮塔节点局部 -Z 方向、距节点 muzzle_z 米处（枪管末端）。
+## 舱门机枪的枪口在 -1.35 米；外挂机枪/机炮长度不同，各自在建模型时用 meta 写死，
+## 这样"炮手换成挂架武器开火"时枪口位置仍然贴着枪管口，曳光不会从半空中冒出来。
 func _heli_muzzle_pos(gun_mount: Node3D) -> Vector3:
 	if gun_mount == null or not is_instance_valid(gun_mount):
 		return Vector3.ZERO
-	return gun_mount.to_global(Vector3(0.0, 0.0, -1.35))
+	var muzzle_z := -1.35
+	if gun_mount.has_meta("muzzle_z"):
+		muzzle_z = float(gun_mount.get_meta("muzzle_z"))
+	return gun_mount.to_global(Vector3(0.0, 0.0, muzzle_z))
+
+
+## 攻击挂点：优先舱门机枪；炮手被隐藏时自动退到外挂架武器。
+## 为什么要有这一层：炮手、外挂架、挂架武器都能单独隐藏（见 HELI_PART_*），
+## 隐藏炮手只是外观选择，不能顺手把"直升机扫射"这个机制也删掉。
+## 顺序：舱门机枪（看得见）→ 左侧三管机枪 → 右侧 20mm 机炮 → 舱门机枪（兜底）。
+func _heli_attack_mount(heli: Node3D, suffix: String) -> Node3D:
+	var door := heli.get_node_or_null("HeliDoorGun" + suffix) as Node3D
+	if door != null and door.is_visible_in_tree():
+		return door
+	var fallback_name := "WeaponGunL" if suffix == "L" else "WeaponCannonR"
+	var alt := heli.get_node_or_null(fallback_name) as Node3D
+	if alt != null and alt.is_visible_in_tree():
+		return alt
+	# 都不可见：仍然返回舱门炮塔。机制优先于外观，否则整趟支援会变成空飞。
+	return door
+
 
 
 ## 炮塔转向：每帧向目标朝向插值（索敌 0.3 秒一档，炮塔不该瞬移）。
@@ -1349,7 +2156,7 @@ func _flash_heli_muzzle(gun_mount: Node3D) -> void:
 		old = flash.get_meta("tw") as Tween
 	if old != null and old.is_valid():
 		old.kill()
-	flash.light_energy = 5.0
+	flash.light_energy = float(flash.get_meta("flash_energy", 5.0))
 	var tw := flash.create_tween()
 	flash.set_meta("tw", tw)
 	tw.tween_property(flash, "light_energy", 0.0, 0.06)
@@ -1400,6 +2207,21 @@ func _flat_material(color: Color) -> StandardMaterial3D:
 	mat.albedo_color = color
 	mat.roughness = 0.8
 	return mat
+
+
+## 圆筒件（枪管、火箭巢、轮子、旋翼轴）。CylinderMesh 沿本地 Y 轴，
+## 要横过来（枪管朝 -Z）由调用方 rotation.x = 90°；要当轮子（轴向 X）用 rotation.z = 90°。
+func _cylinder(radius: float, height: float, segments: int, mat: Material) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = height
+	mesh.radial_segments = segments
+	mesh.rings = 1
+	mesh.material = mat
+	mi.mesh = mesh
+	return mi
 
 
 ## ---- 无人机侦察 ------------------------------------------------------------

@@ -3,6 +3,8 @@ extends RigidBody3D
 
 ## 烟雾软边贴图：和烟雾迫击炮共用同一张，两套烟的观感保持一致。
 const SmokeTextureScript := preload("res://scripts/combat/smoke_texture.gd")
+## 干扰器注册表：落点被压制时这发标记弹直接作废（不立信标、不请支援）。
+const JammerFieldScript := preload("res://scripts/combat/jammer_field.gd")
 
 ## 破片手雷：抛物线飞行、定时引信、范围伤害。
 ## 不直接引用 Player/EnemyAgent 类型，靠 group + 方法名解耦。
@@ -36,7 +38,7 @@ var from_player := false
 ## 不设置 kind，靠这个默认值保持 AI 投雷的伤害和外观完全不变。
 var kind := "frag"
 
-## 五种标记弹 → 支援种类 + 信标颜色 + 信标形态。
+## 七种标记弹 → 支援种类 + 信标颜色 + 信标形态。
 ## 颜色就是玩家区分支援的唯一线索，和投掷物罐体颜色必须一致（见 _build_canister）。
 ## beacon：
 ##   "smoke"  彩色烟柱，一直冒到支援抵达，抵达后慢慢散（见 marker_beacon.gd）
@@ -49,6 +51,11 @@ const SUPPORT_MARKERS := {
 	# 侦察弹走红外外观（红色频闪），与导弹弹同色系，靠模型区分：
 	# 侦察弹头上有碟形天线，导弹弹带尾翼。
 	"marker_ir_recon": {"kind": "drone", "color": Color(1.0, 0.20, 0.16), "beacon": "strobe"},
+	# 信号干扰器：beacon = "none" —— 它本身就是"不频闪、不放烟"的那一发，
+	# 立个信标反而会让人以为支援在路上了。
+	"marker_jammer": {"kind": "jammer", "color": Color(0.72, 0.74, 0.70), "beacon": "none"},
+	# 铝箔烟雾：银白烟柱，跟普通烟标一样竖着，但烟对热成像同样不透明（见 support_director）。
+	"marker_chaff": {"kind": "chaff", "color": Color(0.80, 0.82, 0.84), "beacon": "smoke"},
 }
 
 var _exploded := false
@@ -148,7 +155,7 @@ func fuse_left() -> float:
 
 
 func _build_model() -> void:
-	# 烟雾弹、闪光弹和五种标记弹共用同一个“圆柱罐 + 头盖”的模型，只换颜色：
+	# 烟雾弹、闪光弹和七种标记弹共用同一个“圆柱罐 + 头盖”的模型，只换颜色：
 	# 烟雾灰罐、闪光白罐、标记弹罐体用各自标识烟的颜色。
 	if kind == "smoke" or kind == "flash" or SUPPORT_MARKERS.has(kind):
 		_build_canister()
@@ -417,7 +424,8 @@ func _explode() -> void:
 			_flash_targets()
 			_spawn_flash_effect()
 			Sfx.play_at("flash", global_position, 2.0)
-		"marker_smoke", "marker_ir", "marker_supply", "marker_heli", "marker_ir_recon":
+		"marker_smoke", "marker_ir", "marker_supply", "marker_heli", "marker_ir_recon", \
+				"marker_jammer", "marker_chaff":
 			# 标记弹落地：先铺一柱对应颜色的标识烟，再请对应的支援。烟难本身不放伤害。
 			_call_support()
 		_:
@@ -431,26 +439,37 @@ func _explode() -> void:
 func _damage_targets() -> void:
 	var group_name := "enemies" if from_player else "player"
 	for node in get_tree().get_nodes_in_group(group_name):
-		if not is_instance_valid(node):
-			continue
-		if node.has_method("is_dead") and node.is_dead():
-			continue
-		if node.has_method("is_alive") and not node.is_alive():
-			continue
+		_apply_blast(node)
+	if not from_player:
+		# 合作模式：AI 扔的破片雷必须也能炸到队友替身。
+		# 以前只遍历本机 player 组，替身对 AI 手雷完全免疫——玩家会看到手雷在身边
+		# 炸开却一点血都不掉。
+		for node in get_tree().get_nodes_in_group("remote_players"):
+			_apply_blast(node)
 
-		var target_pos: Vector3 = node.global_position + Vector3(0, 1.0, 0)
-		var dist := global_position.distance_to(target_pos)
-		if dist > radius:
-			continue
 
-		var falloff := 1.0 - dist / radius
-		var dmg := damage * falloff
-		if _is_blocked(target_pos):
-			dmg *= 0.4
-		# 不管有没有打穿，近处的人都会被震住：玩家和 AI 一样吃压制。
-		if node.has_method("add_suppression"):
-			node.add_suppression(55.0 * falloff, global_position)
-		node.take_damage(dmg)
+## 单个人形的爆炸结算：距离衰减 + 遮挡减伤 + 压制。
+func _apply_blast(node) -> void:
+	if not is_instance_valid(node):
+		return
+	if node.has_method("is_dead") and node.is_dead():
+		return
+	if node.has_method("is_alive") and not node.is_alive():
+		return
+
+	var target_pos: Vector3 = node.global_position + Vector3(0, 1.0, 0)
+	var dist := global_position.distance_to(target_pos)
+	if dist > radius:
+		return
+
+	var falloff := 1.0 - dist / radius
+	var dmg := damage * falloff
+	if _is_blocked(target_pos):
+		dmg *= 0.4
+	# 不管有没有打穿，近处的人都会被震住：玩家和 AI 一样吃压制。
+	if node.has_method("add_suppression"):
+		node.add_suppression(55.0 * falloff, global_position)
+	node.take_damage(dmg)
 
 
 func _is_blocked(target_pos: Vector3) -> bool:
@@ -586,7 +605,7 @@ func _spawn_sparks(pos: Vector3, scene: Node) -> void:
 
 
 ## 标记弹落地后的统一入口：先立一个"支援在路上"的信标，再请调度器受理。
-## 五种支援的颜色、信标形态、对应 kind 全部写在 SUPPORT_MARKERS 表里，
+## 七种支援的颜色、信标形态、对应 kind 全部写在 SUPPORT_MARKERS 表里，
 ## 以后加第六种只需要改那张表 + player.gd 的投掷表。
 func _call_support() -> void:
 	if not SUPPORT_MARKERS.has(kind):
@@ -594,14 +613,26 @@ func _call_support() -> void:
 	# 每日任务「无支援」词条：本局只要叫过一次支援就算破戒。
 	GameState.daily_support_used = true
 	var cfg: Dictionary = SUPPORT_MARKERS[kind]
+	# 落点在信号干扰器作用范围内：这一发直接作废 —— 不频闪、不放烟、不请支援。
+	# 干扰器连自己的信标一起压制，所以这是"无差别"判定，不问是谁扔的。
+	if JammerFieldScript.is_jammed(global_position):
+		Sfx.play_at("switch", global_position, -12.0, 0.6)
+		return
 	var color: Color = cfg["color"]
+	var beacon_mode := String(cfg.get("beacon", "smoke"))
+	# 先申请支援，被拒就不立信标：冷却中或本局次数用完时地上留一根冒烟的信标，
+	# 玩家会以为"已经在路上了"，其实是白扔。前摇是定时器，先申请后立信标不会丢信号。
+	if not Support.request_support(String(cfg["kind"]), global_position, from_player):
+		# 低沉的"没接通"短音：和正常落地的无线电咔哒区分开，不占用画面文字。
+		Sfx.play_at("switch", global_position, -14.0, 0.55)
+		return
 	# 信标必须挂在场景根上：标记弹落地后立刻 queue_free，挂在弹体上会一起消失。
-	var scene := get_tree().current_scene
-	if scene == null:
-		scene = get_tree().root
-	MarkerBeacon.spawn(scene, global_position, String(cfg["kind"]), color,
-		String(cfg.get("beacon", "smoke")))
-	Support.request_support(String(cfg["kind"]), global_position, from_player)
+	# beacon == "none" 的支援（信号干扰器）不立信标，它本身就是一次投放。
+	if beacon_mode != "none":
+		var scene := get_tree().current_scene
+		if scene == null:
+			scene = get_tree().root
+		MarkerBeacon.spawn(scene, global_position, String(cfg["kind"]), color, beacon_mode)
 	# 这里原来借的是闪光弹的爆响(:flash)，听感就是一声短耳鸣——玩家会以为是致盲。
 	# 标记弹落地的正确反馈是"机械咔哒 + 无线电发报"，用 switch 压低调门即可。
 	Sfx.play_at("switch", global_position, -4.0, 0.85)

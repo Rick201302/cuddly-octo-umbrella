@@ -53,6 +53,7 @@ func _ready() -> void:
 			polys = grid.navigation_mesh.get_polygon_count()
 		var cols := int(data.get("cols", 16))
 		var rows := int(data.get("rows", 16))
+		var cell := float(data.get("cell", TileDefsScript.CELL))
 		var size: Vector2 = grid.world_size()
 		var spawn_ok: bool = bool(grid.play_bounds.has_point(
 			Vector2(grid.player_spawn.x, grid.player_spawn.z)))
@@ -71,10 +72,10 @@ func _ready() -> void:
 			problems.append("没有掩体点")
 		if spawns.size() < 8:
 			problems.append("敌人出生点只有 %d 个" % spawns.size())
-		if not is_equal_approx(size.x, float(cols) * TileDefsScript.CELL):
-			problems.append("宽 %.1f ≠ %d 格" % [size.x, cols])
-		if not is_equal_approx(size.y, float(rows) * TileDefsScript.CELL):
-			problems.append("深 %.1f ≠ %d 格" % [size.y, rows])
+		if not is_equal_approx(size.x, float(cols) * cell):
+			problems.append("宽 %.1f ≠ %d 格 × %.1fm" % [size.x, cols, cell])
+		if not is_equal_approx(size.y, float(rows) * cell):
+			problems.append("深 %.1f ≠ %d 格 × %.1fm" % [size.y, rows, cell])
 		if not spawn_ok:
 			problems.append("玩家出生点在图外")
 		if not spawn_free:

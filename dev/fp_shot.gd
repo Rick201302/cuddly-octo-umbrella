@@ -20,8 +20,42 @@ func _ready() -> void:
 	player.set("_pitch", 0.0)
 	await get_tree().create_timer(1.0).timeout
 
+	# 诊断开关：ARMS_HILITE=1 时把手染成亮红，用来确认手在画面里的确切位置。
+	if OS.has_environment("ARMS_HILITE"):
+		var hands: Node = player.get("_hands")
+		if hands != null:
+			for m in hands.find_children("*", "MeshInstance3D", true, false):
+				var mat := StandardMaterial3D.new()
+				mat.albedo_color = Color(1, 0, 0)
+				mat.emission_enabled = true
+				mat.emission = Color(1, 0, 0)
+				mat.emission_energy_multiplier = 3.0
+				(m as MeshInstance3D).material_override = mat
+	# 诊断开关：HIDE_GUN=1 时把枪模隐藏，单独看手臂与手的完整形态。
+	if OS.has_environment("HIDE_GUN"):
+		var wc: Node = player.get("weapon")
+		if wc != null:
+			var models: Array = wc.get("models")
+			for mdl in models:
+				if mdl is Node3D:
+					(mdl as Node3D).visible = false
+
 	_dump(player, "站立")
 	await _capture("fp_1_stand")
+	# 截图后再量一次：确认拍到的那一帧里手确实在画面内（诊断与截图之间隔了一帧）。
+	var cam_after: Camera3D = player.get("camera")
+	var vp_cam := get_viewport().get_camera_3d()
+	if cam_after != null:
+		print("FP[站立]: 相机 fov=%.1f 视口=%s 截图=%s" % [
+			cam_after.fov, str(get_viewport().get_visible_rect().size),
+			str(get_viewport().get_texture().get_size())])
+		print("FP[站立]: player.camera==视口相机? %s 视口相机 fov=%.1f keep_aspect=%d" % [
+			str(cam_after == vp_cam),
+			vp_cam.fov if vp_cam != null else -1.0,
+			vp_cam.keep_aspect if vp_cam != null else -1])
+		_dump_arms(player, "站立·截图后", cam_after)
+		if vp_cam != null and vp_cam != cam_after:
+			_dump_arms(player, "站立·视口相机", vp_cam)
 
 	# 蹲下：必须按住 crouch，否则 crouch_amount 每帧 move_toward 回 0。
 	Input.action_press("crouch")
@@ -103,7 +137,36 @@ func _dump(player: Node3D, tag: String) -> void:
 			if a < 0.999:
 				alphas.append("%s(a=%.2f)" % [mi.name, a])
 	print("FP[%s]: 透明材质=%s" % [tag, str(alphas)])
+	_dump_arms(player, tag, cam)
 	_dump_gun(player, tag)
+
+
+## 把手臂网格逐个换到相机空间量包围盒，确认到底在不在画面里、颜色对不对。
+func _dump_arms(player: Node3D, tag: String, cam: Camera3D) -> void:
+	var arms: Node3D = player.get("_body_arms")
+	if arms == null or cam == null:
+		return
+	var inv: Transform3D = cam.global_transform.affine_inverse()
+	for mi in arms.find_children("*", "MeshInstance3D", true, false):
+		var m := mi as MeshInstance3D
+		if m.mesh == null:
+			continue
+		var box: AABB = m.global_transform * m.mesh.get_aabb()
+		var c0: Vector3 = inv * box.position
+		var c1: Vector3 = inv * box.end
+		var mat: Material = m.material_override
+		var col := "?"
+		if mat is StandardMaterial3D:
+			col = str((mat as StandardMaterial3D).albedo_color)
+		# 屏幕投影：比相机空间坐标直观，能直接看出部件在不在画面里。
+		var world_center: Vector3 = m.global_transform * m.mesh.get_aabb().get_center()
+		var scr := "画面外"
+		if not cam.is_position_behind(world_center):
+			var sp: Vector2 = cam.unproject_position(world_center)
+			scr = "(%d,%d)%s" % [int(sp.x), int(sp.y),
+				"" if cam.is_position_in_frustum(world_center) else " 出视锥"]
+		print("FP[%s]: 手臂件 %s min=%s max=%s 色=%s 层=%d 可见=%s 屏幕=%s" % [
+			tag, m.name, c0, c1, col, m.layers, m.visible, scr])
 
 
 ## 把枪的包围盒、枪口、弹匣换到相机空间打印出来：手要握上去，得先知道枪在哪。

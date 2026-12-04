@@ -54,8 +54,10 @@ const DEFAULT_MASS := 3.5
 const PITCH_GAIN := 1.5
 const ENERGY_EXPONENT := 0.4
 ## 腰射没有枪托抵肩，枪口抬得更高；举镜抵肩、贴腮，抬枪被压掉一小截。
-const HIP_GAIN := 1.15
-const ADS_GAIN := 0.92
+## 姿态系数同时作用于镜头抬枪角与枪模视觉后推，两条链路共用一个来源。
+## 腰射 1.40 相对原始 1.15 多抬约 22%；举镜 0.84 相对 0.92 压低约 9%。
+const HIP_GAIN := 1.40
+const ADS_GAIN := 0.84
 ## 枪模视觉后推：与抬枪角同源，只是换成模型弹簧的位移量。
 const VISUAL_GAIN := 0.085
 ## 水平甩动与垂直抬枪的比例。轻/短枪口乱跳得多，重枪与支架越稳。
@@ -105,6 +107,11 @@ static func pitch_deg(def: WeaponDef, ammo_mult := 1.0) -> float:
 	if e <= 0.0:
 		return 0.0
 	return PITCH_GAIN * pow(e, ENERGY_EXPONENT) * pow(maxf(ammo_mult, 0.1), 0.8)
+
+
+## 当前姿态的后坐系数：举镜 0.84、腰射 1.40。
+static func stance_gain(aiming: bool) -> float:
+	return ADS_GAIN if aiming else HIP_GAIN
 
 
 ## 水平甩动相对垂直抬枪的比例，直接交给 Player.add_recoil 当 horizontal_scale。

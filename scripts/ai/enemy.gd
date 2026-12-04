@@ -8,11 +8,20 @@ enum State { PATROL, INVESTIGATE, COMBAT, SEARCH, DEAD }
 
 const GRAVITY := 18.0
 const DroppedItemScript := preload("res://scripts/items/dropped_item.gd")
+## 子弹距离伤害衰减：敌人也按自己兵种的口径算，见 ballistics.gd。
+const Ballistics := preload("res://scripts/weapons/ballistics.gd")
+## 世界枪模：敌人和联机替身共用第一人称那套几何，换镜才会改变外观。
+const WorldWeaponScript := preload("res://scripts/weapons/world_weapon.gd")
 # cos(60°)：约 120° 视野，比原来的近全向更窄更真实；
 # 配合"胸/头两条射线任一条通畅即看见"，只露半个头也能被发现。
 const SIGHT_MIN_DOT := 0.5
 const MEMORY_SECONDS := 8.0
 const COVER_RECHECK := 1.8
+## 撤退落点的重算间隔：撤退本身只有几秒，不能每帧遍历掩体点。
+const RETREAT_RECHECK := 0.8
+## 撤退的距离上限：拉开到这么远就算脱离接触，该站住对枪而不是继续跑。
+## 没有这一条，低血敌人会挑"最远的掩体"一路退到地图边缘，读作逃跑。
+const RETREAT_MAX_DIST := 26.0
 
 ## 自动登步：楼梯最后一级与楼面之间常有 0.2~0.4 米落差。玩家有登步、
 ## AI 原来没有，于是爬到梯顶就顶着楼板边原地踏步（用户截图里那两个就是）。
@@ -38,6 +47,9 @@ var combat_speed := 4.4
 var sight_range := 34.0
 var fire_range := 38.0
 var damage := 6.0
+# 距离衰减用：兵种表标的口径 + 该兵种掉落配弹的弹种（只影响远距保留比例）。
+var _caliber_id := ""
+var _ammo_id := ""
 var fire_interval := 0.32
 var reaction_time := 0.45
 var preferred_range := 18.0
@@ -180,6 +192,8 @@ var _sight_query: PhysicsRayQueryParameters3D
 var _step_query: PhysicsRayQueryParameters3D
 var _shot_query: PhysicsRayQueryParameters3D
 var _occlude_query: PhysicsRayQueryParameters3D
+## 队友挡枪检查：只查第 4 层（敌人/替身），复用同一份参数省分配。
+var _ally_query: PhysicsRayQueryParameters3D
 
 # 死亡碎块布娃娃用的"最后一击"信息：weapon_controller 的调用点不改，
 # hit_dir 通常是零向量，_die() 会退回敌人朝向；伤害用来缩放飞散力度。
@@ -196,6 +210,17 @@ var _cover_timer := 0.0
 var _fire_timer := 0.0
 var _react_timer := 0.0
 var _stuck_timer := 0.0
+## 本次 _move_to 想走多快：只有"想走却原地不动"才算卡住，
+## 站定对射时速度自然归零，不能算。
+var _nav_want_speed := 0.0
+## 脱困侧移：卡住后 0.5 秒内朝侧向偏移，绕开卡脚的墙角/家具。
+var _unstick_timer := 0.0
+var _unstick_dir := Vector3.ZERO
+## 连续多久被队友挡枪线；超过阈值就侧移换位，而不是对着队友后背开枪。
+var _block_time := 0.0
+## 侧移换位剩余时间与方向（_try_fire 置位，_do_combat 消费）。
+var _block_shift_timer := 0.0
+var _block_shift_dir := Vector3.ZERO
 # 3D 脚步声节流：按实际移速触发，跑得越快踩得越密。
 var _step_timer := 0.0
 var _grenade_cooldown := 2.0
@@ -207,6 +232,12 @@ var _commander_timer := 0.0
 var _goap_plan: Array = []
 var _goap_timer := 0.0
 var _goap_action := "patrol"
+# 本轮胜出的目标下标（_goap_goals 里的位置），-1 = 所有目标都无解。
+var _goap_goal := -1
+# 撤退：落点缓存 + 是否已经喊过队友掩护。
+var _retreat_point := Vector3.ZERO
+var _retreat_timer := 0.0
+var _retreat_called := false
 
 # 指挥官下达的职责（Squad.Order）
 var _order := 0
@@ -260,20 +291,16 @@ var _recon_timer := 0.0          # 火力侦察点射的冷却
 var _patrol_pause := 0.0         # 巡逻到点后的原地观察时长
 var _look_phase := 0.0           # 观察时的缓慢扫视相位
 var _reload_heard_time := -1000.0  # 最近一次听到玩家换弹的时间（冲锋窗口）
-# 思考分频用：攒下的 delta 与相位（见 _physics_process 开头）。
-var _think_skip := 0.0
-var _think_phase := 0
-## 本帧这个敌人是否算"远处"（>46 米）：远处跳过换掩体这种高价决策。
-var _make_far := false
 ## 模型可见性缓存，避免每帧重复赋值。
 var _visual_hidden := false
-## 本帧「玩家是不是正看着它」：26 米内直接算，更远看玩家相机视锥（见 _update_observed）。
-var _observed := false
-## 视锥判定节流：远处敌人每 OBSERVE_REFRESH 秒才算一次相机投影，平时只做一次减法。
-var _observe_timer := 0.0
-var _observe_cache := false
-## 本帧实际使用的思考 stride（1 = 满帧）。自检直接读这个值。
-var _think_stride := 1
+# 后台决策任务：worker 只算纯数据，主线程每帧 poll 完成结果后应用。
+# pending 期间沿用上一帧的决策，既不会重复提交，也不会让主线程等任务。
+var _cover_task := -1
+var _cover_pending := false
+var _cover_result: Dictionary = {}
+var _goap_task := -1
+var _goap_pending := false
+var _goap_result: Dictionary = {}
 var _death_react_timer := 0.0    # 队友阵亡后的短暂应激加速
 var _death_react_pos := Vector3.ZERO
 var _last_death_time := -1000.0
@@ -319,8 +346,6 @@ func _ready() -> void:
 	collision_layer = 4
 	collision_mask = 1 | 2 | 4
 	add_to_group("enemies")
-	# 视锥判定的计时起点错开，32 个敌人不会在同一帧一起算相机投影。
-	_observe_timer = randf() * OBSERVE_REFRESH
 
 	var shape := CollisionShape3D.new()
 	var capsule := CapsuleShape3D.new()
@@ -369,6 +394,10 @@ func configure(level_ref: LevelBuilder, squad_ref, player_ref: Player, type_def:
 		sight_range *= 1.8
 	fire_range = float(type_def["fire_range"])
 	damage = float(type_def["damage"])
+	# 敌人没有真实的武器实例，口径由兵种表声明；弹种取掉落配弹，
+	# 只用于弹种层面的远距保留修正，不改 damage 这个手调基准值。
+	_caliber_id = str(type_def.get("caliber_id", ""))
+	_ammo_id = str(EnemyTypes.loot_for_kind(kind).get("ammo", ""))
 	fire_interval = float(type_def["fire_interval"])
 	reaction_time = float(type_def["reaction_time"])
 	preferred_range = float(type_def["preferred_range"])
@@ -517,95 +546,34 @@ func _on_player_fired() -> void:
 	_player_fired_time = _now()
 
 
-## 被观察判定的距离门槛：26 米内本来就不降频，直接算「被看着」，省掉视锥计算。
-const OBSERVE_NEAR_SQ := 676.0
-## 视锥判定的刷新间隔（秒）。32 个敌人各自错开计时，不会挤在同一帧算投影。
-const OBSERVE_REFRESH := 0.2
-
-
-## 每帧判定「玩家是不是正看着这个敌人」：距离 + 玩家相机视锥。
-## 26 米内直接算被观察（这个距离本来就不降频，也不用算视锥），
-## 更远才做视锥测试，且每 OBSERVE_REFRESH 秒才算一次（相机投影矩阵不便宜）。
-func _update_observed(dist_sq: float, delta: float) -> bool:
-	if player == null or player.camera == null:
-		_observed = false
-		return false
-	if dist_sq <= OBSERVE_NEAR_SQ:
-		# 清计时器：玩家一走出这个圈就立刻重算，不留 0.2 秒的错误缓存。
-		_observe_timer = 0.0
-		_observed = true
-		return true
-	_observe_timer -= delta
-	if _observe_timer <= 0.0:
-		_observe_timer = OBSERVE_REFRESH
-		_observe_cache = _camera_sees_me()
-	_observed = _observe_cache
-	return _observed
-
-
-## 相机视锥测试：打胸口，再补一个头部点（只露头的敌人也算被看见）。
-## 不打射线：每帧 32 条太贵，节流后又会把「隔着灌木/栏杆的敌人」判成没被看，
-## 那正是这次要修的病。隔着墙的敌人玩家本来也看不见，多跑几帧 AI 无所谓。
-func _camera_sees_me() -> bool:
-	var cam: Camera3D = player.camera
-	if cam == null or not cam.is_inside_tree():
-		return false
-	if cam.is_position_in_frustum(global_position + Vector3(0.0, 1.1, 0.0)):
-		return true
-	return cam.is_position_in_frustum(global_position + Vector3(0.0, 1.6, 0.0))
-
-
-## 70 米外视为"远处敌人"，感知与 GOAP 降频。只做平方距离比较，不打射线。
-func _player_far() -> bool:
-	if player == null:
-		return false
-	return global_position.distance_squared_to(player.global_position) > 4900.0
-
-
 func _physics_process(delta: float) -> void:
 	if state == State.DEAD:
 		return
-	# 思考分频：远处的敌人不必每物理帧跑完整 AI。
-	# 32 个敌人同时交火时 AI 占每帧约 18 ms，是本作最大的单笔 CPU 开销。
-	# 这里不砍任何逻辑：把跳过的帧的 delta 攒起来，下一次一次跑完，
-	# 移动、换弹、计时都按真实时间推进，只是远处敌人的决策按 ~15Hz 更新。
-	# 26 米内每帧；26~46 米每 3 帧；46 米外每 6 帧（这个距离上玩家看不出差别）。
-	var stride := 1
+	# 所有距离都按物理帧跑完整 AI：不再按距离跳帧，也不因玩家看向自己而提频。
+	# 后台决策任务只在这里取结果；没算完就沿用上一帧决策，绝不阻塞主线程。
+	_poll_ai_jobs()
 	var dist_sq := INF
 	if player != null:
 		dist_sq = global_position.distance_squared_to(player.global_position)
-		if dist_sq > 2116.0:
-			stride = 6
-		elif dist_sq > 676.0:
-			stride = 3
-	_make_far = dist_sq > 2116.0
-	# 玩家正看着它：强制跑满帧。下面 stride == 1 时会走 delta += _think_skip 那条路，
-	# 攒下的时间一并补跑，动作不跳帧。远处的敌人每 6 帧才动一步、80 米外还不渲染，
-	# 玩家一举镜看过去就是「卡顿 + 隐形」，这两处降级必须在被观察时整体让路。
-	if _update_observed(dist_sq, delta):
-		stride = 1
-	_think_stride = stride
 	_update_visual_lod(dist_sq)
-	if stride > 1:
-		_think_phase = (_think_phase + 1) % stride
-		if _think_phase != 0:
-			# 跳过的帧不跑 move_and_slide：物理服务器每帧对每个角色体做一次
-			# 扫掠+接触求解，32 个敌人同帧就是 11 ms。远处敌人每 6 帧走一步，
-			# 在 46 米外看不出停顿；只保留重力，避免悬空。
-			_think_skip += delta
-			_apply_gravity(delta)
-			return
-	delta += _think_skip
-	_think_skip = 0.0
 	_ladder_climb_cooldown = maxf(0.0, _ladder_climb_cooldown - delta)
+	# 脱困侧移/换位侧移的计时：即使本帧被某个分支提前 return 也要正常过期，
+	# 否则一次卡墙会留下永久生效的偏移。
+	_unstick_timer = maxf(0.0, _unstick_timer - delta)
+	_block_shift_timer = maxf(0.0, _block_shift_timer - delta)
+	_block_time = maxf(0.0, _block_time - delta * 0.5)
 
 	# 换弹计时放在最前面：躲手雷、致盲乱走期间也应该继续装弹，
 	# 否则被手雷逼退一次，敌人就能靠"不换弹"拖住整个节奏。
 	_update_reload(delta)
 	# 压制计时必须在所有 return 分支之前推进，撤退/致盲期间也要持续衰减。
 	_update_suppression(delta)
-	# 蹲姿同样放在所有 return 分支之前：跑去躲手雷、被闪光、脱火线的时候
-	# 也要能站起来，否则会带着半蹲的姿势跑，移速还挂在 0.5 倍上。
+	# 姿态更新必须全部早于 return 分支：躲手雷、致盲、压制撤退时
+	# 以前会跳过 _update_lean，身体歪着平移 0.3 米就一直留在那里。
+	# 顺序：lean → 步态 → 蹲姿；蹲姿最后才能量到本帧真实的踝抬升量，
+	# 否则走路时脚会浮空/陷地。
+	_update_lean(delta)
+	_update_walk_animation(delta)
 	_update_crouch(delta)
 	# 对空还击：放在状态机之前，跟巡逻/交火/撤退哪一路都无关——
 	# 支援直升机在头顶扫射时，地面守军抬头打它，不会因为"没看见玩家"就装作没这回事。
@@ -665,9 +633,7 @@ func _physics_process(delta: float) -> void:
 	_perceive(delta)
 	_update_hearing(delta)
 	_update_goap(delta)
-	_update_lean(delta)
 	_update_head_aim(delta)
-	_update_walk_animation(delta)
 	_update_death_reaction(delta)
 	_update_grenade(delta)
 
@@ -844,9 +810,8 @@ func _perceive(delta: float) -> void:
 	_perception_timer -= delta
 	if _perception_timer > 0.0:
 		return
-	# 距离分级：远处的敌人没必要每秒瞄 8 次，降到 0.3 秒一轮；
-	# 一旦交火或已经看见玩家，立刻恢复高频，不影响近战反应。
-	_perception_timer = 0.30 if _player_far() and not can_see_player else 0.12
+	# 所有距离统一感知频率：不再按距离降频。
+	_perception_timer = 0.12
 	_hear_noise()
 
 	if player != null and player.weapon != null:
@@ -967,6 +932,42 @@ func _aim_pos() -> Vector3:
 	return last_seen_pos
 
 
+## 一个身体是否还活着（本机 Player 与联机替身的接口不同，统一在这里收口）。
+func _body_alive(body) -> bool:
+	if body == null or not is_instance_valid(body):
+		return false
+	if body.has_method("is_alive"):
+		return bool(body.is_alive())
+	return body.get("dead") != true
+
+
+## 当前还有没有活着的目标可打。
+## 以前所有开火分支都只看本机 player：合作模式里主机倒地、队友还站着的时候，
+## 敌人会集体停火、站着等队友扶人——这不是"智能"，是没看见人。
+func _live_target_body() -> Node3D:
+	var body := _aim_body()
+	if body is Node3D and _body_alive(body):
+		return body as Node3D
+	# 常见路径（本机玩家还活着）在上面就返回了，只有他倒下时才扫替身组。
+	if player != null and _body_alive(player):
+		return player
+	for other in get_tree().get_nodes_in_group("remote_players"):
+		if other is Node3D and _body_alive(other):
+			return other as Node3D
+	return null
+
+
+## 目标的身体速度（用于提前量/追击预判）。没有 velocity 的替身返回零。
+func _target_velocity() -> Vector3:
+	var body := _live_target_body()
+	if body == null:
+		return Vector3.ZERO
+	var v = body.get("velocity")
+	if v is Vector3:
+		return v
+	return Vector3.ZERO
+
+
 func _check_sight() -> bool:
 	# 被闪光弹致盲期间完全没有视觉，哪怕玩家站在面前。
 	if blinded > 0.0:
@@ -1003,8 +1004,16 @@ func _check_sight() -> bool:
 	var space := get_world_3d().direct_space_state
 	# 胸和头各打一条：只露半个脑袋也算看见，但墙/烟挡住的那条不生效。
 	# 联机时候选不止本机玩家，逐个体检，哪个先被看见就锁定哪个。
+	# 锁定规则：所有可见目标里取最近的一个（以前是"表里排前面的优先"，
+	# 两个人站在一起时会死盯远处那个，对贴脸的人视而不见）。
+	var best_body: Node3D = null
+	var best_dist := INF
+	var best_priority := -INF
 	for body in _sight_bodies():
-		var point: Vector3 = (body as Node3D).global_position
+		var body3d := body as Node3D
+		if body3d == null:
+			continue
+		var point: Vector3 = body3d.global_position
 		var targets: Array[Vector3] = [point + Vector3(0, 1.15, 0)]
 		var head_node = body.get("head")
 		if head_node is Node3D:
@@ -1023,16 +1032,23 @@ func _check_sight() -> bool:
 			if not _thermal_ai and SmokeField.blocks_segment(eye, target):
 				continue
 			if _sight_query == null:
-				_sight_query = PhysicsRayQueryParameters3D.new()
-				_sight_query.collision_mask = 1
+				_sight_query = PhysicsRayQueryParameters3D.create(eye, target, 1)
 				_sight_query.exclude = [get_rid()]
 			_sight_query.from = eye
 			_sight_query.to = target
 			if space.intersect_ray(_sight_query).is_empty():
-				_sight_target = body
-				return true
-	_sight_target = null
-	return false
+				# 优先级：刚开过枪的目标 > 更近的目标。刚打完一枪的人枪口焰还在，
+				# 视线自然先被拉过去；这比"谁在列表前面"合理，也不会让人被贴脸。
+				var priority := 0.0
+				if body == player and _now() - _player_fired_time <= 1.0:
+					priority = 1.0
+				if priority > best_priority or (priority == best_priority and dist < best_dist):
+					best_priority = priority
+					best_dist = dist
+					best_body = body3d
+				break
+	_sight_target = best_body
+	return best_body != null
 
 # ================================================================ 手雷规避
 
@@ -1286,20 +1302,82 @@ func _update_goap(delta: float) -> void:
 			_entry_follow_timer = 0.0
 			_entry_ready_wait = 0.0
 
-	# 每 0.35 秒重新规划一次，动作执行沿用下面的状态机。
-	# 远离玩家且没接触时放宽到 0.7 秒，省掉大量 GOAP 新建动作对象的开销。
+	# 每 0.35 秒重新规划一次，动作执行沿用下面的状态机；不按距离放宽间隔。
 	_goap_timer -= delta
 	if _goap_timer <= 0.0:
-		_goap_timer = 0.7 if _player_far() and not can_see_player else 0.35
+		_goap_timer = 0.35
 		_replan()
 	_apply_goap_action()
 
 
+## 规划提交到 WorkerThreadPool：world/goal 都是纯数据快照，action 表是只读静态缓存。
+## 任务只跑 GoapPlanner.plan，不碰节点/物理/信号；结果在主线程 _poll_ai_jobs 取回。
 func _replan() -> void:
+	# 上一轮还没算完：沿用当时的 _goap_action，等结果回来再换，避免乱序覆盖。
+	if _goap_pending:
+		return
 	var world := _build_world_state()
-	var goal := _select_goal(world)
-	_goap_plan = GoapPlanner.plan(world, goal, _goap_actions())
-	_goap_action = str(_goap_plan[0].name) if not _goap_plan.is_empty() else "patrol"
+	var snapshot := {
+		"world": world,
+		"goals": _goap_goals(world),
+		"actions": _goap_actions(),
+		"scale": _action_cost_scale(world),
+	}
+	_goap_result = {}
+	_goap_task = WorkerThreadPool.add_task(
+		Callable(get_script(), "_goap_job").bind(snapshot, _goap_result), false, "enemy_goap")
+	_goap_pending = true
+
+
+## worker 侧纯函数：输入快照，输出动作名序列。禁止访问任何 Node。
+static func _goap_job(snapshot: Dictionary, out: Dictionary) -> void:
+	var best: Dictionary = GoapPlanner.plan_best(
+			snapshot["world"], snapshot["goals"], snapshot["actions"], snapshot["scale"])
+	var names: Array = []
+	for action in best["plan"]:
+		names.append(str(action.name))
+	out["plan"] = names
+	out["goal"] = int(best["index"])
+
+
+func _apply_goap_result() -> void:
+	var names: Array = _goap_result.get("plan", [])
+	if names.is_empty():
+		# 所有候选目标这一帧都无解：保住上一个决策，绝不掉回巡逻。
+		# 过去是单目标（残血 → safe），一旦场上没有可用掩体，retreat 的前置不满足，
+		# 规划器返回空计划 → _goap_action 掉成 "patrol"，正在挨打的敌人会转身走开。
+		return
+	var prev_action := _goap_action
+	_goap_plan = names
+	_goap_action = str(names[0])
+	_goap_goal = int(_goap_result.get("goal", -1))
+	# 退出撤退：下一次再撤要重新喊掩护、重新挑落点。
+	if prev_action == "retreat" and _goap_action != "retreat":
+		_retreat_called = false
+		_retreat_timer = 0.0
+		_retreat_point = Vector3.ZERO
+
+
+## 每物理帧开头取后台决策结果：已完成才 wait（此时不阻塞），未完成直接跳过。
+func _poll_ai_jobs() -> void:
+	if _cover_pending and WorkerThreadPool.is_task_completed(_cover_task):
+		WorkerThreadPool.wait_for_task_completion(_cover_task)
+		_cover_pending = false
+		_apply_cover_result()
+	if _goap_pending and WorkerThreadPool.is_task_completed(_goap_task):
+		WorkerThreadPool.wait_for_task_completion(_goap_task)
+		_goap_pending = false
+		_apply_goap_result()
+
+
+## 节点退场/阵亡时把挂起的任务收掉，避免 WorkerThreadPool 里留下没人 join 的任务。
+func _wait_ai_jobs() -> void:
+	if _cover_pending:
+		WorkerThreadPool.wait_for_task_completion(_cover_task)
+		_cover_pending = false
+	if _goap_pending:
+		WorkerThreadPool.wait_for_task_completion(_goap_task)
+		_goap_pending = false
 
 
 func _build_world_state() -> Dictionary:
@@ -1328,19 +1406,77 @@ func _build_world_state() -> Dictionary:
 		"has_cover": has_cover,
 		"in_cover": near_cover,
 		"target_in_range": in_range,
-		"low_health": health < max_health * 0.35,
+		"low_health": health < max_health * 0.35 and _pressed_by_target(),
+		# 对面快不快死：残血对枪时决定"撤"还是"补刀"，见 _action_cost_scale。
+		"target_hurt": _target_health_ratio() < 0.35,
 		"grenade_ready": grenades > 0 and _grenade_cooldown <= 0.0,
 	}
 
 
-func _select_goal(world: Dictionary) -> Dictionary:
+## 是否被目标逼到近处。GOAP 里的 "low_health" 用它当附加条件：
+## 血少 **且** 距离近才算危机，才值得放弃交火去撤；血少但已经拉开一条街，
+## 继续退就是逃跑，该站住对枪。拿不到目标位置时按"被逼近"处理，
+## 保住原来"血少先撤"的行为，不因为缺数据让人站着发呆。
+func _pressed_by_target() -> bool:
+	var body := _live_target_body()
+	if body == null:
+		return true
+	return global_position.distance_to(body.global_position) <= RETREAT_MAX_DIST
+
+
+## 目标当前血量比例 0..1。拿不到就当满血：宁可少给一次"补刀"激励，也不乱补。
+func _target_health_ratio() -> float:
+	var body := _live_target_body()
+	if body == null:
+		return 1.0
+	var hp: Variant = body.get("health")
+	var max_hp: Variant = body.get("max_health")
+	if hp == null:
+		return 1.0
+	# 联机替身只同步当前血量、没有上限字段：拿同一个 Player 类的上限当参照，
+	# 血量口径一致，合作模式里"补刀"这套判断才不会失效。
+	var cap := float(max_hp) if max_hp != null else float(Player.MAX_HEALTH)
+	if cap <= 0.0:
+		return 1.0
+	return clampf(float(hp) / cap, 0.0, 1.0)
+
+
+## 候选目标集：只列这一帧有意义的目标，选哪个交给规划器比成本。
+## 这里靠前的目标在成本打平时胜出（plan_best 用严格小于）。
+##
+## 关键点：**有目标时不给"巡逻"兜底**。把巡逻也塞进候选的话，它 2.0 的成本会压过
+## "无掩体硬打"的 attack_open(3.0)，敌人就会在枪口底下转身走开。
+func _goap_goals(world: Dictionary) -> Array:
+	var goals: Array = []
+	# 残血先想撤；场上没有掩体会让这个目标无解，规划器自然落到"打"上。
 	if world["low_health"]:
-		return {"safe": true}
+		goals.append({"safe": true})
 	if world["has_target"]:
-		return {"target_dead": true}
-	if world["target_memory"]:
-		return {"has_target": true}
-	return {"patrolling": true}
+		goals.append({"target_dead": true})
+	elif world["target_memory"]:
+		goals.append({"has_target": true})
+	else:
+		goals.append({"patrolling": true})
+	return goals
+
+
+## 成本账本：同一套动作在不同局势下算不同的账。
+## 血量低于 35% 时"站着对枪"变贵（×1.5）、"撤"变便宜（×0.7）；
+## 但对面也快死了（<35%）就反过来——值得拿剩下的血换这个击杀，不再一味后撤。
+## 已经在掩体里时 attack 计划只有一步（1.0），乘 0.55 后压过撤退的 1.8，补刀才会成立。
+func _action_cost_scale(world: Dictionary) -> Dictionary:
+	var scale := {}
+	if not world["low_health"]:
+		return scale
+	if world["target_hurt"]:
+		scale["attack"] = 0.55
+		scale["attack_open"] = 0.8
+		scale["retreat"] = 1.8
+	else:
+		scale["attack"] = 1.5
+		scale["attack_open"] = 1.5
+		scale["retreat"] = 0.7
+	return scale
 
 
 # 动作表是纯数据（GoapAction 的 is_valid/apply 都只读，apply 自己复制状态），
@@ -1391,12 +1527,90 @@ func _do_retreat(delta: float) -> void:
 	if player == null:
 		state = State.PATROL
 		return
-	var target := global_position + (global_position - player.global_position).normalized() * 12.0
-	if has_cover:
-		target = cover_target
+	# 后撤的头几秒是最脆弱的时候：喊一个还站着、还看得见玩家的队友压制过去。
+	# 每段撤退只喊一次，request_counter_fire 内部另有冷却与"只派最近的那个人"。
+	if not _retreat_called:
+		_retreat_called = true
+		if squad != null and squad.has_method("request_counter_fire"):
+			squad.request_counter_fire(self, player.global_position)
+	# 已经拉开到撤退上限之外：这一帧站住，等下一次重规划把目标改判成"打"。
+	# 半秒的空窗里如果还按落点走，人会往回挪，等于自己送回枪口。
+	if global_position.distance_to(player.global_position) > RETREAT_MAX_DIST:
+		_stand_still(delta)
+		return
+	# 落点每 0.8 秒重算一次：玩家会追，一口气算死的落点会把人送到枪口上。
+	_retreat_timer -= delta
+	if _retreat_timer <= 0.0 or _retreat_point == Vector3.ZERO:
+		_retreat_timer = RETREAT_RECHECK
+		_retreat_point = _retreat_destination()
+	var target := _retreat_point
 	target.y = 0.1
 	# 后撤也保持正面对敌，绝不背身跑。
 	_move_to(target, combat_speed, delta, player.global_position)
+
+
+## 撤退落点：优先"离玩家更远、且玩家的视线被挡住"的掩体点；
+## 一个能用的都没有，才朝远离玩家的方向直线拉 12 米。
+## 老写法直接退向 cover_target——那是"进攻用的掩体"，方向往往朝着玩家，
+## 残血的人反而会自己迎上去。
+func _retreat_destination() -> Vector3:
+	var base := global_position
+	var player_pos := base
+	var away := -global_basis.z
+	if player != null:
+		player_pos = player.global_position
+		away = base - player_pos
+		away.y = 0.0
+		if away.length() < 0.5:
+			away = -global_basis.z
+	away = away.normalized()
+
+	if level != null and not level.cover_points.is_empty():
+		var now_dist := base.distance_to(player_pos)
+		var best := Vector3.ZERO
+		var best_score := -INF
+		for point in level.cover_points:
+			var pos: Vector3 = point["pos"]
+			# 只收和脚下差不多高的点：楼板、屋顶上的掩体点没法当撤退目标。
+			if absf(pos.y - base.y) > 2.0:
+				continue
+			var d_me := base.distance_to(pos)
+			if d_me < 4.0 or d_me > 22.0:
+				continue
+			# 必须真的比现在离玩家更远，否则等于迎上去；但也不许挑到"跑出战场"的点。
+			var d_player := player_pos.distance_to(pos)
+			if d_player < now_dist + 2.0 or d_player > RETREAT_MAX_DIST:
+				continue
+			# 越远越好，但别为了远而绕大圈。
+			var score := d_player - d_me * 0.5
+			if score > best_score:
+				best_score = score
+				best = pos
+		if best != Vector3.ZERO and _retreat_spot_blocked(best, player_pos):
+			return best
+
+	# 没有可用的掩体：朝远离玩家的方向直退 12 米，但截断在"够远"这条线上。
+	# 超线就停住而不是往回走——往回走等于自己送回枪口。
+	var target := base + away * 12.0
+	var off := target - player_pos
+	off.y = 0.0
+	if off.length() > RETREAT_MAX_DIST:
+		var capped := player_pos + off.normalized() * RETREAT_MAX_DIST
+		if capped.distance_to(player_pos) > base.distance_to(player_pos):
+			target = capped
+		else:
+			target = base
+	target.y = 0.1
+	return target
+
+
+## 这个落点能不能挡住玩家视线：从玩家眼位打一条射线过去，被世界挡住才算数。
+func _retreat_spot_blocked(pos: Vector3, player_pos: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
+	var from := player_pos + Vector3(0, 1.5, 0)
+	var to := pos + Vector3(0, 1.0, 0)
+	var query := PhysicsRayQueryParameters3D.create(from, to, 1)
+	return not space.intersect_ray(query).is_empty()
 
 
 ## 侧身探出掩体。
@@ -1600,13 +1814,25 @@ func start_reload() -> void:
 func _handle_reloading(delta: float) -> bool:
 	if not reloading:
 		return false
-	var at_cover := has_cover and global_position.distance_to(cover_target) < 1.6
+	var at_cover := (has_cover and global_position.distance_to(cover_target) < 1.6) \
+		or _at_cover_physical
 	if has_cover and not at_cover:
 		_move_to(cover_target, combat_speed, delta)
-	else:
+	elif at_cover:
 		_stand_still(delta)
 		if player != null:
 			_face_toward(_aim_pos(), delta)
+	else:
+		# 没有掩体可躲：边换弹边拉开距离，别站在空地上当靶子。
+		# 以前这种情况直接站住不动，玩家一梭子能白打满 3 秒换弹时间。
+		var away := global_position - _aim_pos()
+		away.y = 0.0
+		if away.length() > 0.2:
+			var back := global_position + away.normalized() * 4.5
+			back.y = 0.1
+			_move_to(back, combat_speed * 0.85, delta, _aim_pos())
+		else:
+			_stand_still(delta)
 	return true
 
 
@@ -1721,6 +1947,15 @@ func _build_search_queue() -> void:
 			var pos: Vector3 = point["pos"]
 			if pos.distance_to(last_seen_pos) <= 8.0:
 				_search_points.append(pos)
+	# 玩家是跑着消失的：沿他消失时的移动方向再补两个检查点。
+	# 旧版只在最后目击点周围 8 米内的掩体间转圈，玩家一拐弯就永远找不到。
+	var escape := Vector3(_observed_player_vel.x, 0.0, _observed_player_vel.z)
+	if escape.length() > 1.2:
+		escape = escape.normalized()
+		for step in [7.0, 13.0]:
+			var probe := last_seen_pos + escape * float(step)
+			probe.y = 0.1
+			_search_points.append(probe)
 	if _search_points.is_empty():
 		# 附近没有掩体就绕最后位置搜一圈。
 		for i in 3:
@@ -1785,7 +2020,7 @@ func _recon_by_fire(delta: float) -> void:
 func _recon_ready() -> bool:
 	if reloading or can_see_player:
 		return false
-	if player == null or not player.is_alive():
+	if _live_target_body() == null:
 		return false
 	# 留三成弹匣，别把最后几发浪费在试探上。
 	if ammo <= maxi(1, int(mag_size * 0.3)):
@@ -1850,9 +2085,8 @@ func _do_combat(delta: float) -> void:
 		_cover_timer = COVER_RECHECK
 		# 只在没掩体或已经抵达掩体时才挑下一个点，避免来回折返。
 		# 投雷掩护窗口内不切掩体：保持持续火力压住玩家，换位会断档。
-		# 46 米外的敌人不重挑掩体：一次 _choose_cover 要扫 200 多个掩体点，
-		# 每个候选还要打遮挡射线，是 AI 里最贵的一步；那个距离玩家看不到换位。
-		if not _make_far and not _is_grenade_support() \
+		# 投雷掩护窗口内不切掩体；其余情况所有距离都正常重挑，不再按距离跳过。
+		if not _is_grenade_support() \
 				and (not has_cover or _at_cover_physical):
 			_choose_cover()
 
@@ -1881,6 +2115,13 @@ func _do_combat(delta: float) -> void:
 		if not has_cover or (_at_cover_physical and cover_target.distance_to(flank_pos) > 8.0):
 			desired = flank_pos
 
+	# 队友挡着枪线：横移半步让出射界。放在最后，压过掩体/包夹目标，
+	# 否则"下一掩体"会把让位意图直接盖掉，人还是堵在原地。
+	if _block_shift_timer > 0.0:
+		desired = global_position + _block_shift_dir * 2.2
+		desired.y = 0.1
+		waiting = false
+
 	var dist_to_cover := global_position.distance_to(desired)
 	if _order == Squad.Order.FLANK and _flank_stage == 1:
 		# 到点后先停 2 秒观察：玩家会感觉侧后方有人正在盯自己。
@@ -1903,7 +2144,9 @@ func _do_combat(delta: float) -> void:
 		_face_toward(_aim_pos(), delta)
 	else:
 		_stand_still(delta)
-		_face_toward(last_seen_pos, delta)
+		# 没视线时枪口压在"下一次探头"的方向上，而不是死盯掩体里面。
+		var peek := _peek_hint()
+		_face_toward(peek if peek != Vector3.ZERO else last_seen_pos, delta)
 
 	# 压制手失去视线后把枪口压到预测位置，玩家一探头就会吃枪子。
 	var preaim: Dictionary = _preaim_point()
@@ -1920,9 +2163,12 @@ func _do_combat(delta: float) -> void:
 ## focus_pos 可传最后目击点，让搜索状态也能进楼/上楼。
 ## 返回空字典表示"不用上楼"，调用方继续走正常战斗逻辑。
 func _stair_climb_target(focus_pos := Vector3.INF) -> Dictionary:
-	if player == null or level == null or not player.is_alive():
+	# 用"还有活人的目标"而不是本机 player：合作时主机倒下了，
+	# 敌人也得继续追活着的队友上楼。
+	var focus_body := _live_target_body()
+	if focus_body == null or level == null:
 		return {}
-	var focus: Vector3 = player.global_position if focus_pos == Vector3.INF else focus_pos
+	var focus: Vector3 = focus_body.global_position if focus_pos == Vector3.INF else focus_pos
 	# 同层但玩家在楼里：直接走导航进门，别在掩体点之间绕圈。
 	# 目标高度不能被压到地面：AI 已经从楼梯爬到 2.5 米时，与二层的玩家
 	# 只差 1.2 米，这里若给 y=0.1 的目标，导航会把它往楼下带——
@@ -2329,13 +2575,36 @@ func _advance_allowed() -> bool:
 	return squad.advance_pair_mover(self)
 
 
+## 预瞄"下一次探头"的位置：最后目击点 + 玩家消失时的横移方向偏移。
+## 只用来转身体/转头，不拿来开火——否则就成了隔掩体点名。
+func _peek_hint() -> Vector3:
+	if can_see_player or player == null:
+		return Vector3.ZERO
+	if last_seen_time < 0.0 or _now() - last_seen_time > 3.0:
+		return Vector3.ZERO
+	var lateral := Vector3(_observed_player_vel.x, 0.0, _observed_player_vel.z)
+	if lateral.length() < 0.8:
+		return Vector3.ZERO
+	var to_me := global_position - last_seen_pos
+	to_me.y = 0.0
+	if to_me.length() < 0.5:
+		return Vector3.ZERO
+	to_me = to_me.normalized()
+	# 垂直于视线的方向 = 玩家沿着掩体边缘探头/缩回的方向。
+	var tangent := Vector3(-to_me.z, 0.0, to_me.x)
+	var side := 1.0 if tangent.dot(lateral) >= 0.0 else -1.0
+	var point := last_seen_pos + tangent * 0.9 * side
+	point.y = last_seen_pos.y + 1.2
+	return point
+
+
 func _choose_cover() -> void:
 	if level == null or level.cover_points.is_empty() or player == null:
 		return
+	# 上一轮候选还在算：沿用旧掩体，不重复提交，也不让主线程等待。
+	if _cover_pending:
+		return
 
-	var best_score := -INF
-	var best_pos := Vector3.ZERO
-	var found := false
 	var player_pos := player.global_position
 	var my_pos := global_position
 	# FLANK 以侧后锚点作为推进参照，否则"只准靠近玩家"的过滤会把人压回正面。
@@ -2346,16 +2615,75 @@ func _choose_cover() -> void:
 	if flanking:
 		flank_pos = squad.flank_anchor(self)
 	var anchor := flank_pos if flanking else (player_pos if can_see_player else last_seen_pos)
-	var anchor_dist := my_pos.distance_to(anchor)
 	# 压制/驻守不主动前压，其余职责逐掩体推进。
 	var holding := _order == Squad.Order.SUPPRESS or _order == Squad.Order.HOLD
 	# 交叉火力伙伴只查一次，避免每个候选掩体都遍历一遍队友。
-	var partner: EnemyAgent = null
+	var has_partner := false
+	var partner_bearing := 0.0
 	if _order == Squad.Order.SUPPRESS and squad != null:
-		partner = squad.crossfire_partner(self)
+		var partner: EnemyAgent = squad.crossfire_partner(self)
+		if partner != null:
+			has_partner = true
+			partner_bearing = _bearing_to_player(partner.global_position)
 
-	for point in level.cover_points:
-		var pos: Vector3 = point["pos"]
+	# 纯数据快照：worker 只读这些数组/向量，不碰场景树。
+	var covers := PackedVector3Array()
+	covers.resize(level.cover_points.size())
+	for i in range(level.cover_points.size()):
+		covers[i] = level.cover_points[i]["pos"]
+	var mate_covers := PackedVector3Array()
+	if squad != null:
+		for mate in squad.enemies:
+			if mate == self or mate.is_dead():
+				continue
+			if mate.has_cover:
+				mate_covers.append(mate.cover_target)
+
+	var snapshot := {
+		"covers": covers,
+		"player_pos": player_pos,
+		"my_pos": my_pos,
+		"anchor": anchor,
+		"anchor_dist": my_pos.distance_to(anchor),
+		"flank_pos": flank_pos,
+		"flanking": flanking,
+		"holding": holding,
+		"has_cover": has_cover,
+		"cover_target": cover_target,
+		"preferred_range": preferred_range,
+		"order": _order,
+		"has_partner": has_partner,
+		"partner_bearing": partner_bearing,
+		"mate_covers": mate_covers,
+	}
+	_cover_result = {}
+	_cover_task = WorkerThreadPool.add_task(
+		Callable(get_script(), "_cover_job").bind(snapshot, _cover_result), false, "enemy_cover")
+	_cover_pending = true
+
+
+## worker 侧纯函数：过滤 + 评分（不含遮挡射线），按 base 分从高到低返回候选。
+## 遮挡固定加 100 分，所以主线程只需对可能改写最优的少量候选补射线，结果与逐点打射线等价。
+static func _cover_job(snapshot: Dictionary, out: Dictionary) -> void:
+	var covers: PackedVector3Array = snapshot["covers"]
+	var player_pos: Vector3 = snapshot["player_pos"]
+	var my_pos: Vector3 = snapshot["my_pos"]
+	var anchor: Vector3 = snapshot["anchor"]
+	var anchor_dist: float = snapshot["anchor_dist"]
+	var flank_pos: Vector3 = snapshot["flank_pos"]
+	var flanking: bool = snapshot["flanking"]
+	var holding: bool = snapshot["holding"]
+	var has_cover: bool = snapshot["has_cover"]
+	var cover_target: Vector3 = snapshot["cover_target"]
+	var preferred_range: float = snapshot["preferred_range"]
+	var order: int = snapshot["order"]
+	var has_partner: bool = snapshot["has_partner"]
+	var partner_bearing: float = snapshot["partner_bearing"]
+	var mate_covers: PackedVector3Array = snapshot["mate_covers"]
+
+	var cands: Array = []
+	for i in range(covers.size()):
+		var pos: Vector3 = covers[i]
 		var d_player := pos.distance_to(player_pos)
 		if d_player < 5.0 or d_player > 34.0:
 			continue
@@ -2366,11 +2694,7 @@ func _choose_cover() -> void:
 		if not holding and pos.distance_to(anchor) > anchor_dist + 2.0:
 			continue
 
-		var blocked := _is_occluded(player_pos, pos)
-		var score := 0.0
-		if blocked:
-			score += 100.0
-		score += 30.0 - d_me * 0.8
+		var score := 30.0 - d_me * 0.8
 		# 兵种偏好距离：冲锋兵贴近、狙击手拉开。
 		score += clampf(25.0 - absf(d_player - preferred_range), -25.0, 25.0)
 
@@ -2381,43 +2705,83 @@ func _choose_cover() -> void:
 				score -= 26.0
 
 		# 指挥官的职责直接改变掩体偏好。
-		if _order == Squad.Order.FLANK:
+		if order == Squad.Order.FLANK:
 			var to_cover := (pos - player_pos).normalized()
 			var to_me := (my_pos - player_pos).normalized()
 			score += (1.0 - to_cover.dot(to_me)) * 45.0
 			# 接近包夹点时才奖励锚点距离；转入突击后不再往侧后拉。
 			if flanking:
 				score += clampf(30.0 - pos.distance_to(flank_pos) * 2.0, -25.0, 30.0)
-		elif _order == Squad.Order.SUPPRESS:
+		elif order == Squad.Order.SUPPRESS:
 			score += clampf(20.0 - d_player, -20.0, 20.0)
 			# 和另一名压制手分居玩家两侧，让玩家转身就会暴露给另一边。
-			if partner != null:
-				var partner_bearing := _bearing_to_player(partner.global_position)
-				var candidate_bearing := _bearing_to_player(pos)
-				var separation := _angle_between(partner_bearing, candidate_bearing)
+			if has_partner:
+				var candidate_bearing := _cover_bearing(pos, player_pos)
+				var separation := _cover_angle_between(partner_bearing, candidate_bearing)
 				score += clampf(rad_to_deg(separation), 0.0, 180.0) * 0.45
-		elif _order == Squad.Order.HOLD:
+		elif order == Squad.Order.HOLD:
 			score -= d_me * 1.5
 
 		# 不和队友挤同一个掩体，逼出分散站位。
-		# 实测过"先把队友掩体收成数组再比较"的写法：候选点大多在距离过滤阶段
-		# 就被刷掉了，预收集反而每次都多遍历一遍全队，微基准 22.4 → 26.0 us。
-		# 保持这个内联循环更快。
-		if squad != null:
-			for mate in squad.enemies:
-				if mate == self or mate.is_dead():
-					continue
-				if mate.has_cover and mate.cover_target.distance_to(pos) < 3.5:
-					score -= 50.0
-					break
+		for mate_pos in mate_covers:
+			if mate_pos.distance_to(pos) < 3.5:
+				score -= 50.0
+				break
 
-		if score > best_score:
+		# 有序插入：base 分降序；同分按原 cover_points 索引升序，保持"先到先得"。
+		var at := cands.size()
+		while at > 0:
+			var prev: Array = cands[at - 1]
+			var prev_score: float = prev[0]
+			if score > prev_score or (score == prev_score and i < int(prev[1])):
+				at -= 1
+			else:
+				break
+		cands.insert(at, [score, i, pos])
+
+	out["cands"] = cands
+	out["player_pos"] = player_pos
+
+
+static func _cover_bearing(pos: Vector3, player_pos: Vector3) -> float:
+	var d := pos - player_pos
+	return atan2(d.x, d.z)
+
+
+static func _cover_angle_between(a: float, b: float) -> float:
+	var diff := absf(a - b)
+	if diff > PI:
+		diff = TAU - diff
+	return diff
+
+
+## 主线程应用候选：遮挡射线仍在这里打；base + 100 都超不过当前最优的后续候选直接跳过。
+func _apply_cover_result() -> void:
+	var cands: Array = _cover_result.get("cands", [])
+	var player_pos: Vector3 = _cover_result.get("player_pos", Vector3.ZERO)
+	var best_score := -INF
+	var best_idx := -1
+	var best_pos := Vector3.ZERO
+	var found := false
+	for c in cands:
+		var base: float = c[0]
+		var idx: int = c[1]
+		var pos: Vector3 = c[2]
+		# 候选按 base 降序，遮挡最多加 100；严格小于才说明之后不可能追平。
+		if found and base + 100.0 < best_score:
+			break
+		var score := base
+		if _is_occluded(player_pos, pos):
+			score += 100.0
+		if not found or score > best_score or (score == best_score and idx < best_idx):
 			best_score = score
+			best_idx = idx
 			best_pos = pos
 			found = true
 
 	has_cover = found
 	cover_target = best_pos
+	_cover_result = {}
 
 
 ## 包夹阶段推进：抵达侧后锚点后停下观察 2 秒，再转入突击。
@@ -2524,7 +2888,7 @@ func _preaim_point() -> Dictionary:
 			return {"pos": _counter_fire_pos + Vector3(0, 1.1, 0)}
 	if _order != Squad.Order.SUPPRESS or squad == null or not squad.is_leader_alive():
 		return {}
-	if can_see_player or player == null or not player.is_alive():
+	if can_see_player or _live_target_body() == null:
 		return {}
 	if last_seen_time < 0.0 or _now() - last_seen_time > 4.0:
 		return {}
@@ -2540,7 +2904,7 @@ func _shred_active() -> bool:
 		return false
 	if _order != Squad.Order.SUPPRESS:
 		return false
-	if can_see_player or player == null or not player.is_alive():
+	if can_see_player or _live_target_body() == null:
 		return false
 	return last_seen_time > 0.0 and _now() - last_seen_time <= 4.0
 
@@ -2661,7 +3025,7 @@ func _fire_round_air(eye: Vector3, gunner: Node3D) -> void:
 
 
 func _try_fire(delta: float) -> void:
-	if player == null or not player.is_alive():
+	if _live_target_body() == null:
 		_react_timer = 0.0
 		_burst_left = 0
 		return
@@ -2795,6 +3159,17 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 	var dist := eye.distance_to(target)
 	if dist > fire_range:
 		return
+	# 队友挡在枪线上：这一发不打。
+	# 以前射线只查世界和玩家，子弹会从队友身上穿过去——画面上就是对着队友
+	# 后背放空枪，既不真实也浪费整梭。现在先侧移让出射界（见 _note_blocked_shot）。
+	var blocker := _blocking_ally(eye, target)
+	if blocker != null:
+		_note_blocked_shot(eye, target, blocker.global_position)
+		return
+	# 提前量：打横移的目标时朝他移动方向补一段，而不是永远打他刚才站的地方。
+	# 只补看得见的目标；盲射/预瞄本身用的就是预测点，再补就重复了。
+	if not preaim_shot and can_see_player:
+		target += _lead_shift(target, eye, dist)
 	# 每开一枪扣 1 发；霰弹枪一次击发也只算 1 发。
 	ammo -= 1
 	_last_shot_time = _now()
@@ -2824,7 +3199,10 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 	var space := get_world_3d().direct_space_state
 	if _shot_query == null:
 		_shot_query = PhysicsRayQueryParameters3D.new()
-		_shot_query.collision_mask = 1 | 2
+		# 4 = 敌人 / 联机替身层。子弹要能被队友和对手挡住：
+		# 以前只查 1|2（世界 + 本机玩家），子弹穿过队友和替身，视觉上完全穿模，
+		# 也让"挡枪线"这件事对 AI 不存在。
+		_shot_query.collision_mask = 1 | 2 | 4
 		_shot_query.exclude = [get_rid()]
 	_shot_query.from = eye
 	_shot_query.to = eye + dir * (dist + 4.0)
@@ -2832,8 +3210,9 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 
 	# 近失弹压制：只按子弹真正飞过的这一段算，墙后的人不会被隔墙压住。
 	# 打中身体时额外加一档，让"被打"比"被打偏"更早触发撤退。
-	if player != null and player.is_alive():
-		var player_center := player.global_position + Vector3(0, 1.1, 0)
+	var suppressed_body := _live_target_body()
+	if suppressed_body is Player and suppressed_body.is_alive():
+		var player_center := suppressed_body.global_position + Vector3(0, 1.1, 0)
 		var path_len := dist + 4.0
 		if not hit.is_empty():
 			path_len = eye.distance_to(hit.position)
@@ -2843,7 +3222,7 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 		var closest := eye + seg * close_t
 		var miss_dist := closest.distance_to(player_center)
 		if miss_dist < 2.5:
-			player.add_suppression(lerpf(18.0, 6.0, miss_dist / 2.5), eye)
+			(suppressed_body as Player).add_suppression(lerpf(18.0, 6.0, miss_dist / 2.5), eye)
 			# 实录音的破空声更短更脆，音量比合成版高 3dB，保证方向感清楚。
 			if randf() < 0.55:
 				var whiz_db := -7.0 if Sfx.has_real("whiz") else -10.0
@@ -2857,14 +3236,127 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 	var collider = hit.collider
 	if collider == player:
 		var part := Loadout.resolve_part(hit.position, player)
-		player.take_hit(damage * GameState.enemy_damage_mult(), part)
+		# 距离衰减：同一口径飞得越远打人越轻，和玩家的伤害链路共用一张表。
+		player.take_hit(damage * GameState.enemy_damage_mult() * _falloff_at(eye, hit.position),
+			part)
 		player.add_suppression(30.0, eye)
+	elif collider is Node3D and (collider as Node3D).is_in_group("remote_players"):
+		# 合作模式里的队友：伤害必须转给他自己的 Player 结算，
+		# 否则敌人对他"看得见、打不中"，全程零威胁。弹种带着自己的口径走，
+		# 目标端按真实插板和弹种挡弹。
+		var victim := collider as Node3D
+		var part := Loadout.resolve_part(hit.position, victim)
+		var dmg := damage * GameState.enemy_damage_mult() * _falloff_at(eye, hit.position)
+		if victim.has_method("take_hit_from_ai"):
+			victim.take_hit_from_ai(dmg, part, _ammo_id)
+		elif victim.has_method("take_hit"):
+			victim.take_hit(dmg, part)
+		HitFx.bullet_hole(hit.position, hit.normal)
+	elif collider is EnemyAgent:
+		# 挡在枪线上的队友：子弹停在他身上，但不结算伤害（AI 之间没有友伤）。
+		# 留弹孔和火花，让"打到自己人"这件事在画面里成立，玩家也能看出他们被堵住了。
+		HitFx.bullet_hole(hit.position, hit.normal)
 	else:
 		# 敌人子弹打在墙体/掩体上同样留弹孔，玩家能靠弹着点判断压制来自哪个方向。
 		HitFx.bullet_hole(hit.position, hit.normal)
 		if preaim_shot:
 			# 预瞄弹打在玩家掩体边缘：再加一层火花，强化"被盯上"的压迫感。
 			_spawn_impact(hit.position)
+
+
+## 距离伤害衰减：同一口径飞得越远打人越轻，和玩家的伤害链路共用一张表。
+func _falloff_at(from_pos: Vector3, hit_pos: Vector3) -> float:
+	if _caliber_id == "":
+		return 1.0
+	return Ballistics.distance_mult(_caliber_id, _ammo_id, from_pos.distance_to(hit_pos))
+
+
+## 提前量：按目标速度和弹速算出"该打哪儿"。
+## 只朝水平方向补（竖直方向的人体高度差由 _default_fire_target 负责），
+## 不同兵种的补正系数不同——冲锋兵端着冲锋枪贴脸，本来就不该会算提前量。
+const LEAD_BULLET_SPEED := 420.0
+const LEAD_MAX := 2.4
+
+
+func _lead_shift(target: Vector3, eye: Vector3, dist: float) -> Vector3:
+	var body := _aim_body()
+	if body == null:
+		return Vector3.ZERO
+	var v = body.get("velocity")
+	if not (v is Vector3):
+		return Vector3.ZERO
+	var flat := Vector3((v as Vector3).x, 0.0, (v as Vector3).z)
+	if flat.length() < 1.5:
+		return Vector3.ZERO
+	var factor := 0.6
+	match kind:
+		"sniper":
+			factor = 0.95
+		"commander":
+			factor = 0.8
+		"boss":
+			factor = 0.85
+		"rifleman":
+			factor = 0.7
+		"heavy":
+			factor = 0.6
+		"grenadier":
+			factor = 0.55
+		"rusher":
+			factor = 0.45
+	var shift := flat * (dist / LEAD_BULLET_SPEED) * factor
+	# 目标横移速度再快，也不该把枪口甩到掩体外面去。
+	if shift.length() > LEAD_MAX:
+		shift = shift.normalized() * LEAD_MAX
+	return shift
+
+
+## 枪线上有没有自己人（活着的敌人）。返回挡枪的那个，没有返回 null。
+func _blocking_ally(eye: Vector3, target: Vector3) -> Node3D:
+	if squad == null:
+		return null
+	var to := target - eye
+	var length := to.length()
+	if length < 2.0:
+		return null
+	if _ally_query == null:
+		_ally_query = PhysicsRayQueryParameters3D.new()
+		_ally_query.collision_mask = 4
+		_ally_query.exclude = [get_rid()]
+	_ally_query.from = eye
+	# 末端留 0.8 米：贴着目标的那个队友不影响这一发。
+	_ally_query.to = eye + to.normalized() * maxf(length - 0.8, 0.2)
+	var hit := get_world_3d().direct_space_state.intersect_ray(_ally_query)
+	if hit.is_empty():
+		return null
+	var other = hit.collider
+	if other == null or other == self or not is_instance_valid(other):
+		return null
+	if other is EnemyAgent and not (other as EnemyAgent).is_dead():
+		return other as Node3D
+	return null
+
+
+## 被自己人挡枪线：先忍两枪，持续被挡就朝没人的一侧横移半步。
+## 这是"不朝队友后背开枪"的另一半——光不开枪只会站着发呆。
+func _note_blocked_shot(eye: Vector3, target: Vector3, ally_pos: Vector3) -> void:
+	_block_time += 0.1
+	if _block_shift_timer > 0.0 or _block_time < 0.3:
+		return
+	var to := target - eye
+	to.y = 0.0
+	if to.length() < 0.1:
+		return
+	var lateral := Vector3(-to.z, 0.0, to.x).normalized()
+	# 队友在枪线的哪一侧，就往另一侧让。
+	if lateral.dot(ally_pos - global_position) > 0.0:
+		lateral = -lateral
+	_block_shift_dir = lateral
+	_block_shift_timer = 0.55
+	_block_time = 0.0
+	# 让位时顺手重挑一次掩体：让完之后要有个新站位，而不是原地挪半步又对齐。
+	_cover_timer = minf(_cover_timer, 0.25)
+
 
 
 ## 预瞄压制的弹着点火花：短促膨胀后消失，不抢真实命中的血雾表现。
@@ -2904,7 +3396,7 @@ func _spawn_impact(pos: Vector3) -> void:
 func _try_throw_grenade() -> void:
 	if _grenade_cooldown > 0.0:
 		return
-	if player == null or not player.is_alive():
+	if _live_target_body() == null:
 		return
 
 	var dist := global_position.distance_to(_aim_pos())
@@ -2938,6 +3430,11 @@ func _try_throw_grenade() -> void:
 			return
 	if throw_kind == "":
 		return
+	# 面前就是一堵墙：扔出去只会弹回自己脚边。取消这一颗并进短冷却，
+	# 等它挪开再扔——旧版不看投掷路径，贴着墙也会一颗颗往外甩。
+	if _throw_path_blocked():
+		_grenade_cooldown = 1.5
+		return
 
 	if throw_kind == "frag":
 		grenades -= 1
@@ -2951,6 +3448,20 @@ func _try_throw_grenade() -> void:
 
 	_launch_grenade(throw_kind, target,
 		70.0 if throw_kind == "frag" else (55.0 if throw_kind == "impact" else 0.0))
+
+
+## 投掷路径检查：出手点正前方 2.4 米内有实墙/整面掩体就算堵住。
+## 只看眼睛高度的一条水平射线——半高沙袋/矮墙不会挡（那种情况正好该抛过去），
+## 挡住的只有"面朝墙壁往里扔"这一种。
+func _throw_path_blocked() -> bool:
+	var eye := global_position + Vector3(0, 1.4, 0)
+	var flat := _aim_pos() - eye
+	flat.y = 0.0
+	if flat.length() < 0.5:
+		return false
+	var query := PhysicsRayQueryParameters3D.create(eye, eye + flat.normalized() * 2.4, 1)
+	query.exclude = [get_rid()]
+	return not get_world_3d().direct_space_state.intersect_ray(query).is_empty()
 
 
 ## 突入前先甩一颗闪光：掩护手架好枪、主攻手还在门外时，把房间里的玩家先致盲。
@@ -3258,44 +3769,31 @@ func build_proxy_visual(root: Node3D, type_def: Dictionary) -> Dictionary:
 	}
 
 
-## 程序化世界模型步枪：机匣、枪管、护木、枪托、弹匣、握把。
-## 枪和双手都挂在 UpperBody 下，lean/peek 时整体跟随；枪口 Marker 放在枪管前端。
+## 世界模型步枪：直接用第一人称那套程序化几何，瞄具也跟着 def 变化。
+## 枪和双手都挂在 UpperBody 下，lean/peek 时整体跟随；枪口/握点都用模型里的 Marker。
 func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
-		gear_mat: Material, skin_mat: Material) -> void:
-	var metal_mat := _cached_material("gun_metal", Color(0.12, 0.12, 0.13), 0.55, 0.4)
-
-	var gun := Node3D.new()
-	gun.name = "Gun"
+		_gear_mat: Material, skin_mat: Material) -> void:
+	var weapon_id := WorldWeaponScript.weapon_id_for_kind(kind)
+	var gun := WorldWeaponScript.build(weapon_id, "", length)
 	# 枪托后端顶到胸口前沿（-0.12），枪身从胸前偏右伸出，枪口朝 -Z。
 	gun.position = Vector3(0.15, 0.02, -0.12 - length * 0.4)
 	gun.rotation.x = 0.05
 	upper.add_child(gun)
 
-	var rec_len := length * 0.30
-	# 机匣
-	_part(gun, Vector3.ZERO, Vector3(0.07, 0.11, rec_len), metal_mat)
-	# 枪管：从机匣前缘伸到 -0.60L
-	_part(gun, Vector3(0, 0.012, -length * 0.375), Vector3(0.035, 0.035, length * 0.45), metal_mat)
-	# 护木包住枪管后半段，给左手一个真实握点
-	_part(gun, Vector3(0, 0.005, -length * 0.27), Vector3(0.06, 0.075, length * 0.25), gear_mat)
-	# 枪托
-	_part(gun, Vector3(0, -0.005, length * 0.275), Vector3(0.055, 0.095, length * 0.25), gear_mat)
-	# 弹匣略向前倾、握把向后倾，避免像两根直棍
-	_part_rot(gun, Vector3(0, -0.13, -length * 0.02),
-		Vector3(0.045, 0.17, 0.065), metal_mat, Vector3(0.14, 0, 0))
-	_part_rot(gun, Vector3(0, -0.115, length * 0.10),
-		Vector3(0.045, 0.13, 0.05), gear_mat, Vector3(-0.22, 0, 0))
+	_muzzle_marker = gun.find_child("Muzzle", true, false) as Marker3D
+	if _muzzle_marker == null:
+		_muzzle_marker = Marker3D.new()
+		_muzzle_marker.name = "MuzzleFallback"
+		_muzzle_marker.position = Vector3(0, 0.012, -length * 0.60)
+		gun.add_child(_muzzle_marker)
 
-	var muzzle := Marker3D.new()
-	muzzle.name = "Muzzle"
-	muzzle.position = Vector3(0, 0.012, -length * 0.60)
-	gun.add_child(muzzle)
-	_muzzle_marker = muzzle
-
-	# 手的位置在枪的局部坐标里算：枪怎么摆，手臂就自动连到握把/护木。
-	var grip_hand: Vector3 = gun.transform * Vector3(0, -0.10, length * 0.10)
-	# 前握把取护木后段（-0.18L）：左臂 0.56 米，握点再往前就够不到了。
-	var guard_hand: Vector3 = gun.transform * Vector3(0, -0.055, -length * 0.18)
+	# 手的位置取模型上的真实握点，换枪/换镜后不会脱把。
+	var rear := gun.find_child("GripRear", true, false) as Marker3D
+	var front := gun.find_child("GripFront", true, false) as Marker3D
+	var grip_hand: Vector3 = gun.transform * (
+		rear.position if rear != null else Vector3(0, -0.10, length * 0.10))
+	var guard_hand: Vector3 = gun.transform * (
+		front.position if front != null else Vector3(0, -0.055, -length * 0.18))
 	var right_shoulder := HM_SHOULDER
 	var left_shoulder := Vector3(-HM_SHOULDER.x, HM_SHOULDER.y, HM_SHOULDER.z)
 	var right_elbow := _solve_elbow(right_shoulder, grip_hand, HM_UPPER_ARM, HM_FOREARM, 1.0)
@@ -3451,6 +3949,19 @@ func _build_boss_gun(upper: Node3D, length: float, gear_mat: Material,
 		Vector3(0.045, 0.1, 0.055), gear_mat, Vector3(-0.15, 0, 0))
 	_part_rot(gun, Vector3(0, -0.115, L * 0.08),
 		Vector3(0.045, 0.12, 0.05), gear_mat, Vector3(-0.22, 0, 0))
+
+	# 瞄具也跟着配件走：倍镜是长镜筒，红点/全息是短镜座，
+	# 远处一眼能看出 Boss 装了什么，而不是所有枪顶上都光秃秃。
+	var optic_id := GameState.get_attachment("m249", "optic")
+	if optic_id == "":
+		optic_id = "reddot_tube"
+	var optic_kind := String(Optics.by_id(optic_id).get("kind", "reflex"))
+	if optic_kind == "scope":
+		_part(gun, Vector3(0, 0.095, -L * 0.02), Vector3(0.045, 0.045, L * 0.30), dark_mat)
+		_part(gun, Vector3(0, 0.095, -L * 0.17), Vector3(0.065, 0.065, 0.022), metal_mat)
+	else:
+		_part(gun, Vector3(0, 0.068, 0.01), Vector3(0.05, 0.022, 0.075), dark_mat)
+		_part(gun, Vector3(0, 0.092, 0.01), Vector3(0.046, 0.046, 0.058), dark_mat)
 
 	var muzzle := Marker3D.new()
 	muzzle.name = "Muzzle"
@@ -3673,6 +4184,8 @@ func _update_walk_animation(delta: float) -> void:
 	var speed := Vector2(velocity.x, velocity.z).length()
 	if speed > 0.4:
 		_walk_phase += delta * (3.0 + speed * 1.6)
+	# 站定也必须调用：骨架内部会把摆幅平滑收回。以前只在 speed>0.4 时调用，
+	# 敌人一停就定格在迈步中间，腿像被按了暂停。
 	rig.animate_locomotion(delta, speed, _walk_phase)
 
 
@@ -3818,8 +4331,8 @@ func _limb_box(parent: Node3D, from: Vector3, to: Vector3, cross_size: float,
 func _update_visual_lod(dist_sq: float) -> void:
 	if body_root == null:
 		return
-	# 被玩家看着就必须画出来：80 米外不渲染的前提是「玩家看不见」。
-	var hide := (not _observed) and dist_sq > 6400.0 and GameState.optic_device == ""
+	# 80 米外不渲染模型；这是纯渲染距离 LOD，不再跟"玩家有没有看向自己"挂钩。
+	var hide := dist_sq > 6400.0 and GameState.optic_device == ""
 	if hide == _visual_hidden:
 		# 缓存命中也要保证状态一致（_die 等路径直接改过 visible）。
 		if body_root.visible == hide:
@@ -4176,11 +4689,12 @@ func _muzzle_flash() -> void:
 
 
 func _predicted_player_pos() -> Vector3:
-	# 追击预判：按玩家当前速度提前 0.4 秒取点。
-	if player == null:
+	# 追击预判：按目标当前速度提前 0.4 秒取点。
+	var body := _live_target_body()
+	if body == null:
 		return last_seen_pos
-	var v := player.velocity
-	var p := player.global_position + Vector3(v.x, 0.0, v.z) * 0.4
+	var v := _target_velocity()
+	var p := body.global_position + Vector3(v.x, 0.0, v.z) * 0.4
 	p.y = 0.1
 	return p
 
@@ -4193,6 +4707,7 @@ func _move_to(target: Vector3, speed: float, delta: float, face_override = null)
 	# 队友刚倒下时短暂加速，尽快重新占位。
 	if _death_react_timer > 0.0:
 		speed *= 1.3
+	_nav_want_speed = speed
 	# 目标几乎没变就不重新寻路：Godot 的 set_target_position 每次都会重算路径，
 	# 15 个敌人每个物理帧都请求一次是最大的 CPU 黑洞之一。
 	if _nav_target == Vector3.INF or _nav_target.distance_to(target) > 0.9:
@@ -4206,8 +4721,18 @@ func _move_to(target: Vector3, speed: float, delta: float, face_override = null)
 
 	if dir.length() > 0.15:
 		var wish := dir.normalized()
+		# 卡墙脱困：朝侧向偏一大截，绕开顶着的墙角/家具，而不是继续往里推。
+		if _unstick_timer > 0.0:
+			wish = (wish * 0.35 + _unstick_dir * 0.65).normalized()
 		velocity.x = move_toward(velocity.x, wish.x * speed, speed * 10.0 * delta)
 		velocity.z = move_toward(velocity.z, wish.z * speed, speed * 10.0 * delta)
+		# 交战时保持朝敌，移动中也能随时开火；后撤时用 face_override 锁定玩家。
+		if face_override != null:
+			_face_toward(face_override, delta)
+		elif state == State.COMBAT and player != null:
+			_face_toward(_aim_pos(), delta)
+		else:
+			_face_toward(next, delta)
 		# 交战时保持朝敌，移动中也能随时开火；后撤时用 face_override 锁定玩家。
 		if face_override != null:
 			_face_toward(face_override, delta)
@@ -4257,13 +4782,36 @@ func _apply_gravity(delta: float) -> void:
 
 
 func _check_stuck(delta: float) -> void:
-	if velocity.length() < 0.3 and state != State.DEAD:
+	# 只有"想走却走不动"才算卡住：站定对射时速度本来就该归零，
+	# 旧版把它也计成卡住，于是对射中会莫名切巡逻点，真正的卡墙反而没人管。
+	var speed := Vector2(velocity.x, velocity.z).length()
+	if _nav_want_speed > 0.6 and speed < 0.6:
 		_stuck_timer += delta
-		if _stuck_timer > 1.2:
-			patrol_index = (patrol_index + 1) % maxi(patrol_points.size(), 1)
+		if _stuck_timer >= 0.6:
 			_stuck_timer = 0.0
+			_break_free()
 	else:
 		_stuck_timer = 0.0
+
+
+## 脱困：强制重新寻路 + 朝侧向让一步。
+## _move_to 对 1 米内的目标做去重，卡在墙角时目标没变就永远不会重算路径，
+## 结果是对着墙一直推。这里把缓存作废，并在接下来 0.45 秒里斜着走。
+func _break_free() -> void:
+	_nav_target = Vector3.INF
+	var side := 1.0 if (get_instance_id() % 2) == 0 else -1.0
+	var lateral := global_basis.x * side
+	lateral.y = 0.0
+	if lateral.length() < 0.1:
+		lateral = Vector3(1.0, 0.0, 0.0)
+	_unstick_dir = lateral.normalized()
+	_unstick_timer = 0.45
+	# 多半是掩体点落在不可达的地方，顺手重挑一次，别一直往那个点撞。
+	if state == State.COMBAT:
+		_cover_timer = 0.0
+	elif not patrol_points.is_empty():
+		# 巡逻点走不到（被家具堵死/在楼里）：换下一个，别在原地推墙。
+		patrol_index = (patrol_index + 1) % patrol_points.size()
 
 
 func _face_toward(target: Vector3, delta: float) -> void:
@@ -4442,6 +4990,8 @@ func _spawn_loot_box(id: String, amount: int, side: float) -> void:
 
 
 func _die() -> void:
+	# 先收掉后台决策任务，避免节点退场时 WorkerThreadPool 里留下没人 join 的任务。
+	_wait_ai_jobs()
 	# 主机负责广播；客户端本地 _die() 不是 server，不会回环。
 	if Net.online() and multiplayer.is_server():
 		rpc("_net_die")
@@ -4470,12 +5020,16 @@ func _die() -> void:
 	if squad:
 		squad.on_enemy_died(self)
 	# 只有主机结算：客户端的 _die() 是收到广播后本地播放死亡，重复计数会双倍给钱。
-	if multiplayer.is_server():
+	if multiplayer.is_server() and not has_meta("campaign_ally_kill"):
 		# 每日任务「清空召唤支援」：Boss 二阶段召来的兵带 support_of 血统标记，
 		# 普通兵没有这个 meta，所以不会混进来。
 		if has_meta("support_of"):
 			GameState.daily.report("boss_adds", 1, GameState._daily_ctx())
 		GameState.on_enemy_killed(kind, global_position, int(get_instance_id()))
+
+
+func _exit_tree() -> void:
+	_wait_ai_jobs()
 
 
 func is_dead() -> bool:

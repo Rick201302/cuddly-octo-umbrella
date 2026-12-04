@@ -124,13 +124,15 @@ const MAG_LABELS := {
 
 # ---- 护甲系统 2.0（玩家用）----
 # 防弹衣只是载体，本身不挡弹；真正挡弹的是 plate_parts 里装的插板。
+# 插板按部位管理：同一部位可以叠多块（容量见 Items.PLATE_PART_CAPS），
+# plate_parts 里一块板占一项，重复出现即代表该部位叠了几块。
 # 所有已装插板共用同一材质与等级，避免每块板单独配置太复杂。
 var carrier_id := "carrier_none"
 var plate_material := "ceramic"
 var plate_level := 3
 var plate_parts: Array[String] = []
-## 插板耐久：键是精确部位（chest/back/...），值 0~100。
-## 100~1 防护相同，归零后该部位不再参与 covers/level_for。
+## 插板耐久：键是槽位 "部位#序号"（如 chest#0、chest#1），值 0~100。
+## 100~1 防护相同，归零后该块板报废；同一部位全部报废才彻底失去防护。
 var plate_durability: Dictionary = {}
 var helmet_id := "helmet_none"
 var mask_id := "mask_none"
@@ -152,9 +154,86 @@ var ammo_type := "ammo_556_m855"
 
 ## 玩家武器链路只传 torso/head/legs/arms 这类粗部位，敌人链路才传 chest/back。
 ## 这两组别名必须映射到同一批插板，否则 PVP 里护甲会被整条绕过。
-const TORSO_PLATE_PARTS := ["chest", "back", "left_side", "right_side", "shoulders", "groin"]
+## 肩部拆成左右之后，"torso" 仍然覆盖全部七块躯干部位。
+const TORSO_PLATE_PARTS := [
+	"chest", "abdomen", "back", "left_side", "right_side",
+	"left_shoulder", "right_shoulder",
+]
 const ARM_PLATE_PARTS := ["upper_arms"]
 const LEG_PLATE_PARTS := ["thighs", "knees"]
+
+## 旧存档 / 敌人护甲部位 → 新分部位体系。旧档里的 shoulders / groin
+## 没有对应的独立容量，分别折算到胸口与腹部，不会凭空丢防护。
+const LEGACY_PART_ALIASES := {
+	"shoulders": "chest",
+	"groin": "abdomen",
+}
+
+
+## 部位槽位键：一块板一个键，同部位按插入顺序编号。
+static func plate_slot_key(part: String, index: int) -> String:
+	return "%s#%d" % [part, index]
+
+
+## 该部位按顺序的第几块板还剩多少耐久（0 表示已报废）。
+## 耐久上限由材质与等级决定，见 Items.plate_max_hp()。
+func plate_slot_hp(part: String, index: int) -> float:
+	var cap := plate_max_hp()
+	return clampf(float(plate_durability.get(plate_slot_key(part, index), cap)), 0.0, cap)
+
+
+## 一块插板的耐久上限（当前型号，全身统一）。
+func plate_max_hp() -> float:
+	return Items.plate_max_hp(plate_material, plate_level)
+
+
+## 该部位现存几块插板（含已报废的，报废板仍占重量，要卸下才轻）。
+func part_count(part: String) -> int:
+	var total := 0
+	for p in plate_parts:
+		if p == part:
+			total += 1
+	return total
+
+
+## 该部位最多能挂几块，数据在 Items.PLATE_PART_CAPS。
+func part_capacity(part: String) -> int:
+	return Items.plate_part_capacity(part)
+
+
+## 该部位是否还有至少一块完好插板：只有这时才参与挡弹。
+func part_live(part: String) -> bool:
+	for i in part_count(part):
+		if plate_slot_hp(part, i) > 0.0:
+			return true
+	return false
+
+
+## 该部位几块板还完好，界面显示 "2/4" 用。
+func part_intact(part: String) -> int:
+	var total := 0
+	for i in part_count(part):
+		if plate_slot_hp(part, i) > 0.0:
+			total += 1
+	return total
+
+
+## 该部位剩余耐久最高的一块（未受击时就是满耐久）。
+func part_hp(part: String) -> float:
+	var best := 0.0
+	for i in part_count(part):
+		best = maxf(best, plate_slot_hp(part, i))
+	return best
+
+
+## 该部位一块板的耐久上限，界面显示 "87/130" 用。
+func part_max_hp(part: String) -> float:
+	return plate_max_hp()
+
+
+## 全身插板总数，计价与负重都用它。
+func total_plate_count() -> int:
+	return plate_parts.size()
 
 
 func covers(part: String) -> bool:
@@ -175,26 +254,34 @@ func covers(part: String) -> bool:
 		return _plate_covers_any(ARM_PLATE_PARTS)
 	if part == "legs":
 		return _plate_covers_any(LEG_PLATE_PARTS)
-	# 精确部位（chest/back/thighs...）走原来的逐项判断。
+	# 精确部位（chest/abdomen/back/left_shoulder...）走分部位判断。
 	if not plate_parts.is_empty():
-		return part in plate_parts and plate_hp(part) > 0.0
+		return part_live(part)
 	# 敌人 / 旧存档：armor_level 表示护甲强度，armor_parts 表示覆盖部位。
 	if armor_level <= 0:
 		return false
-	return part in armor_parts
+	if part in armor_parts:
+		return true
+	# 新部位名落到旧 armor_parts 的别名上（敌人仍写 shoulders / groin）。
+	var alias := String(LEGACY_PART_ALIASES.get(part, ""))
+	return alias != "" and alias in armor_parts
 
 
 ## 任一指定插板部位是否被覆盖。新系统看 plate_parts，旧存档退回 armor_parts。
 func _plate_covers_any(parts: Array) -> bool:
 	if not plate_parts.is_empty():
 		for p in parts:
-			if p in plate_parts and plate_hp(String(p)) > 0.0:
+			if part_live(String(p)):
 				return true
 		return false
 	if armor_level <= 0:
 		return false
 	for p in parts:
-		if p in armor_parts:
+		var key := String(p)
+		if key in armor_parts:
+			return true
+		var alias := String(LEGACY_PART_ALIASES.get(key, ""))
+		if alias != "" and alias in armor_parts:
 			return true
 	return false
 
@@ -208,18 +295,18 @@ func _helmet_any_part() -> bool:
 	return helmet_level > 0 and not helmet_parts.is_empty()
 
 
-## 单块插板耐久。没有记录的按满耐久处理（旧存档/刚装上的板）。
+## 兼容旧调用：该部位最好的那块插板的耐久（没有板返回 0）。
 func plate_hp(part: String) -> float:
-	return clampf(float(plate_durability.get(part, 100.0)), 0.0, 100.0)
+	return part_hp(part)
 
 
 func plate_broken(part: String) -> bool:
-	return part in plate_parts and plate_hp(part) <= 0.0
+	return part_count(part) > 0 and not part_live(part)
 
 
 ## 把粗部位或精确部位解析成一块还有耐久的插板部位。
 func plate_part_for_hit(part: String) -> String:
-	if part in plate_parts and plate_hp(part) > 0.0:
+	if part_live(part):
 		return part
 	var candidates: Array = []
 	match part:
@@ -230,12 +317,22 @@ func plate_part_for_hit(part: String) -> String:
 		"legs":
 			candidates = LEG_PLATE_PARTS
 	for p in candidates:
-		if p in plate_parts and plate_hp(String(p)) > 0.0:
+		if part_live(String(p)):
 			return String(p)
 	return ""
 
 
-## 挡下一发后扣耐久；面罩记一次裂痕。插板归零只影响该部位。
+## 该部位最外层还没报废的板子编号；-1 表示该部位已经没板可挡。
+## 叠板按"从外到内"逐块吃伤害：第一块打穿才轮到第二块。
+func _outer_slot_index(part: String) -> int:
+	for i in part_count(part):
+		if plate_slot_hp(part, i) > 0.0:
+			return i
+	return -1
+
+
+## 挡下一发后扣耐久；面罩记一次裂痕。插板归零只影响那块板，
+## 同一部位还有别的板时该部位继续有防护。
 const PLATE_HIT_LOSS := 20.0
 
 
@@ -248,9 +345,13 @@ func register_block(cover_part: String, amount: float) -> void:
 	var plate_part := plate_part_for_hit(cover_part)
 	if plate_part == "":
 		return
-	var loss := maxf(8.0, minf(35.0, amount * 0.35))
-	plate_durability[plate_part] = maxf(0.0, plate_hp(plate_part) - loss)
-	if plate_hp(plate_part) <= 0.0:
+	var index := _outer_slot_index(plate_part)
+	if index < 0:
+		return
+	var loss := maxf(8.0, minf(35.0, amount * 0.35)) * Items.plate_wear(plate_material)
+	var key := plate_slot_key(plate_part, index)
+	plate_durability[key] = maxf(0.0, plate_slot_hp(plate_part, index) - loss)
+	if plate_slot_hp(plate_part, index) <= 0.0:
 		refresh_legacy_mirrors()
 
 
@@ -268,8 +369,11 @@ func mask_crack_stage() -> int:
 ## 新一局/重新部署时把插板和面罩恢复到完好。
 func reset_durability() -> void:
 	plate_durability.clear()
+	var counts: Dictionary = {}
 	for part in plate_parts:
-		plate_durability[part] = 100.0
+		var index := int(counts.get(part, 0))
+		counts[part] = index + 1
+		plate_durability[plate_slot_key(part, index)] = plate_max_hp()
 	mask_hits = 0
 	refresh_legacy_mirrors()
 
@@ -310,7 +414,7 @@ func level_for(part: String) -> Variant:
 			return {"kind": "plate", "material": plate_material, "level": plate_level}
 		return {"kind": "plate", "material": plate_material, "level": 0}
 	if not plate_parts.is_empty():
-		if part in plate_parts and plate_hp(part) > 0.0:
+		if part_live(part):
 			return {"kind": "plate", "material": plate_material, "level": plate_level}
 		return {"kind": "plate", "material": plate_material, "level": 0}
 	return armor_level
@@ -357,12 +461,19 @@ static func _ammo_armor_pen(ammo_id: String) -> float:
 ## 头盔、胸挂、防弹衣和每一块插板都计入总重，所以多带一块板就实打实变慢。
 const BASE_KIT_WEIGHT := 4.0
 const SPEED_PENALTY_PER_KG := 0.014
+## 冲刺惩罚比走路更陡：重甲可以靠走得动，但很难持续冲刺。
+const SPRINT_PENALTY_PER_KG := 0.022
+## 耐力消耗随负重线性上升（冲刺每秒多掉体力），站定回复另算。
+const STAMINA_DRAIN_PER_KG := 0.02
 const STAMINA_REGEN_PENALTY_PER_KG := 0.015
 const MIN_EQUIP_SPEED := 0.62
+const MIN_EQUIP_SPRINT := 0.5
+const MAX_STAMINA_DRAIN := 1.8
 const MIN_STAMINA_REGEN := 0.5
 
 
 ## 身上装备的总重量（kg）：防弹衣 + 插板 + 头盔 + 胸挂。
+## 每块插板单独计重：同一部位叠 4 块就是 4 份重量。
 func total_weight() -> float:
 	var weight := float(Items.armor_carrier(carrier_id).get("weight", 0.0))
 	weight += float(plate_parts.size()) \
@@ -379,17 +490,30 @@ func total_weight() -> float:
 	return weight
 
 
-## 负重带来的移动速度倍率（1.0 = 无惩罚）。
-## player.gd 已经把它乘到 WALK/SPRINT/CROUCH 速度上，插板数量直接改变它。
+## 插板只计"超出基准"的那部分重量，界面和计算共用同一口径。
+func plate_overweight() -> float:
+	return maxf(0.0, total_weight() - BASE_KIT_WEIGHT)
+
+
+## 负重带来的普通移动速度倍率（1.0 = 无惩罚）。
+## player.gd 已经把它乘到 WALK/CROUCH 速度上，插板数量直接改变它。
 func armor_penalty() -> float:
-	var extra := maxf(0.0, total_weight() - BASE_KIT_WEIGHT)
-	return clampf(1.0 - extra * SPEED_PENALTY_PER_KG, MIN_EQUIP_SPEED, 1.0)
+	return clampf(1.0 - plate_overweight() * SPEED_PENALTY_PER_KG, MIN_EQUIP_SPEED, 1.0)
+
+
+## 负重带来的冲刺速度倍率。比走路更陡：插板堆满时冲刺损失最明显。
+func sprint_penalty() -> float:
+	return clampf(1.0 - plate_overweight() * SPRINT_PENALTY_PER_KG, MIN_EQUIP_SPRINT, 1.0)
+
+
+## 负重带来的冲刺耐力消耗倍率（>1 = 更快掉体力）。
+func stamina_drain_mult() -> float:
+	return clampf(1.0 + plate_overweight() * STAMINA_DRAIN_PER_KG, 1.0, MAX_STAMINA_DRAIN)
 
 
 ## 负重带来的体力回复倍率。player.gd 在 _update_stamina() 里乘上它。
 func stamina_regen_mult() -> float:
-	var extra := maxf(0.0, total_weight() - BASE_KIT_WEIGHT)
-	return clampf(1.0 - extra * STAMINA_REGEN_PENALTY_PER_KG, MIN_STAMINA_REGEN, 1.0)
+	return clampf(1.0 - plate_overweight() * STAMINA_REGEN_PENALTY_PER_KG, MIN_STAMINA_REGEN, 1.0)
 
 
 # ================================================================ 护甲配置接口
@@ -399,21 +523,80 @@ func max_magazines() -> int:
 	return Items.rig_max_magazines(rig_id)
 
 
-## 当前载体允许安装插板的部位。
+## 当前载体允许安装插板的部位，顺序固定（见 Items.PLATE_PART_ORDER）。
 func plate_slots() -> Array[String]:
-	var out: Array[String] = []
-	var carrier := Items.armor_carrier(carrier_id)
-	var raw_parts: Variant = carrier.get("parts", [])
-	if typeof(raw_parts) != TYPE_ARRAY:
-		return out
-	for raw_part in raw_parts:
-		out.append(String(raw_part))
-	return out
+	return Items.carrier_parts(carrier_id)
 
 
-## 当前载体最多能装几块插板。
+## 当前载体所有部位的插板总容量（各部位上限之和，不是必须装满）。
 func max_plates() -> int:
-	return int(Items.armor_carrier(carrier_id).get("max_plates", 0))
+	return Items.carrier_capacity(carrier_id)
+
+
+## 该部位还能不能再塞一块：必须在载体部位里，且没到分部位上限。
+func can_add_plate(part: String) -> bool:
+	if not part in plate_slots():
+		return false
+	return part_count(part) < part_capacity(part)
+
+
+## 装一块板到指定部位。部位不对或已满返回 false。
+func add_plate(part: String) -> bool:
+	if not can_add_plate(part):
+		return false
+	var index := part_count(part)
+	plate_parts.append(part)
+	plate_durability[plate_slot_key(part, index)] = plate_max_hp()
+	refresh_legacy_mirrors()
+	return true
+
+
+## 从指定部位卸一块板。优先卸已经打废的板，其次是最后装上的那块。
+func remove_plate(part: String) -> bool:
+	var index := part_count(part) - 1
+	if index < 0:
+		return false
+	for i in part_count(part):
+		if plate_slot_hp(part, i) <= 0.0:
+			index = i
+			break
+	_erase_plate_at(part, index)
+	refresh_legacy_mirrors()
+	return true
+
+
+## 清空指定部位的插板。
+func clear_part(part: String) -> void:
+	while part_count(part) > 0:
+		_erase_plate_at(part, part_count(part) - 1)
+	refresh_legacy_mirrors()
+
+
+## 删除第 index 块板，并把后面几块的耐久记录跟着往前挪，保证键和实物对得上。
+func _erase_plate_at(part: String, index: int) -> void:
+	var target := part_count(part) - 1
+	var seen := -1
+	for i in plate_parts.size():
+		if plate_parts[i] != part:
+			continue
+		seen += 1
+		if seen == index:
+			target = i
+			break
+	if target < 0:
+		return
+	plate_parts.remove_at(target)
+	var total := part_count(part)
+	var clean: Dictionary = {}
+	for i in total:
+		var old_key := plate_slot_key(part, i if i < index else i + 1)
+		clean[plate_slot_key(part, i)] = clampf(
+			float(plate_durability.get(old_key, plate_max_hp())), 0.0, plate_max_hp())
+	for key in plate_durability.keys():
+		if String(key).begins_with(part + "#"):
+			plate_durability.erase(key)
+	for key in clean:
+		plate_durability[key] = clean[key]
 
 
 ## 换防弹衣载体。装不下的插板会被裁掉，换回无防弹衣时清空插板。
@@ -428,46 +611,66 @@ func set_carrier(id: String) -> void:
 	refresh_legacy_mirrors()
 
 
-## 设置插板材质（所有已装插板共用）。
+## 设置插板材质（所有已装插板共用）。换材质等于换整套板：
+## 已装板按耐久百分比折算到新上限，避免陶瓷 120/130 换成钢制后依然按 120 算。
 func set_plate_material(id: String) -> void:
 	if Items.plate_material(id).is_empty():
 		return
+	var old_max := plate_max_hp()
 	plate_material = id
+	_rescale_durability(old_max)
 	refresh_legacy_mirrors()
 
 
-## 设置插板等级（1-4，所有已装插板共用）。
+## 设置插板等级（1-4，所有已装插板共用）。等级越高板越厚，耐久上限也越高。
 func set_plate_level(level: int) -> void:
 	if Items.plate_level(clampi(level, 1, 4)).is_empty():
 		return
+	var old_max := plate_max_hp()
 	plate_level = clampi(level, 1, 4)
+	_rescale_durability(old_max)
 	refresh_legacy_mirrors()
 
 
-## 一次写入整组插板部位。超出载体槽位/数量的部分会被 sanitize 裁掉。
+## 换型号后按比例改写每块板的耐久，保留"打残了多少"的相对状态。
+func _rescale_durability(old_max: float) -> void:
+	var new_max := plate_max_hp()
+	if is_equal_approx(old_max, new_max) or old_max <= 0.0:
+		return
+	for part in plate_parts:
+		for i in part_count(part):
+			var key := plate_slot_key(part, i)
+			if not plate_durability.has(key):
+				continue
+			var ratio := clampf(float(plate_durability[key]) / old_max, 0.0, 1.0)
+			plate_durability[key] = ratio * new_max
+
+
+## 一次写入整组插板部位。允许重复（同部位多块），超出分部位容量的部分
+## 由 sanitize 裁掉；旧存档的 shoulders / groin 会自动折算到胸口 / 腹部。
 func set_plate_parts(parts: Array[String]) -> void:
 	plate_parts.clear()
 	for part in parts:
-		plate_parts.append(part)
+		plate_parts.append(String(part))
 	refresh_legacy_mirrors()
 
 
-## 装上/卸下一块部位插板。不在载体可选部位或已满时忽略。
+## 装上/卸下一块部位插板。已装过就卸一块，否则尝试装一块。
 func toggle_plate_part(part: String) -> void:
-	if part in plate_parts:
-		plate_parts.erase(part)
-	elif part in plate_slots() and plate_parts.size() < max_plates():
-		plate_parts.append(part)
-	refresh_legacy_mirrors()
+	if part_count(part) > 0:
+		remove_plate(part)
+		return
+	add_plate(part)
 
 
-## 按载体部位顺序装满足量的插板（暂停菜单快速切换载体时用）。
+## 每个可挂板的部位各装一块（暂停菜单快速切换载体时用）。
+## 不按容量堆满：堆满是玩家自己权衡重量后的决定，不能替他做。
 func fill_plates() -> void:
 	plate_parts.clear()
+	plate_durability.clear()
 	for part in plate_slots():
-		if plate_parts.size() >= max_plates():
-			break
 		plate_parts.append(part)
+		plate_durability[plate_slot_key(part, 0)] = plate_max_hp()
 	refresh_legacy_mirrors()
 
 
@@ -504,13 +707,19 @@ func set_rig(id: String) -> void:
 	rig_id = id
 
 
-## 校验字段并裁剪 plate_parts：只能是载体部位、数量不超过 max_plates、无重复。
+## 校验字段并裁剪 plate_parts：
+## - 只能是载体开放的部位，每个部位不超过 Items.PLATE_PART_CAPS 的上限；
+## - 旧存档的 shoulders / groin 折算成 chest / abdomen；
+## - 耐久按 "部位#序号" 重建，旧格式（只写部位名）的耐久挪到该部位第一块。
 func sanitize() -> void:
 	if Items.armor_carrier(carrier_id).is_empty():
 		carrier_id = "carrier_none"
 	# 直接写 plate_parts、没设载体时按部位反推载体，避免静默丢配置。
 	if carrier_id == "carrier_none" and not plate_parts.is_empty():
-		carrier_id = Items.carrier_for_parts(plate_parts)
+		var normalized_pre: Array[String] = []
+		for raw in plate_parts:
+			normalized_pre.append(_normalize_part(String(raw)))
+		carrier_id = Items.carrier_for_parts(normalized_pre)
 	if Items.plate_material(plate_material).is_empty():
 		plate_material = "ceramic"
 	plate_level = clampi(plate_level, 1, 4)
@@ -523,23 +732,40 @@ func sanitize() -> void:
 	if Items.rig(rig_id).is_empty():
 		rig_id = "rig_light"
 	var slots := plate_slots()
+	var counts: Dictionary = {}
 	var kept: Array[String] = []
-	for part in plate_parts:
-		if not part in slots or part in kept:
+	for raw in plate_parts:
+		var part := _normalize_part(String(raw))
+		if part == "" or not part in slots:
 			continue
-		if kept.size() >= max_plates():
-			break
+		var used := int(counts.get(part, 0))
+		if used >= part_capacity(part):
+			continue
+		counts[part] = used + 1
 		kept.append(part)
 	plate_parts.clear()
 	for part in kept:
 		plate_parts.append(part)
-	if max_plates() <= 0:
-		plate_parts.clear()
-	# 耐久只保留仍在身上的板；新板默认满耐久，旧记录 clamp 到 0~100。
-	var clean_durability: Dictionary = {}
+	# 耐久按块重建：旧键（只写部位名）优先给第一块，其余默认满耐久。
+	var old := plate_durability
+	var clean: Dictionary = {}
+	var index_of: Dictionary = {}
 	for part in plate_parts:
-		clean_durability[part] = clampf(float(plate_durability.get(part, 100.0)), 0.0, 100.0)
-	plate_durability = clean_durability
+		var index := int(index_of.get(part, 0))
+		index_of[part] = index + 1
+		var key := plate_slot_key(part, index)
+		var fallback := plate_max_hp()
+		if index == 0 and old.has(part):
+			fallback = float(old[part])
+		clean[key] = clampf(float(old.get(key, fallback)), 0.0, plate_max_hp())
+	plate_durability = clean
+
+
+## 旧部位名 → 新分部位 id。未知部位返回空串。
+static func _normalize_part(part: String) -> String:
+	if Items.PLATE_PART_CAPS.has(part):
+		return part
+	return String(LEGACY_PART_ALIASES.get(part, ""))
 
 
 ## 把新字段同步到旧字段（plate_id / armor_level / armor_parts / helmet_*）。
@@ -548,9 +774,10 @@ func sanitize() -> void:
 func refresh_legacy_mirrors() -> void:
 	sanitize()
 	armor_parts.clear()
-	for part in plate_parts:
+	for part in plate_slots():
 		# 碎板不再显示在护甲模型/旧镜像里；耐久 1 仍然算有效。
-		if plate_hp(part) > 0.0:
+		# 同一部位多块板只写一次：旧模型是"部位有没有板"，不是"几块板"。
+		if part_live(part):
 			armor_parts.append(part)
 	if armor_parts.is_empty() or max_plates() <= 0:
 		armor_level = 0
@@ -634,16 +861,19 @@ static func resolve_part(hit_pos: Vector3, target: Node3D) -> String:
 	if y > 0.9:
 		if lateral > 0.22:
 			return "upper_arms"
-		if forward > 0.1:
-			return "chest"
-		if forward < -0.1:
+		# 肩线（锁骨到肩峰这一段）单独给左右肩板判定。
+		if y > 1.30 and lateral > 0.10:
+			return "left_shoulder" if signed_x < 0.0 else "right_shoulder"
+		# 正面按高度分上下：胸口（有 4 个板位）在上，腹部（2 个板位）在下。
+		if forward > 0.08:
+			return "chest" if y > 1.16 else "abdomen"
+		if forward < -0.08:
 			return "back"
-		# 躯干两侧：给突击/重型载体的侧板一个可命中的部位。
+		# 躯干两侧：给侧板一个可命中的部位。
 		if lateral > 0.10:
-			if signed_x < 0.0:
-				return "left_side"
-			return "right_side"
-		return "shoulders"
+			return "left_side" if signed_x < 0.0 else "right_side"
+		# 正中侧缘（腋下夹缝）：按高度归到胸口或腹部，不让子弹打空。
+		return "chest" if y > 1.16 else "abdomen"
 
 	if y > 0.55:
 		return "thighs"

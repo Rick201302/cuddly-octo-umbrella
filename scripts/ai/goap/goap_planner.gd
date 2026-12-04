@@ -4,7 +4,11 @@ class_name GoapPlanner
 ## 动作规模很小（<10），状态键都是 bool，状态空间可控，用 Dijkstra + 去重即可。
 
 
-static func plan(current: Dictionary, goal: Dictionary, actions: Array) -> Array:
+## 单目标规划：返回动作序列（GoapAction 数组），无解返回空数组。
+## cost_scale 按动作名给成本倍率（缺省 1.0）。让同一套动作表在不同局势下算不同的账，
+## 又不必每次重规划都重建动作对象——动作表是静态缓存，重建等于每帧造垃圾。
+static func plan(current: Dictionary, goal: Dictionary, actions: Array,
+		cost_scale: Dictionary = {}) -> Array:
 	var open: Array = [{"state": current, "plan": [], "cost": 0.0}]
 	var seen: Dictionary = {}
 
@@ -29,15 +33,39 @@ static func plan(current: Dictionary, goal: Dictionary, actions: Array) -> Array
 				continue
 			var next_state: Dictionary = action.apply(node["state"])
 			var next_key := _state_key(next_state)
-			if seen.has(next_key) and seen[next_key] <= node["cost"] + action.cost:
+			var step_cost: float = float(action.cost) * float(cost_scale.get(action.name, 1.0))
+			if seen.has(next_key) and seen[next_key] <= node["cost"] + step_cost:
 				continue
 			open.append({
 				"state": next_state,
 				"plan": node["plan"] + [action],
-				"cost": node["cost"] + action.cost,
+				"cost": node["cost"] + step_cost,
 			})
 
 	return []
+
+
+## 多目标规划：每个 goal 各搜一次，取总成本最小的一组。
+## 返回 {"index": 目标下标, "plan": 动作数组, "cost": 总成本}；
+## 全部无解时 index = -1、plan 为空。
+##
+## 权衡就发生在这一层：残血时"撤"便宜、"对枪"贵，所以先撤；但要是场上没有掩体可撤
+## （retreat 的前置不满足），这个目标直接无解，规划器自然落到"打"上，
+## 而不是像单目标那样返回空计划、让执行层掉回巡逻。
+static func plan_best(current: Dictionary, goals: Array, actions: Array,
+		cost_scale: Dictionary = {}) -> Dictionary:
+	var best := {"index": -1, "plan": [], "cost": INF}
+	for i in goals.size():
+		var goal: Dictionary = goals[i]
+		var candidate := plan(current, goal, actions, cost_scale)
+		if candidate.is_empty():
+			continue
+		var total := 0.0
+		for action in candidate:
+			total += float(action.cost) * float(cost_scale.get(action.name, 1.0))
+		if total < float(best["cost"]):
+			best = {"index": i, "plan": candidate, "cost": total}
+	return best
 
 
 static func _satisfies(state: Dictionary, goal: Dictionary) -> bool:

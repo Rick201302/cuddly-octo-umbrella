@@ -140,20 +140,70 @@ func _ready() -> void:
 	else:
 		print("SMOKE: PVP 躯干/头部护甲判定 OK")
 
-	# 插板耐久：打到 0 后 chest 失效，其他部位不受影响。
+	# 插板耐久：材质特化 —— 陶瓷连挡几发就碎，钢制同样的命中还能扛。
 	var dura_lo := Loadout.new()
 	dura_lo.set_carrier("carrier_assault")
-	dura_lo.set_plate_material("steel")
+	dura_lo.set_plate_material("ceramic")
 	dura_lo.set_plate_level(3)
 	dura_lo.set_plate_parts(["chest", "back"])
+	var steel_lo := Loadout.new()
+	steel_lo.set_carrier("carrier_assault")
+	steel_lo.set_plate_material("steel")
+	steel_lo.set_plate_level(3)
+	steel_lo.set_plate_parts(["chest", "back"])
 	for i in 8:
 		dura_lo.register_block("chest", 60.0)
-	var dura_ok: bool = not dura_lo.covers("chest") and dura_lo.covers("back")
+		steel_lo.register_block("chest", 60.0)
+	var dura_ok: bool = not dura_lo.covers("chest") and dura_lo.covers("back") \
+		and steel_lo.covers("chest")
 	if not dura_ok:
-		push_error("SMOKE: 插板耐久归零没有失效 (chest=%.0f)" % dura_lo.plate_hp("chest"))
+		push_error("SMOKE: 插板材质耐久特化异常 (陶瓷=%.0f 钢=%.0f)" % [
+			dura_lo.plate_hp("chest"), steel_lo.plate_hp("chest")])
 		failures += 1
 	else:
-		print("SMOKE: 插板耐久归零 OK")
+		print("SMOKE: 插板材质耐久特化 OK (陶瓷碎 / 钢 %.0f)" % steel_lo.plate_hp("chest"))
+
+	# 分部位插板：同一部位能叠到上限，且只保护自己这个部位。
+	var part_lo := Loadout.new()
+	part_lo.set_carrier("carrier_heavy")
+	part_lo.set_plate_material("ceramic")
+	part_lo.set_plate_level(4)
+	part_lo.set_plate_parts(["chest", "chest", "chest", "chest", "chest",
+		"abdomen", "abdomen", "abdomen"])
+	var part_ok: bool = part_lo.part_count("chest") == 4 \
+		and part_lo.part_count("abdomen") == 2 \
+		and part_lo.covers("chest") and part_lo.covers("abdomen") \
+		and not part_lo.covers("back") and not part_lo.covers("left_shoulder")
+	if not part_ok:
+		push_error("SMOKE: 分部位插板容量/覆盖异常 (胸%d 腹%d 背%s)" % [
+			part_lo.part_count("chest"), part_lo.part_count("abdomen"),
+			str(part_lo.covers("back"))])
+		failures += 1
+	else:
+		print("SMOKE: 分部位插板容量与覆盖 OK (胸 4 / 腹 2)")
+
+	# 分部位叠板：胸 4 块要打 12 次才失效，重量按块数线性增加。
+	var stack_lo := Loadout.new()
+	stack_lo.set_carrier("carrier_heavy")
+	stack_lo.set_plate_material("ceramic")
+	stack_lo.set_plate_level(4)
+	stack_lo.set_plate_parts([] as Array[String])
+	var light_weight := stack_lo.total_weight()
+	var walk_light := stack_lo.armor_penalty()
+	stack_lo.set_plate_parts(["chest", "chest", "chest", "chest"] as Array[String])
+	var hits := 0
+	while stack_lo.covers("chest") and hits < 30:
+		stack_lo.register_block("chest", 100.0)
+		hits += 1
+	var stack_ok: bool = hits == 12 and stack_lo.total_weight() > light_weight + 10.0 \
+		and stack_lo.armor_penalty() < walk_light \
+		and stack_lo.sprint_penalty() < stack_lo.armor_penalty()
+	if not stack_ok:
+		push_error("SMOKE: 叠板耐久/重量异常 (挡弹 %d 次 / 负重 %.1f→%.1f)" % [
+			hits, light_weight, stack_lo.total_weight()])
+		failures += 1
+	else:
+		print("SMOKE: 叠板耐久与负重 OK (4 块胸板挡 12 发 / %.1fkg)" % stack_lo.total_weight())
 
 	# 面罩：挡脸、挡下 4 发后进入 2 级裂痕。
 	var mask_lo := Loadout.new()
@@ -503,6 +553,12 @@ func _ready() -> void:
 		print("SMOKE: 部署费显示口径 OK (M4A1 ¥%d / M14 ¥%d)" % [ar_fee, dmr_fee])
 
 	# 枪管：付费枪管必须能买断并装到步枪上。旧版没有购买入口，所有枪都卡在标准枪管。
+	# F1 全解锁 / 训练场 / 战役下 armory_active() 会直接判为已拥有，没有"购买扣款"这回事。
+	# 冒烟要跑真实购买流程，所以临时关掉，测完在设备购买之后恢复。
+	var saved_unlock_all: bool = GameState.unlock_all
+	var saved_training_range: bool = GameState.training_range
+	GameState.unlock_all = false
+	GameState.training_range = false
 	GameState.credits = maxi(GameState.credits, 2000)
 	var barrel_bought := GameState.buy_item("barrel_long")
 	var barrel_ok: bool = barrel_bought \
@@ -940,6 +996,8 @@ func _ready() -> void:
 		failures += 1
 	else:
 		print("SMOKE: 设备购买 OK (热成像 ¥%d)" % GameState.device_price("thermal"))
+	GameState.unlock_all = saved_unlock_all
+	GameState.training_range = saved_training_range
 
 	# 配装预设：改一个不同的枪，读取后必须回到保存时的选择。
 	var preset_weapons := {"large1": "akm", "large2": "m24", "sidearm": "glock"}
@@ -1354,11 +1412,13 @@ func _ready() -> void:
 		add_child(probe)
 		probe.pick_up()
 		var wear := GameState.player_loadout
-		if wear.carrier_id == "carrier_assault" and wear.plate_parts.size() == 4:
+		# 分部位之后 assault 背心有 5 个部位，自动装板就是 5 块；按数据表算，不写死数字。
+		var expect_plates := Items.carrier_parts("carrier_assault").size()
+		if wear.carrier_id == "carrier_assault" and wear.plate_parts.size() == expect_plates:
 			print("SMOKE: 掉落背心拾取 OK (插板 %d)" % wear.plate_parts.size())
 		else:
-			push_error("SMOKE: 掉落背心拾取失败 (%s / %d 板)" % [
-				wear.carrier_id, wear.plate_parts.size()])
+			push_error("SMOKE: 掉落背心拾取失败 (%s / %d 板，期望 %d)" % [
+				wear.carrier_id, wear.plate_parts.size(), expect_plates])
 			failures += 1
 
 	# 敌人阵亡掉落：每个兵种必须掉一把枪和配套弹药，且弹药箱可以整叠拾取。
@@ -1594,21 +1654,6 @@ func _ready() -> void:
 			push_error("SMOKE: 夜间路灯错误 (共 %d / 亮 %d / 白天全灭=%s)" % [
 				street_lights.size(), lit, str(off)])
 			failures += 1
-
-	# 新手教程：见/未见标记要能持久化；测试前后恢复玩家本机设置，避免污染。
-	var tutorial_script := preload("res://scripts/ui/tutorial.gd")
-	var tutorial_was_seen: bool = tutorial_script.has_seen()
-	tutorial_script.reset_seen()
-	var tutorial_unseen: bool = not tutorial_script.has_seen()
-	tutorial_script.set_seen(true)
-	var tutorial_seen: bool = tutorial_script.has_seen()
-	tutorial_script.set_seen(tutorial_was_seen)
-	if tutorial_unseen and tutorial_seen:
-		print("SMOKE: 新手教程标记 OK")
-	else:
-		push_error("SMOKE: 新手教程标记错误 (unseen=%s seen=%s)" % [
-			str(tutorial_unseen), str(tutorial_seen)])
-		failures += 1
 
 	# 失血致死必须真正落地：health 归零、出血停止，下一帧不能再触发一次死亡。
 	var death_probe := Player.new()
@@ -2040,6 +2085,11 @@ func _ready() -> void:
 			if ok:
 				mission_ended_flag[0] = true)
 		# 先只完成第一个必做目标，验证遭遇导演补了一波增援
+		# 前面测过昼夜过渡，若那一场过渡还挂在黑屏里，遭遇导演会把这一波挂起
+		# （这是正确行为：过渡期不刷人、解冻后补刷），所以先等冻结结束再打。
+		var thaw_deadline := Time.get_ticks_msec() + 8000
+		while GameState.world_frozen and Time.get_ticks_msec() < thaw_deadline:
+			await get_tree().create_timer(0.1).timeout
 		var first_required := -1
 		for i in mission_objs.size():
 			var probe_obj: Dictionary = mission_objs[i]
@@ -2052,7 +2102,13 @@ func _ready() -> void:
 		if enemies_after_wave > enemy_before:
 			print("SMOKE: 遭遇导演按目标补增援 OK (%d -> %d)" % [enemy_before, enemies_after_wave])
 		else:
-			push_error("SMOKE: 完成目标后没有增援 (%d -> %d)" % [enemy_before, enemies_after_wave])
+			push_error("SMOKE: 完成目标后没有增援 (%d -> %d) active=%s waves=%s frozen=%s spawn=%s" % [
+				enemy_before, enemies_after_wave,
+				str(encounter_director.get("_active")),
+				str(encounter_director.get("_waves")),
+				str(GameState.world_frozen),
+				str(encounter_director.call("_pick_spawn")),
+			])
 			failures += 1
 		# 取回/护送类第一次只是"拿到手"，要把玩家挪到撤离区再调一次才算真完成。
 		var extraction_pos: Vector3 = director.get("_extraction_pos")
@@ -2336,6 +2392,16 @@ func _ready() -> void:
 		recon_bait.add_to_group("enemies")
 		var drone_pos: Vector3 = player.global_position + Vector3(8, 0, 0)
 		recon_bait.global_position = drone_pos
+
+		# 支援时间线最长 20 秒：先冻住此刻所有敌人、并掐掉补刷预算。
+		# 否则活着的敌人会在落点旁边开枪扔雷，"直升机无 AoE""冲击波音量恢复"
+		# 这两条断言会被无关的破片/枪声污染（AI 的破片雷也能炸到 remote_players）。
+		if squad:
+			squad._reinforce_budget = 0
+			for e in squad.enemies:
+				if is_instance_valid(e):
+					e.set_physics_process(false)
+					e.set_process(false)
 
 		# 1) 五种标记弹落地各自触发对应支援。落地到受理只隔一帧，断言不等前摇。
 		var marker := Grenade.new()
@@ -2628,12 +2694,13 @@ func _ready() -> void:
 			push_error("SMOKE: 携带数扣减异常 (%d)" % player.support_left())
 			failures += 1
 
-		# 前摇：五种支援必须各不相同，否则「每种前摇不一样」就没落地。
+		# 前摇：每种支援必须各不相同，否则「每种前摇不一样」就没落地。
+		# 数量跟着 LEAD_TIMES 走，以后加支援不用再回来改这个数字。
 		var leads := {}
 		for kind in Support.LEAD_TIMES.keys():
 			leads[float(Support.LEAD_TIMES[kind])] = true
-		if leads.size() == 5:
-			print("SMOKE: 五种支援前摇各不相同 OK (%s)" % str(Support.LEAD_TIMES))
+		if leads.size() == Support.LEAD_TIMES.size():
+			print("SMOKE: %d 种支援前摇各不相同 OK (%s)" % [Support.LEAD_TIMES.size(), str(Support.LEAD_TIMES)])
 		else:
 			push_error("SMOKE: 支援前摇有重复 %s" % str(Support.LEAD_TIMES))
 			failures += 1

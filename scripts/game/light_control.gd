@@ -101,6 +101,13 @@ func _process(delta: float) -> void:
 	_apply_lights()
 
 
+## 设置页改完立即调用：不等 1 秒轮询，也不等下一局。
+func apply_now() -> void:
+	_apply_quality_environment()
+	_apply_night_environment()
+	_apply_lights()
+
+
 ## 画质档 → 3D 渲染分辨率缩放。这是高分屏上最有效的一档：
 ## 3440×1440 的像素量是 1080p 的 2.4 倍，1660 Ti 这一级显卡先被像素量打死，
 ## 而不是被 draw call。0.67 缩放的像素量只有原来的 45%，再用 FSR 拉回清晰度。
@@ -108,37 +115,84 @@ const RENDER_SCALE := [0.67, 0.8, 1.0, 1.0]
 var _render_scale_applied := -1.0
 
 
-## 画质档里能在运行时改的渲染项：屏幕空间特效、MSAA、内部分辨率。
+## 画质档里能在运行时改的渲染项：光影选项、屏幕空间特效、MSAA、内部分辨率。
 ##
-## 3 档（极高）才是完整观感档：SDFGI + SSIL + SSR + 体积雾 + 4x MSAA。
-##   程序化关卡没法烘焙光照贴图，SDFGI 是唯一能给"楼影里的间接光、墙根颜色溢出"的东西；
-##   SSIL 补上接触面的间接光，配合 SSAO 才不会有"贴图贴在空气里"的塑料感。
-## 2 档（高）：关 SDFGI（最贵的一档），保留 SSAO/SSIL/SSR/体积雾 + 2x MSAA。
-## 1/0 档：依次关掉昂贵的屏幕空间效果，只留 SSAO/glow。
+## 现在的档位是「预设 + 单项微调」两层：
+##   GameState.quality_level 只负责建图类细节（楼梯、树、敌人可见距离）；
+##   真正吃 GPU 的阴影 / 全局光照 / 体积光 / 抗锯齿全部由 GameState 的四项独立设置决定，
+##   设置页可以单独调，不必为了开光柱去开满画质。
 ##
-## 全部是纯画面项，不减少任何玩法机制；TAA 由 project.godot 常开（<0.8ms），
-## MSAA 是 Viewport 属性，可以运行时切。
+## GPU 加速开关（GameState.gpu_accel）关掉时：SDFGI / SSIL / 体积雾 / SSR 全部停用，
+## 只留 SSAO + 泛光——这些是唯一能把中低端显卡从 30fps 拉回来的几个开关。
 func _apply_quality_environment() -> void:
 	var env := _environment()
 	if env == null:
 		return
 	var q := clampi(GameState.quality_level, 0, 3)
-	env.ssr_enabled = q >= 2
-	env.ssil_enabled = q >= 2
-	env.sdfgi_enabled = q >= 3
+	var gpu := GameState.gpu_accel
+	var rt := GameState.rt_mode and gpu
+	var gi := 2 if rt else (GameState.gi_mode if gpu else 0)
+	var fog := GameState.fog_quality if gpu else 0
+	# SSAO 是接触阴影的底子，任何档都保留。Godot 4.7 没有半分辨率开关，
+	# 低档靠缩小半径降开销（半径越小，采样覆盖的像素越少）。
+	env.ssao_enabled = true
+	env.ssao_radius = 0.9 if q <= 1 else 1.2
+	env.ssr_enabled = gpu and (q >= 2 or rt)
+	# 光追模式把屏幕空间反射的步进拉到 128：掠射角下的路面/车窗反射不会在中途截断。
+	env.ssr_max_steps = 128 if rt else 64
+	env.ssil_enabled = gi >= 2
+	env.sdfgi_enabled = gi >= 1
+	# 光追模式把 SDFGI 的探针与反弹调细：楼影里的间接光更接近真实路径。
+	env.sdfgi_min_cell_size = 0.15 if rt else 0.2
+	env.sdfgi_bounce_feedback = 0.7 if rt else 0.6
 	env.glow_enabled = q >= 1
-	env.volumetric_fog_enabled = q >= 2
+	env.volumetric_fog_enabled = fog >= 1
 	# 极高档把体积雾拉到 180 米（远郊长街对穿 230 米），低档直接关掉省一遍 raymarch。
-	env.volumetric_fog_length = 180.0 if q >= 3 else 120.0
-	var vp := get_viewport()
-	if vp != null:
-		var want := Viewport.MSAA_4X if q >= 3 \
-			else (Viewport.MSAA_2X if q >= 2 else Viewport.MSAA_DISABLED)
-		# 只在真的变了才写：每 1 秒重设一次 MSAA 会重建交换链、反而拖帧。
-		if vp.msaa_3d != want:
-			vp.msaa_3d = want
+	env.volumetric_fog_length = 180.0 if fog >= 2 else 120.0
+	if fog >= 1:
+		# 光柱档把密度抬起来，薄雾档只留一层几乎看不见的空气感。
+		env.volumetric_fog_density = 0.0012 if fog >= 2 else 0.0005
+	_apply_shadow_quality()
+	_apply_antialiasing()
 	_apply_render_scale()
 	_apply_vsync()
+
+
+## 太阳阴影质量：级联数、最大距离、半影模糊三件一起调。
+## 阴影是"画面廉价感"最大的来源——单级联 288 米会把整张地图塞进一张 shadow map，
+## 近处锯齿、爬行、随镜头抖动；4 级联 220 米才能让箱底接触阴影和远处楼影同时成立。
+func _apply_shadow_quality() -> void:
+	var sun := _sun_light()
+	if sun == null:
+		return
+	var s := clampi(GameState.shadow_quality, 0, 2)
+	sun.shadow_enabled = s >= 1
+	if s <= 0:
+		return
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS \
+		if s == 1 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_split_1 = 0.06 if s == 1 else 0.05
+	sun.directional_shadow_split_2 = 0.18 if s == 1 else 0.12
+	sun.directional_shadow_split_3 = 0.32
+	sun.directional_shadow_blend_splits = s >= 2
+	sun.directional_shadow_max_distance = 140.0 if s == 1 else 220.0
+	# 半影：中档 1.6 更柔（也更糊），高档 0.9 保住近处细节。
+	sun.shadow_blur = 1.6 if s == 1 else 0.9
+	# 高档把偏置收紧一点，接触阴影不会和物体脱开。
+	sun.shadow_normal_bias = 1.0
+
+
+## 抗锯齿：TAA 是 Viewport 属性，可以运行时切；MSAA 只在 TAA 之上再叠一档。
+func _apply_antialiasing() -> void:
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var aa := clampi(GameState.aa_mode, 0, 2)
+	if vp.use_taa != (aa >= 1):
+		vp.use_taa = aa >= 1
+	var want := Viewport.MSAA_2X if aa >= 2 else Viewport.MSAA_DISABLED
+	if vp.msaa_3d != want:
+		vp.msaa_3d = want
 
 
 func _apply_render_scale() -> void:

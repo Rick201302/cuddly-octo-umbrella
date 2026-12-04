@@ -6,7 +6,7 @@ extends CanvasLayer
 ## 配装只在部署台决定，中途不能再调整战斗平衡。
 
 ## 覆盖 project.godot [input] 里的全部 20 个动作。夜视/热成像（N/T）、
-## 教程跳过（F2）和背包内丢弃/旋转（G/R）是固定键，不在这个列表里。
+## 背包内丢弃/旋转（G/R）是固定键，不在这个列表里。
 const REBINDABLE := [
 	["move_forward", "前进"],
 	["move_back", "后退"],
@@ -45,9 +45,19 @@ var _save_button: Button
 var _load_button: Button
 var _credits_label: Label
 var _status_label: Label
+var _settings_scroll: ScrollContainer
+var _settings_panel_max_h := 800.0
 var _volume_slider: HSlider
 var _volume_label: Label
 var _quality_buttons: Array = []
+var _shadow_buttons: Array = []
+var _gi_buttons: Array = []
+var _rt_buttons: Array = []
+var _fog_buttons: Array = []
+var _aa_buttons: Array = []
+var _gpu_buttons: Array = []
+var _gpu_index_buttons: Array = []
+var _gpu_info_label: Label
 var _vsync_buttons: Array = []
 var _rebind_buttons: Dictionary = {}
 var _rebinding := ""
@@ -167,20 +177,24 @@ func _build_main() -> void:
 
 
 ## 设置页：和主菜单同一套二级菜单，暂停面板里不再散着放控件。
+## 光影选项比原来多了四项，面板改成固定高度 + 滚动区，1280×720 也不会顶出屏幕。
 func _build_settings() -> void:
+	# 面板高度跟着窗口走：900p 上给足 800px，720p 也不会顶出屏幕，内容仍在滚动区里。
+	var view_h := get_viewport().get_visible_rect().size.y
+	var panel_h := clampf(view_h - 80.0, 460.0, 800.0)
 	_settings_panel = PanelContainer.new()
 	_settings_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_settings_panel.offset_left = -185
-	_settings_panel.offset_top = -142
-	_settings_panel.offset_right = 185
-	_settings_panel.offset_bottom = 142
+	_settings_panel.offset_left = -270
+	_settings_panel.offset_top = -panel_h * 0.5
+	_settings_panel.offset_right = 270
+	_settings_panel.offset_bottom = panel_h * 0.5
 	_root.add_child(_settings_panel)
 
 	var margin := _margin()
 	_settings_panel.add_child(margin)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
+	vbox.add_theme_constant_override("separation", 8)
 	margin.add_child(vbox)
 
 	var title := Label.new()
@@ -189,23 +203,68 @@ func _build_settings() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(title)
 
-	# 画质档位：运行时项（雾/SSR/敌人可见距离）立刻生效；
-	# 建图项（楼梯踏面、树、室内灯投影）下一局重开才看得到。
-	var quality_row := _row(vbox, "画质")
-	_quality_buttons = []
-	for level in GameState.QUALITY_LABELS.size():
-		var qbutton := Button.new()
-		qbutton.text = String(GameState.QUALITY_LABELS[level])
-		qbutton.custom_minimum_size = Vector2(0, 30)
-		qbutton.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		qbutton.pressed.connect(_on_quality.bind(level))
-		quality_row.add_child(qbutton)
-		_quality_buttons.append(qbutton)
-	_refresh_quality_buttons()
+	_settings_panel_max_h = panel_h
+	var scroll := ScrollContainer.new()
+	_settings_scroll = scroll
+	scroll.custom_minimum_size = Vector2(0, panel_h - 110.0)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 8)
+	scroll.add_child(list)
+
+	# 画质档：运行时项立刻生效；建图项（楼梯踏面、树、室内灯投影）下一局重开才看得到。
+	# 选档会把下面四项光影一起重置成该档的预设，避免"极高画质 + 关阴影"的矛盾组合。
+	_quality_buttons = _choice_row(list, "画质", GameState.QUALITY_LABELS,
+			GameState.quality_level, _on_quality)
+
+	# ---- 光影单项（真正吃 GPU 的几项，可单独调）----
+	var gpu_head := Label.new()
+	gpu_head.text = "光影 / GPU"
+	gpu_head.add_theme_font_size_override("font_size", 13)
+	gpu_head.add_theme_color_override("font_color", Color(0.92, 0.82, 0.45))
+	list.add_child(gpu_head)
+
+	_shadow_buttons = _choice_row(list, "阴影", GameState.SHADOW_LABELS,
+			GameState.shadow_quality, _on_shadow)
+	_gi_buttons = _choice_row(list, "全局光照", GameState.GI_LABELS,
+			GameState.gi_mode, _on_gi)
+	# 光线追踪：引擎内置的 GPU 光线步进（SDFGI + SSIL + 高步进 SSR）。
+	# 不使用任何第三方库，全部随 Godot 以 MIT 许可分发。
+	_rt_buttons = _choice_row(list, "光线追踪", ["关", "开"],
+			int(GameState.rt_mode), _on_rt)
+	_fog_buttons = _choice_row(list, "体积光", GameState.FOG_LABELS,
+			GameState.fog_quality, _on_fog)
+	_aa_buttons = _choice_row(list, "抗锯齿", GameState.AA_LABELS,
+			GameState.aa_mode, _on_aa)
+
+	# GPU 加速：关掉后 SDFGI / SSIL / 体积雾 / SSR 全部停用，只留 SSAO + 泛光。
+	_gpu_buttons = _choice_row(list, "GPU 加速", ["关", "开"],
+			int(GameState.gpu_accel), _on_gpu_accel)
+
+	_gpu_info_label = Label.new()
+	_gpu_info_label.text = "显卡：" + _gpu_text()
+	_gpu_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_gpu_info_label.add_theme_font_size_override("font_size", 12)
+	_gpu_info_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.68))
+	list.add_child(_gpu_info_label)
+
+	# 指定显卡：双显卡笔记本上直接选独显，重启后生效（--gpu-index）。
+	_gpu_index_buttons = _choice_row(list, "指定显卡", ["自动", "GPU 0", "GPU 1", "GPU 2"],
+			GameState.gpu_index + 1, _on_gpu_index)
+
+	var force_gpu := Button.new()
+	force_gpu.text = "强制使用高性能显卡并重启"
+	force_gpu.custom_minimum_size = Vector2(0, 30)
+	force_gpu.pressed.connect(_on_force_high_perf)
+	list.add_child(force_gpu)
 
 	# 垂直同步：默认关。50Hz 屏上开 vsync 时，渲染压在 20ms 边缘就会掉到 25fps。
-	var vsync_row := _row(vbox, "垂直同步")
 	_vsync_buttons = []
+	var vsync_row := _row(list, "垂直同步")
 	for option: Array in [["关", false], ["开", true]]:
 		var on_flag := bool(option[1])
 		var vbutton := Button.new()
@@ -217,14 +276,54 @@ func _build_settings() -> void:
 		_vsync_buttons.append([vbutton, on_flag])
 	_refresh_vsync_buttons()
 
-	_slider_row(vbox, "主音量", 0.0, 100.0, 1.0,
+	_slider_row(list, "主音量", 0.0, 100.0, 1.0,
 			Sfx.master_volume * 100.0, _on_volume_changed)
-	_slider_row(vbox, "灵敏度", 0.4, 2.5, 0.05,
+	_slider_row(list, "灵敏度", 0.4, 2.5, 0.05,
 			GameState.mouse_sens_mult, _on_sens_changed)
 
-	vbox.add_child(_button("按键映射", _show_rebind))
-	vbox.add_child(_button("返回", _show_main))
+	list.add_child(_button("按键映射", _show_rebind))
+	list.add_child(_button("返回", _show_main))
+
+	_refresh_graphics_buttons()
 	_settings_panel.visible = false
+
+
+## 面板高度按内容收紧（内容多才出滚动条）。必须在布局完成后量，
+## 否则 Label 还没拿到宽度，自动换行会算出虚高的最小高度。
+func _fit_settings_panel() -> void:
+	if _settings_panel == null or _settings_scroll == null:
+		return
+	var list := _settings_scroll.get_child(0) as Control
+	if list == null:
+		return
+	var fit := minf(_settings_panel_max_h, list.get_combined_minimum_size().y + 110.0)
+	_settings_panel.offset_top = -fit * 0.5
+	_settings_panel.offset_bottom = fit * 0.5
+	_settings_scroll.custom_minimum_size = Vector2(0, fit - 110.0)
+
+
+## 一组互斥按钮，返回按钮数组（顺序 = 选项值）。
+func _choice_row(parent: VBoxContainer, label_text: String, labels: Array,
+		current: int, on_pick: Callable) -> Array:
+	var row := _row(parent, label_text)
+	var buttons: Array = []
+	for i in labels.size():
+		var btn := Button.new()
+		btn.text = String(labels[i])
+		btn.custom_minimum_size = Vector2(0, 30)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.add_theme_font_size_override("font_size", 13)
+		btn.pressed.connect(func() -> void: on_pick.call(i))
+		row.add_child(btn)
+		buttons.append(btn)
+	return buttons
+
+
+func _gpu_text() -> String:
+	var gpu := get_node_or_null("/root/GpuBoot")
+	if gpu != null and gpu.has_method("describe"):
+		return String(gpu.describe())
+	return "%s（Vulkan %s）" % [GameState.gpu_adapter, GameState.gpu_api]
 
 
 ## 一行设置：左标签 + 右侧控件。控件自己挂到这一行上。
@@ -233,7 +332,7 @@ func _row(parent: VBoxContainer, label_text: String) -> HBoxContainer:
 	row.add_theme_constant_override("separation", 10)
 	var label := Label.new()
 	label.text = label_text
-	label.custom_minimum_size = Vector2(88, 0)
+	label.custom_minimum_size = Vector2(100, 0)
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(label)
 	parent.add_child(row)
@@ -452,6 +551,7 @@ func _on_pick_slot(slot: int) -> void:
 func _show_settings() -> void:
 	_main_panel.visible = false
 	_settings_panel.visible = true
+	_fit_settings_panel.call_deferred()
 	_rebind_panel.visible = false
 	_slots_panel.visible = false
 	_rebinding = ""
@@ -471,28 +571,108 @@ func _on_volume_changed(value: float) -> void:
 		_volume_label.text = "音量 %d%%" % int(round(value))
 
 
-## 画质档位：写 user://settings.cfg，立即影响雾/SSR/敌人可见距离；
+## 画质档位：写 user://settings.cfg；同时把四项光影重置成该档预设。
 ## 楼梯踏面、树木数量、室内灯投影要下一局建图才变，提示里说明。
 func _on_quality(level: int) -> void:
 	GameState.set_quality(level)
-	_refresh_quality_buttons()
-	_set_status("画质：%s —— %s" % [
-		GameState.QUALITY_LABELS[level], GameState.QUALITY_HINTS[level]])
+	_refresh_graphics_buttons()
+	_set_status("画质：%s" % GameState.QUALITY_LABELS[level])
+
+
+func _on_shadow(level: int) -> void:
+	GameState.set_graphics_option("shadow", level)
+	_refresh_graphics_buttons()
+	_set_status("阴影：%s" % GameState.SHADOW_LABELS[level])
+
+
+func _on_gi(mode: int) -> void:
+	GameState.set_graphics_option("gi", mode)
+	_refresh_graphics_buttons()
+	_set_status("全局光照：%s" % GameState.GI_LABELS[mode])
+
+
+func _on_rt(on_flag: int) -> void:
+	GameState.set_graphics_option("rt", on_flag == 1)
+	_refresh_graphics_buttons()
+	_set_status("光线追踪：%s" % ("开" if on_flag == 1 else "关"))
+
+
+func _on_fog(mode: int) -> void:
+	GameState.set_graphics_option("fog", mode)
+	_refresh_graphics_buttons()
+	_set_status("体积光：%s" % GameState.FOG_LABELS[mode])
+
+
+func _on_aa(mode: int) -> void:
+	GameState.set_graphics_option("aa", mode)
+	_refresh_graphics_buttons()
+	_set_status("抗锯齿：%s" % GameState.AA_LABELS[mode])
+
+
+func _on_gpu_accel(on_flag: int) -> void:
+	GameState.set_graphics_option("gpu_accel", on_flag == 1)
+	_refresh_graphics_buttons()
+	_set_status("GPU 加速：%s" % ("开" if on_flag == 1 else "关"))
+
+
+## 指定显卡：按钮 0 = 自动，1..3 = GPU 0..2。切换需要重启进程。
+func _on_gpu_index(choice: int) -> void:
+	var index := choice - 1
+	GameState.set_graphics_option("gpu_index", index)
+	_refresh_graphics_buttons()
+	var gpu := get_node_or_null("/root/GpuBoot")
+	if gpu == null:
+		return
+	var label := "自动（由系统选择）" if index < 0 else "GPU %d" % index
+	var err := String(gpu.restart_with_gpu(index, false))
+	if err == "":
+		_set_status("正在用 %s 重启游戏…" % label)
+	else:
+		_set_status("%s：%s" % [label, err])
+
+
+func _on_force_high_perf() -> void:
+	var gpu := get_node_or_null("/root/GpuBoot")
+	if gpu == null:
+		return
+	var err := String(gpu.restart_with_gpu(-1, true))
+	if err == "":
+		_set_status("已写入高性能显卡首选项，正在重启…")
+	else:
+		_set_status("强制独显失败：%s" % err)
+
+
+func _refresh_graphics_buttons() -> void:
+	_refresh_choice(_quality_buttons, GameState.quality_level)
+	_refresh_choice(_shadow_buttons, GameState.shadow_quality)
+	_refresh_choice(_gi_buttons, GameState.gi_mode)
+	_refresh_choice(_rt_buttons, int(GameState.rt_mode))
+	_refresh_choice(_fog_buttons, GameState.fog_quality)
+	_refresh_choice(_aa_buttons, GameState.aa_mode)
+	_refresh_choice(_gpu_buttons, int(GameState.gpu_accel))
+	_refresh_choice(_gpu_index_buttons, GameState.gpu_index + 1)
+	if _gpu_info_label != null:
+		_gpu_info_label.text = "显卡：" + _gpu_text()
+		_gpu_info_label.add_theme_color_override("font_color",
+				Color(1.0, 0.45, 0.4) if GameState.gpu_software \
+				else Color(0.72, 0.76, 0.68))
+
+
+func _refresh_choice(buttons: Array, current: int) -> void:
+	for i in buttons.size():
+		var button: Button = buttons[i]
+		button.modulate = Color(1, 1, 1) if i == current else Color(0.55, 0.55, 0.53)
 
 
 func _refresh_quality_buttons() -> void:
-	for i in _quality_buttons.size():
-		var button: Button = _quality_buttons[i]
-		button.modulate = Color(1, 1, 1) if i == GameState.quality_level \
-			else Color(0.6, 0.6, 0.58)
+	_refresh_graphics_buttons()
 
 
 func _on_vsync(enabled: bool) -> void:
 	GameState.set_vsync(enabled)
 	LightControl._apply_vsync()
 	_refresh_vsync_buttons()
-	_set_status("垂直同步：%s" % ("开（画面无撕裂，帧率受刷新率限制）" if enabled \
-		else "关（帧率更高，可能有轻微撕裂）"))
+	_set_status("垂直同步：%s" % ("开" if enabled else "关"))
 
 
 func _refresh_vsync_buttons() -> void:

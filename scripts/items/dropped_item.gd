@@ -1,6 +1,8 @@
 class_name DroppedItem
 extends StaticBody3D
 
+const WorldWeaponScript := preload("res://scripts/weapons/world_weapon.gd")
+
 ## 丢在地上的物品：一只纸箱 + 物品名浮标 + 碰撞体。
 ##
 ## 展示、阻挡，并支持玩家按 F 拾取后写回库存。由 InventoryUI 在玩家前方生成。
@@ -130,7 +132,7 @@ func _build() -> void:
 	collision_layer = 1
 	collision_mask = 0
 	add_to_group("dropped_item")
-	# 枪装成长条快递盒，弹药装成小号长方形盒，其它物品用正方体纸箱。
+	# 枪摆真模型（含瞄具），弹药装成小号长方形盒，其它物品用正方体纸箱。
 	# 支援标记弹例外：地上捡到的必须和手里掷出去的是同一个东西，
 	# 所以直接用 MarkerModels 的五套模型（见 scripts/items/marker_models.gd）。
 	if MarkerModels.is_marker(item_id):
@@ -148,30 +150,39 @@ func _build() -> void:
 	elif is_ammo:
 		dims = Vector3(0.36, 0.16, 0.24)
 
-	var cardboard := StandardMaterial3D.new()
-	cardboard.albedo_color = Color(0.52, 0.38, 0.24)
-	cardboard.roughness = 0.92
+	if is_gun:
+		# 地上的枪直接摆真模型（连瞄具一起），不再用长条纸箱代替：
+		# 捡起来之前就能看清是哪把枪、装了什么镜。侧放后枪管仍朝水平方向。
+		var gun_model := WorldWeaponScript.build(item_id,
+			GameState.get_attachment(item_id, "optic"), 1.0)
+		gun_model.rotation.z = PI * 0.5
+		gun_model.position = Vector3(0, 0.095, 0)
+		add_child(gun_model)
+	else:
+		var cardboard := StandardMaterial3D.new()
+		cardboard.albedo_color = Color(0.52, 0.38, 0.24)
+		cardboard.roughness = 0.92
 
-	var box := MeshInstance3D.new()
-	var box_mesh := BoxMesh.new()
-	box_mesh.size = dims
-	box.mesh = box_mesh
-	box.material_override = cardboard
-	box.position = Vector3(0, dims.y * 0.5, 0)
-	add_child(box)
+		var box := MeshInstance3D.new()
+		var box_mesh := BoxMesh.new()
+		box_mesh.size = dims
+		box.mesh = box_mesh
+		box.material_override = cardboard
+		box.position = Vector3(0, dims.y * 0.5, 0)
+		add_child(box)
 
-	# 顶面一条浅色胶带，快递盒的辨识特征。
-	var tape := MeshInstance3D.new()
-	var tape_mesh := BoxMesh.new()
-	var tape_width := 0.16 if is_gun else (0.08 if is_ammo else 0.12)
-	tape_mesh.size = Vector3(tape_width, 0.012, dims.z + 0.012)
-	tape.mesh = tape_mesh
-	var tape_mat := StandardMaterial3D.new()
-	tape_mat.albedo_color = Color(0.82, 0.78, 0.64)
-	tape_mat.roughness = 0.8
-	tape.material_override = tape_mat
-	tape.position = Vector3(0, dims.y + 0.006, 0)
-	add_child(tape)
+		# 顶面一条浅色胶带，快递盒的辨识特征。
+		var tape := MeshInstance3D.new()
+		var tape_mesh := BoxMesh.new()
+		var tape_width := 0.08 if is_ammo else 0.12
+		tape_mesh.size = Vector3(tape_width, 0.012, dims.z + 0.012)
+		tape.mesh = tape_mesh
+		var tape_mat := StandardMaterial3D.new()
+		tape_mat.albedo_color = Color(0.82, 0.78, 0.64)
+		tape_mat.roughness = 0.8
+		tape.material_override = tape_mat
+		tape.position = Vector3(0, dims.y + 0.006, 0)
+		add_child(tape)
 
 	var label := Label3D.new()
 	label.text = display_name if count <= 1 else "%s ×%d" % [display_name, count]
@@ -184,12 +195,8 @@ func _build() -> void:
 	label.position = Vector3(0, dims.y + 0.3, 0)
 	add_child(label)
 
-	var shape := CollisionShape3D.new()
-	var box_shape := BoxShape3D.new()
-	box_shape.size = dims
-	shape.shape = box_shape
-	shape.position = Vector3(0, dims.y * 0.5, 0)
-	add_child(shape)
+	# 不建碰撞体：地上的物品只靠"组 + 距离"拾取（见 player.gd:_try_pick_up），
+	# 不需要物理形状，否则会挡人走路、挡子弹、把手雷弹回来。
 
 
 ## 标记弹的标签与碰撞：模型自带外观，这里只补「能看到名字」和「能捡起来」两件事。
@@ -207,9 +214,4 @@ func _build_marker_extras(model: Node3D) -> void:
 	label.position = Vector3(0, 0.26, 0)
 	model.add_child(label)
 
-	var shape := CollisionShape3D.new()
-	var box_shape := BoxShape3D.new()
-	box_shape.size = Vector3(0.14, 0.14, 0.14)
-	shape.shape = box_shape
-	shape.position = Vector3(0, 0.07, 0)
-	add_child(shape)
+	# 同上：标记弹实体也不带碰撞体，只参与按距离拾取。

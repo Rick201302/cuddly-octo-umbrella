@@ -77,16 +77,33 @@ func _check_model() -> void:
 			var suffix_flash := heli.get_node_or_null(
 				"HeliDoorGun" + suffix + "/MuzzleFlash") as OmniLight3D
 			var suffix_gunner := heli.get_node_or_null("HeliGunner" + suffix)
-			var suffix_minigun := heli.get_node_or_null("SideMinigun" + suffix) as Node3D
 			_ok("炮塔节点 %s" % suffix, suffix_gun != null, "")
 			_ok("枪口火光 %s" % suffix, suffix_flash != null, "")
 			_ok("舱门炮手 %s" % suffix, suffix_gunner != null, "")
-			_ok("侧挂架机枪 %s" % suffix, suffix_minigun != null, "")
-			if suffix_minigun != null:
-				var barrels := suffix_minigun.get_node_or_null("Barrels")
-				_ok("侧挂架三管 %s" % suffix,
-					barrels != null and barrels.get_child_count() == 3,
-					"children=%d" % (0 if barrels == null else barrels.get_child_count()))
+		# 外挂架（ESSS）：架子 / 架上的武器 / 火箭巢是三组独立节点，
+		# 各自打 meta 标记，能分别隐藏（见 Support.set_heli_part_visible）。
+		for pylon_name in ["PylonL", "PylonR"]:
+			_ok("外挂架 %s" % pylon_name, heli.get_node_or_null(pylon_name) != null, "")
+		var mgun := heli.get_node_or_null("WeaponGunL") as Node3D
+		_ok("左挂架 7.62 三管机枪", mgun != null, "")
+		if mgun != null:
+			var barrels := mgun.get_node_or_null("Barrels")
+			_ok("左挂架三管数量", barrels != null and barrels.get_child_count() == 3,
+				"children=%d" % (0 if barrels == null else barrels.get_child_count()))
+		var cannon := heli.get_node_or_null("WeaponCannonR") as Node3D
+		_ok("右挂架 20mm 双管机炮", cannon != null, "")
+		if cannon != null:
+			var cbarrels := cannon.get_node_or_null("Barrels")
+			# Barrels 里还有炮口制退器，所以按"细炮管"的半径数，别直接数孩子。
+			var n_barrels := 0
+			if cbarrels != null:
+				for c in cbarrels.get_children():
+					var cm := (c as MeshInstance3D).mesh as CylinderMesh
+					if cm != null and cm.top_radius < 0.05:
+						n_barrels += 1
+			_ok("右挂架双管数量", n_barrels == 2, "炮管=%d" % n_barrels)
+		for pod_name in ["RocketPodL", "RocketPodR"]:
+			_ok("火箭巢 %s" % pod_name, heli.get_node_or_null(pod_name) != null, "")
 		var gun := heli.get_node_or_null("HeliDoorGunL") as Node3D
 		if gun == null:
 			continue

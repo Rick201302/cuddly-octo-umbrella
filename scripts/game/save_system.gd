@@ -15,6 +15,19 @@ const SAVE_VERSION := 2
 ## 跨任务累计战绩。kills 按击杀奖励口径统计，与单局 kills 区分。
 var stats: Dictionary = {"kills": 0, "missions": 0, "deaths": 0}
 
+## 当前活动槽。玩家可能在暂停菜单里存到 2/3 号槽，而开局读档原来写死 1 号，
+## 结果"存了也没用、买了的东西下一局全消失"。进对局时先 ensure_slot() 对齐到
+## 最近写过的槽，之后所有自动存盘（部署台买断、任务结算）都写同一个槽。
+var current_slot := 1
+
+
+## 把 current_slot 对齐到最近写过的槽；一个存档都没有就留在 1 号槽。
+func ensure_slot() -> int:
+	var slot := latest_slot()
+	if slot > 0:
+		current_slot = slot
+	return current_slot
+
 
 ## 第 slot 个槽的文件路径（1 起）。
 static func slot_path(slot: int) -> String:
@@ -87,9 +100,10 @@ func _read_text(path: String) -> String:
 	return text
 
 
-## 把 GameState 的玩家进度写入 user://save.json。
-func save(slot := 1) -> bool:
-	var path := slot_path(slot)
+## 把 GameState 的玩家进度写入存档。slot <= 0 表示写当前活动槽。
+func save(slot := -1) -> bool:
+	var use := slot if slot > 0 else current_slot
+	var path := slot_path(use)
 	var data := {
 		"version": SAVE_VERSION,
 		"credits": GameState.credits,
@@ -103,6 +117,16 @@ func save(slot := 1) -> bool:
 		"helmet_level": GameState.player_loadout.helmet_level,
 		"armor_parts": GameState.player_loadout.armor_parts.duplicate(),
 		"helmet_parts": GameState.player_loadout.helmet_parts.duplicate(),
+		# 护甲 2.0：载体 / 分部位插板 / 每块板耐久 / 头盔面罩耳机。
+		# 不存这些的话，读档后分部位配置会退化成"按旧 armor_parts 猜"，白配了。
+		"carrier_id": GameState.player_loadout.carrier_id,
+		"plate_material": GameState.player_loadout.plate_material,
+		"plate_level": GameState.player_loadout.plate_level,
+		"plate_parts": GameState.player_loadout.plate_parts.duplicate(),
+		"plate_durability": GameState.player_loadout.plate_durability.duplicate(),
+		"helmet_id": GameState.player_loadout.helmet_id,
+		"mask_id": GameState.player_loadout.mask_id,
+		"headset_id": GameState.player_loadout.headset_id,
 		"ammo_type": GameState.player_loadout.ammo_type,
 		"plate_id": GameState.player_loadout.plate_id,
 		"ammo_per_slot": GameState.ammo_per_slot.duplicate(true),
@@ -122,15 +146,18 @@ func save(slot := 1) -> bool:
 		return false
 	file.store_string(text)
 	file.close()
+	current_slot = use
 	return true
 
 
-## 读取存档并写回 GameState。文件不存在或损坏时返回 false，不改动当前状态。
-func load(slot := 1) -> bool:
-	if not has_save(slot):
+## 读取存档并写回 GameState。slot <= 0 表示读当前活动槽。
+## 文件不存在或损坏时返回 false，不改动当前状态。
+func load(slot := -1) -> bool:
+	var use := slot if slot > 0 else current_slot
+	if not has_save(use):
 		return false
 
-	var path := slot_path(slot)
+	var path := slot_path(use)
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		push_warning("SaveSystem: 无法读取 %s（%s）" % [
@@ -145,6 +172,7 @@ func load(slot := 1) -> bool:
 		return false
 	var data: Dictionary = parsed
 	_apply(data)
+	current_slot = use
 	return true
 
 
@@ -210,7 +238,41 @@ func _apply(data: Dictionary) -> void:
 	var plate := _read_string(data, "plate_id", GameState.player_loadout.plate_id)
 	if plate != "":
 		GameState.player_loadout.plate_id = plate
+	# 护甲 2.0：分部位配置直接覆盖，再由 sanitize() 按当前载体容量裁剪。
+	# 旧存档没有这些字段：先把新字段清干净，让下面的旧字段（armor_level /
+	# plate_id）完整接管迁移，避免把上一局的分部位配置留到这一次读档。
+	var lo := GameState.player_loadout
+	if not data.has("carrier_id") and not data.has("plate_parts"):
+		lo.carrier_id = "carrier_none"
+		lo.plate_parts.clear()
+		lo.plate_durability.clear()
+		lo.helmet_id = "helmet_none"
+	var carrier := _read_string(data, "carrier_id", "")
+	if carrier != "" and Items.is_armor_carrier(carrier):
+		lo.carrier_id = carrier
+	var material := _read_string(data, "plate_material", "")
+	if material != "" and not Items.plate_material(material).is_empty():
+		lo.plate_material = material
+	if data.has("plate_level"):
+		lo.plate_level = clampi(
+			_read_int(data, "plate_level", lo.plate_level), 1, 4)
+	if data.has("plate_parts") and typeof(data["plate_parts"]) == TYPE_ARRAY:
+		lo.plate_parts = _read_string_array(data, "plate_parts", lo.plate_parts)
+	if data.has("plate_durability") and typeof(data["plate_durability"]) == TYPE_DICTIONARY:
+		lo.plate_durability = (data["plate_durability"] as Dictionary).duplicate()
+	var helmet := _read_string(data, "helmet_id", "")
+	if helmet != "" and Items.is_helmet(helmet):
+		lo.helmet_id = helmet
+	var mask := _read_string(data, "mask_id", "")
+	if mask != "":
+		lo.mask_id = mask
+	var headset := _read_string(data, "headset_id", "")
+	if headset != "":
+		lo.headset_id = headset
 	GameState.ammo_per_slot = _read_dictionary(data, "ammo_per_slot", GameState.ammo_per_slot)
+
+	# 统一收口：新存档按分部位容量裁剪，旧存档从 armor_level / plate_id 迁移。
+	GameState.sync_armor_from_legacy()
 
 	var raw_stats := _read_dictionary(data, "stats", stats)
 	stats["kills"] = maxi(0, _read_int(raw_stats, "kills", 0))

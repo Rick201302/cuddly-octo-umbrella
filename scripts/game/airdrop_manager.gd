@@ -158,7 +158,11 @@ func _spawn_crate(pos: Vector3, loot: Array, immediate := false) -> void:
 	add_child(_flyby)
 	_flyby.finished.connect(_on_flyby_finished)
 	var drop_pos := Vector3(pos.x, maxf(0.2, pos.y), pos.z)
-	_flyby.flyover(drop_pos, func() -> void: _release_crate(drop_pos, loot))
+	# 回调必须是"绑定到本节点的方法"，不能用 lambda：lambda 会把 self 捕获进去，
+	# 飞机要飞十几秒，中途世界重建（换图/换模式）把本节点释放后，回调一触发就会报
+	# "Lambda capture at index 0 was freed"。绑定方法的 Callable 在对象释放后
+	# is_valid() 直接变 false，C130 那边会跳过，安静收场。
+	_flyby.flyover(drop_pos, Callable(self, "_release_crate").bind(drop_pos, loot))
 
 
 func _on_flyby_finished() -> void:
@@ -231,10 +235,12 @@ func _spawn_signal_smoke(pos: Vector3, life := SMOKE_LIFE) -> void:
 	smoke.draw_pass_1 = puff
 	smoke.visibility_aabb = AABB(Vector3(-4, -1, -4), Vector3(8, 10, 8))
 	add_child(smoke)
+	# 必须绑节点方法，不能写 lambda：SceneTreeTimer 不随烟团/管理器一起消失，
+	# 而 lambda 会强引用捕获的 smoke——管理器先被释放（换图、重开一局）时，
+	# 定时器到点就会报 "Lambda capture at index 0 was freed"。
+	# 绑 Callable 后对象一销毁连接自动摘掉，到点静默跳过。
 	var timer := get_tree().create_timer(life)
-	timer.timeout.connect(func() -> void:
-		if is_instance_valid(smoke):
-			smoke.queue_free())
+	timer.timeout.connect(smoke.queue_free)
 
 
 ## 空投内容：死亡竞赛里唯一的补给来源，按「时间档」逐级解锁。
@@ -361,6 +367,12 @@ func _roll_supply_loot(calibers: Array = [], players := 1) -> Array:
 		pool.remove_at(index)
 	for id in picked:
 		_add_loot(out, id, 2)
+	# 支援标记弹必出 1 枚：物资增援就是一箱"下一次支援"，
+	# 固定带一枚标记弹，玩家开箱就能接着叫炮击/侦察/空投，不用等 8 分钟碰运气。
+	# 死亡竞赛/常规空投走 _roll_loot()，不经过这里，别再给它加保底。
+	var marker := _support_marker_loot(rng)
+	if not marker.is_empty():
+		_add_loot(out, String(marker[0]), 1)
 	return out
 
 
@@ -600,10 +612,10 @@ func _throwable_loot(rng: RandomNumberGenerator, tier: int) -> String:
 	return pool[rng.randi_range(0, pool.size() - 1)]
 
 
-## 支援标记包：从五种标记弹里挑 1~2 种（去重）。只有 T3 + 8 分钟后才可能掷到。
+## 支援标记包：从七种标记弹里挑 1~2 种（去重）。只有 T3 + 8 分钟后才可能掷到。
 func _support_marker_loot(rng: RandomNumberGenerator) -> Array:
 	var pool: Array = ["marker_smoke", "marker_ir", "marker_supply", "marker_heli",
-		"marker_ir_recon"]
+		"marker_ir_recon", "marker_jammer", "marker_chaff"]
 	var picks: Array = []
 	var want := rng.randi_range(1, 2)
 	while picks.size() < want and not pool.is_empty():

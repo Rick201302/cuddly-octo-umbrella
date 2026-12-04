@@ -30,7 +30,10 @@ var _flash_ok := false
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# anchors 和 offsets 都要铺满：父节点是 CanvasLayer 而不是 Control，
+	# 只设 anchors 的话 size 会留在 (0,0)，_draw 的 center 就成了原点——
+	# 圆盘会跑出屏幕外或缩到角落，而不是正中间。
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_zone = randf() * TAU
 

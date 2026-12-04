@@ -6,10 +6,30 @@ extends Node3D
 
 ## 真实后坐力模型：按弹头动量与枪重反算抬枪角，见 recoil_model.gd。
 const RecoilModel := preload("res://scripts/weapons/recoil_model.gd")
+## 子弹距离伤害衰减：口径决定射程曲线、弹种再微调，见 ballistics.gd。
+const Ballistics := preload("res://scripts/weapons/ballistics.gd")
 
 const DRAW_TIME := 0.35
 # 与 HUD 共用同一个开镜阈值：遮罩圆和 3D 目镜必须同时出现，否则会看到遮罩先亮、镜片后到的错位。
 const SCOPE_BLEND := 0.6
+## 倍镜开镜时 ADS 视野的收缩系数：0.667 ≈ 主视角拉近 1.5 倍。
+## 镜片在屏幕上只有一百多像素，单靠镜片内渲染撑不起倍镜感，主视角要跟着收。
+## 倍镜 ADS 的主视角拉近量：1.0 = 不拉近，越小拉得越狠。
+## 拉太狠会把枪身推出画面，玩家看不到自己的枪，所以只收一档。
+const ADS_SCOPE_PULL := 0.85
+## 1 倍瞄具（热像棱镜）开镜时固定用的举镜视野基准，等于步枪档，不吃武器自身的 ads_fov。
+const ADS_FLAT_FOV := 50.0
+## 倍镜开镜时枪模朝相机推近的距离（米）：让目镜镜片占屏一半左右，镜内画面才有放大感。
+## 镜筒越长（高倍镜）同样推近量会让镜片占屏更大，所以按倍率分档收一点，别把镜片顶出屏幕。
+const SCOPE_PULL_IN := 0.12
+const SCOPE_PULL_IN_MID := 0.10
+const SCOPE_PULL_IN_FAR := 0.08
+## 热像棱镜每击发一发的镜内白屏时长（秒）。热像仪被枪口焰/后坐冲击冲白，
+## 只是镜片里的画面过曝，玩家自己的视野不动。
+const SCOPE_THERMAL_FLASH_TIME := 0.7
+## 热像棱镜的镜内刷新率。真热像仪只有十几帧，降帧既像真机也省 GPU：
+## 画中画的分辨率提高后，逐帧重渲染 1152² 的成本不低。
+const SCOPE_THERMAL_FPS := 8.0
 # 弹簧后推参数：刚度决定回弹速度，阻尼决定枪身晃几下停住。
 const RECOIL_SPRING := 220.0
 const RECOIL_DAMP := 18.0
@@ -80,10 +100,16 @@ const BOB_FREQ_MIN := 8.0
 const BOB_FREQ_MAX := 14.0
 const LEAN_TILT_DEG := 3.0
 
-# 冲刺姿态：枪口下压 7°、枪身外摆 4°、下沉 8cm。
-const SPRINT_PITCH_DEG := 7.0
+# 冲刺姿态：复用"贴墙举枪"那套动作——枪口向上翻、枪身贴着胸口抬高、只往回带一点，
+# 不再把枪往下压。角度取贴墙（38°~52°）的一半左右，跑起来是"斜举着枪"而不是朝地。
+const SPRINT_LIFT_DEG := 20.0
 const SPRINT_ROLL_DEG := 4.0
-const SPRINT_DIP := 0.08
+const SPRINT_RAISE := 0.05
+const SPRINT_PULL := 0.05
+# 冲刺时禁止开火：判据是玩家的冲刺意图（Player.is_sprinting），不是速度。
+# 曾经的写法是「水平速度 > 5 m/s」，但走路速度就是 6.0——正常走路也越过阈值，
+# 于是走路就收枪、打不出子弹。负重/侧身/低体力/肾上腺素都会改速度，
+# 拿速度反推意图永远会漏一档，所以阈值这类常量直接删掉，只留一个判据。
 
 # ---- 抛壳 ----
 # 场上同时存在的弹壳上限。每个壳都是完整刚体（刚体 + 碰撞形状 + 网格），
@@ -92,6 +118,13 @@ const SPRINT_DIP := 0.08
 const MAX_SHELLS := 24
 # 1.5 秒足够弹壳落地并停稳；留着只是占物理空间。
 const SHELL_LIFETIME := 1.5
+
+# ---- 射击特效池 ----
+# 曳光和血雾原来每发都 new 一整套节点 + 网格 + 材质（+ 定时器），连发时帧时间跟着抖。
+# 改成预建固定数量、环形复用：开局一次性建好，命中/击发只改坐标和属性，用完隐藏不 queue_free。
+# 曳光单发最长存活 0.16 秒、血雾 lifetime 0.55 秒，容量按最密集的连发留足余量。
+const TRACER_POOL_SIZE := 16
+const BLOOD_POOL_SIZE := 24
 # 静态数组：弹壳挂在场景根下，不属于任何一把枪，换枪/重建模型都不该清空它。
 static var _shells: Array[RigidBody3D] = []
 
@@ -186,6 +219,16 @@ var _bob_phase := 0.0                # 走/跑摆动相位（自己累加，变�
 var _alpha_guard := 0.0
 var _smoke_pool: Array[CPUParticles3D] = []
 var _smoke_cursor := 0
+# 曳光池：共享 CapsuleMesh，普通/专用曳光弹各一份共享材质，逐发只换 material_override。
+var _tracer_pool: Array[MeshInstance3D] = []
+var _tracer_tweens: Array = []
+var _tracer_cursor := 0
+var _tracer_mat_normal: StandardMaterial3D
+var _tracer_mat_special: StandardMaterial3D
+# 血雾池：共享 SphereMesh + 绘制材质；direction 逐发不同，所以每个槽各持有一份
+# ParticleProcessMaterial（建池时一次性创建，之后只写 direction，不再 new）。
+var _blood_pool: Array[GPUParticles3D] = []
+var _blood_cursor := 0
 var _reload_tween: Tween = null      # 换弹三段 Tween（弹匣）
 var _reload_mag: MeshInstance3D = null
 var _reload_mag_base_y := 0.0
@@ -200,6 +243,10 @@ var _scope_camera: Camera3D
 var _scope_lens: MeshInstance3D
 var _scope_material: ShaderMaterial
 var _scope_hidden := false
+# 热像镜片白屏余量：击发时置 1，SCOPE_THERMAL_FLASH_TIME 内线性褪回 0。
+var _scope_flash := 0.0
+# 热像镜片的降帧计时：累计到 1/SCOPE_THERMAL_FPS 才让 SubViewport 再渲一帧。
+var _scope_thermal_tick := 0.0
 
 var hand: Node3D
 var hand_mag: Node3D
@@ -283,6 +330,9 @@ func setup_with(player_ref: Player, camera_ref: Camera3D, weapon_ids: Array[Stri
 	_build_hand()
 	_build_light_rig()
 	_apply_light_mode()
+	# 开局把曳光/血雾池建好，之后击发命中只复用，不再分配节点。
+	_build_tracer_pool()
+	_build_blood_pool()
 
 	# 模型已经进树，SubViewport 的 ViewportTexture 这时才能解析，统一在这里绑定。
 	_bind_scope_nodes()
@@ -599,6 +649,9 @@ func _rebuild_weapon_model(i: int, optic_id: String) -> void:
 		ammo_changed.emit()
 		# 让暂停菜单等以信号刷新的界面同步到新定义（HUD 每帧读 def，不依赖信号）。
 		weapon_changed.emit(def)
+		# 新模型节点换了，握点 Marker 也是新的，手要重新锚上去。
+		if player != null and player.has_method("refresh_first_person_arms"):
+			player.refresh_first_person_arms()
 
 
 func _reset_weapons() -> void:
@@ -657,6 +710,8 @@ func _reset_weapons() -> void:
 	_bolt_timer = 0.0
 	_bob_phase = 0.0
 	_smoke_cursor = 0
+	_tracer_cursor = 0
+	_blood_cursor = 0
 	_reload_mag = null
 	_reload_mag_base_y = 0.0
 	_retreat_index = -1
@@ -741,12 +796,22 @@ func _process(delta: float) -> void:
 		1.0 if (_ads and not _drawing) else 0.0,
 		delta * 9.0 * _attachment_mult("ads_speed_mult") * def.ergonomics)
 
-	# 高倍镜开镜时整把枪隐藏，只有目镜镜片还在屏幕上。任何枪身位移都会把圆形镜片
-	# 从屏幕中心推开，和 HUD 遮罩/分划错位，所以 scope_lock 在高倍镜 ADS 时把位置类
-	# 动画全部压到 0；相机自身的后坐（player.add_recoil）仍然保留，瞄准依然会跳。
-	var scope_lock: float = _ads_blend if Optics.hides_gun(def.optic) else 0.0
+	# 只有隐藏枪身的高倍镜需要锁住枪身位移：整把枪隐藏后只剩目镜镜片在屏幕上，
+	# 任何位移都会把圆形镜片从屏幕中心推开，和 HUD 遮罩/分划错位。
+	# 棱镜保留枪身，正常摆动才看得出手感；相机后坐（player.add_recoil）两者都保留。
+	var scope_lock: float = _ads_blend if scope_hides_gun() else 0.0
 
 	var target_pos: Vector3 = def.hip_pos.lerp(def.ads_pos, _ads_blend)
+	# 倍镜开镜时把枪往眼前推（真实瞄具就是眼睛贴到目镜上）：镜片在屏幕上的直径越大，
+	# 同样的视场压进去才像"放大"，否则镜片只有一百多像素，画面只会被缩成一块广角小窗。
+	if Optics.is_scope_optic(def.optic):
+		var scope_zoom: float = Optics.zoom_of(def.optic)
+		var pull: float = SCOPE_PULL_IN
+		if scope_zoom > 5.0:
+			pull = SCOPE_PULL_IN_FAR
+		elif scope_zoom > 2.5:
+			pull = SCOPE_PULL_IN_MID
+		target_pos.z += pull * _ads_blend
 	target_pos.z += _recoil * 0.09 * (1.0 - scope_lock)
 	target_pos.y += _recoil * 0.02 * (1.0 - scope_lock)
 
@@ -805,12 +870,15 @@ func _process(delta: float) -> void:
 		bob_y += sin(_bob_phase * 3.4) * BOB_WALK_Y * BOB_RUN_SCALE * run_amount
 
 	# ---- 3. 冲刺姿态 ----
-	# 冲刺时枪口下压 7°、枪身外摆 4°并下沉；和 ADS/换弹互斥，避免动作互相打架。
-	var sprinting: bool = flat_speed > 5.0 and _ads_blend < 0.5 and not reloading and not _drawing
+	# 冲刺时枪口上翻 20°、枪身外摆 4°并抬高；和贴墙举枪同一套动作语言（往上翻 + 贴胸抬），
+	# 只是幅度小一些。和 ADS/换弹互斥，避免动作互相打架。
+	var sprinting: bool = player != null and player.is_sprinting() \
+			and _ads_blend < 0.5 and not reloading and not _drawing
 	_sprint_blend = move_toward(_sprint_blend, 1.0 if sprinting else 0.0, delta * 5.0)
 	# 冲刺混合是渐变的，松开冲刺立刻开镜时还有残量；高倍镜 ADS 时一并压掉。
-	var sprint_dip := SPRINT_DIP * _sprint_blend * (1.0 - scope_lock)
-	var sprint_pitch := deg_to_rad(-SPRINT_PITCH_DEG) * _sprint_blend * (1.0 - scope_lock)
+	var sprint_lift := deg_to_rad(SPRINT_LIFT_DEG) * _sprint_blend * (1.0 - scope_lock)
+	var sprint_raise := SPRINT_RAISE * _sprint_blend * (1.0 - scope_lock)
+	var sprint_pull := SPRINT_PULL * _sprint_blend * (1.0 - scope_lock)
 	var sprint_roll := deg_to_rad(-SPRINT_ROLL_DEG) * _sprint_blend * (1.0 - scope_lock)
 
 	# ---- 4. 转向滚转 ----
@@ -856,8 +924,8 @@ func _process(delta: float) -> void:
 	target_pos.y += reload_dip + bob_y + draw_y + wall_raise * (1.0 - scope_lock)
 	target_pos.x += bob_x + _sway.x * sway_scale
 	target_pos.y += _sway.y * sway_scale
-	target_pos.y -= sprint_dip
-	target_pos.z += bolt_kick + wall_retreat * (1.0 - scope_lock) + _recoil_kick * 0.6 * (1.0 - scope_lock)
+	target_pos.y += sprint_raise
+	target_pos.z += bolt_kick + wall_retreat * (1.0 - scope_lock) + sprint_pull 			+ _recoil_kick * 0.6 * (1.0 - scope_lock)
 	target_pos.y += _recoil_kick * 0.25 * (1.0 - scope_lock)
 
 	# 贴得越深跟随越快，否则快速顶墙时第一帧就穿进去。
@@ -869,10 +937,22 @@ func _process(delta: float) -> void:
 	# draw_pitch 继续即时赋值，保持原换枪动画的干脆；冲刺俯仰直接叠加。
 	# 后坐只做平移不做俯仰：红点/全息的准直分划需要眼睛留在镜片后方，
 	# 额外俯仰会把镜片转出视线，连发时红点会时隐时现。
-	rotation.x = draw_pitch + wall_lift * (1.0 - scope_lock) + sprint_pitch
+	rotation.x = draw_pitch + wall_lift * (1.0 - scope_lock) + sprint_lift
 
 	if camera:
-		camera.fov = lerpf(_base_fov, def.ads_fov, _ads_blend)
+		# 倍镜开镜时主视角也往回收一档（约 1.5 倍拉近）：镜片只有几十到一百多像素，
+		# 光靠镜片内渲染撑不起"被拉近"的感觉，主视角跟着收，整体才有倍镜的压迫感。
+		var ads_target: float = def.ads_fov
+		if Optics.is_scope_optic(def.optic):
+			ads_target *= ADS_SCOPE_PULL
+		# 热像棱镜不该被武器自带的举镜视野带着走：狙击/sniper style 的 ads_fov 只有 26°，
+		# 乘完 0.85 就是 22°，同一块镜挂上去看着像又放大了两倍。这类设备统一按步枪那档
+		# （50° × 0.85 = 42.5°）算基准，再除以自身倍率，把主视角和镜片里的放大对齐，
+		# 玩家自然少看到镜片外的画面。
+		if Optics.is_thermal(def.optic):
+			var tzoom: float = maxf(1.0, Optics.zoom_of(def.optic))
+			ads_target = ADS_FLAT_FOV * ADS_SCOPE_PULL / tzoom
+		camera.fov = lerpf(_base_fov, ads_target, _ads_blend)
 
 	_recoil = lerpf(_recoil, 0.0, delta * 7.0)
 
@@ -887,20 +967,52 @@ func _process(delta: float) -> void:
 		models[index].position.z = BOLT_KICK * bolt_p * bolt_p * (1.0 - scope_lock)
 
 	# 倍镜模式每帧维护：开镜时同步第二台相机、打开 SubViewport，其余时候全部关掉。
-	_update_scope_mode()
+	_update_scope_mode(delta)
 
 
-## 是否处于高倍镜开镜状态。HUD 遮罩和 3D 目镜必须共用这一个判断，
-## 否则会出现遮罩先亮/镜片后到、或者遮罩圆和镜片半径对不上的问题。
+## 是否处于倍镜开镜状态。HUD 取景窗和 3D 目镜必须共用这一个判断，
+## 否则会出现窗口先亮/镜片后到、或者遮罩圆和镜片半径对不上的问题。
+## 注意这里只看「是不是倍镜」，不看是否隐藏枪身：棱镜保留枪身但仍然是倍镜。
 func is_scoped() -> bool:
 	if def == null:
 		return false
-	return _ads_blend > SCOPE_BLEND and Optics.hides_gun(def.optic)
+	return _ads_blend > SCOPE_BLEND and Optics.is_scope_optic(def.optic)
+
+
+## 倍镜开镜时是否隐藏枪身。高倍镜隐藏，棱镜保留。
+func scope_hides_gun() -> bool:
+	return is_scoped() and Optics.hides_gun(def.optic)
+
+
+
+
+
+## 镜内画面的竖直视场角（度）。HUD 用它在镜片里画真实密位刻度：
+## 镜片屏幕直径对应这个视场角，1 mil = 0.001 rad，刻度间距就能换算成真实角度。
+## 没开镜或没有画中画相机时返回 0，调用方按 0 处理。
+func scope_view_fov() -> float:
+	if _scope_camera == null:
+		return 0.0
+	return _scope_camera.fov
+
+
+## 暴露给 HUD 的倍镜画面纹理；没有画中画倍镜时返回 null。
+func scope_viewport_texture() -> Texture2D:
+	if _scope_viewport == null:
+		return null
+	return _scope_viewport.get_texture()
 
 
 ## 把目镜镜片的物理半径投影成屏幕归一化半径（0.5 = 屏幕半高），供 HUD 圆形遮罩使用。
 ## 为什么不用固定比例：不同倍率的目镜距离/半径不同，写死屏幕比例就会和 3D 镜片错位。
 func scope_screen_radius() -> float:
+	# 乘上 Optics.ocular_radius 的观感放大后，16% 屏高的"针孔"变成约 48%，8 倍镜才敢用。
+	return Optics.ocular_radius(scope_lens_screen_radius())
+
+
+## 目镜镜片在屏幕上的真实投影半径（0.5 = 屏幕半高），不做观感放大。
+## 分划缩放必须用这个值：用带放大的 scope_screen_radius 会让准星比镜片大出两三倍，画出镜口。
+func scope_lens_screen_radius() -> float:
 	if camera == null or _scope_lens == null:
 		return 0.0
 	var lens_r: float = float(Optics.window_of(def.optic)["radius"])
@@ -912,10 +1024,8 @@ func scope_screen_radius() -> float:
 	var tan_half: float = tan(deg_to_rad(camera.fov) * 0.5)
 	if tan_half < 0.0001:
 		return 0.0
-	# 小角度下 tan(视角) ≈ 镜片半径/距离。HUD 遮罩的 radius 是 UV 半径，
-	# 屏幕半高对应 0.5 UV，所以还要乘 0.5 才能和 3D 镜片投影重合。
-	# 乘上 Optics.ocular_radius 的观感放大后，16% 屏高的"针孔"变成约 48%，8 倍镜才敢用。
-	return Optics.ocular_radius(0.5 * (lens_r / dist) / tan_half)
+	# 小角度下 tan(视角) ≈ 镜片半径/距离；屏幕半高对应 0.5 UV，所以乘 0.5。
+	return 0.5 * (lens_r / dist) / tan_half
 
 
 ## 目镜镜片中心投影到屏幕的 UV 坐标。开镜过渡时镜片还没完全移到屏幕中心，
@@ -991,14 +1101,24 @@ func _bind_scope_nodes() -> void:
 		_scope_material = _scope_lens.material_override as ShaderMaterial
 		# ViewportTexture 只有在 SubViewport 进树后才能解析，这里模型已经 add_child 过了。
 		_scope_material.set_shader_parameter("scope_tex", sub.get_texture())
+		# 热成像棱镜：白热直接在镜片 shader 里做，画面和白热一起随镜片走。
+		_scope_material.set_shader_parameter(
+			"thermal", 1.0 if Optics.is_thermal(def.optic) else 0.0)
 
 
 ## 倍镜模式维护：
-##   - 开镜时只保留目镜镜片，隐藏枪身其余部件（否则长镜筒会占满窄视锥）；
+##   - 放大画面只出现在枪上的 3D 目镜镜片里（模型里的 ScopeView），HUD 不画取景框；
+##   - 镜片是真玻璃、圆外透明，外面是真实的目镜环和枪身，和红点镜一样随枪摆动；
+##   - 隐藏枪身的旧分支保留，供以后需要整屏取景的瞄具使用；
 ##   - 每帧把主相机的全局变换复制给 SubViewport 相机，并更新 fov = 主 fov / 倍率；
 ##   - 只在开镜时 UPDATE_ALWAYS，其余时候 UPDATE_DISABLED，避免常驻一台额外相机。
-func _update_scope_mode() -> void:
+func _update_scope_mode(delta: float = 0.0) -> void:
 	var want: bool = is_scoped()
+	# 热像镜片白屏：只剩镜片里的画面被冲白，主视野一步不动。
+	if _scope_material != null:
+		if _scope_flash > 0.0:
+			_scope_flash = maxf(0.0, _scope_flash - delta / SCOPE_THERMAL_FLASH_TIME)
+		_scope_material.set_shader_parameter("flash", _scope_flash)
 	if want != _scope_hidden:
 		_scope_hidden = want
 		# 退出开镜时才恢复枪身可见性；进入时由下面的每帧强制逻辑处理。
@@ -1011,29 +1131,65 @@ func _update_scope_mode() -> void:
 				node.visible = not node.has_meta("scope_view")
 			_restore_mag()
 			_update_reload_hand()
+			# 下次开镜要立刻出画面，别沿用上一次的降帧余量。
+			_scope_thermal_tick = 0.0
 
+	# 开镜期间每帧维护枪模可见性：
+	#   - 隐藏枪身的高倍镜只留目镜镜片（_update_reload_hand 会在这之前改回弹匣/手的可见性，
+	#     不压回去换弹时弹匣和手会突然出现在目镜前面）；
+	#   - 保留枪身的棱镜只把目镜镜片点亮，其它部件和手照常按动画走 —— 镜片长在枪上，
+	#     和红点镜一样，靠真实目镜环当取景口。
 	if want:
-		# 开镜期间每帧强制只留镜片：_update_reload_hand 会在这之前改回弹匣/手的可见性，
-		# 不压回去的话换弹时弹匣和手会突然出现在目镜前面。
 		if index >= 0 and index < models.size():
 			for child in models[index].get_children():
 				var node := child as Node3D
 				if node == null:
 					continue
-				node.visible = node.has_meta("scope_view")
-		if hand != null:
+				if scope_hides_gun():
+					node.visible = node.has_meta("scope_view")
+				elif node.has_meta("scope_view"):
+					# 热成像棱镜也走画中画：白热和点阵在镜片 shader 里做，镜片照常显示。
+					node.visible = true
+		if scope_hides_gun() and hand != null:
 			hand.visible = false
 
 	if want and _scope_viewport != null and _scope_camera != null and camera != null:
 		# 相机位置/朝向和主相机完全同步，放大画面才和主视角严丝合缝。
 		if _scope_viewport.world_3d != get_world_3d():
 			_scope_viewport.world_3d = get_world_3d()
-		_scope_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		# 热像棱镜按 SCOPE_THERMAL_FPS 降帧重渲染（UPDATE_ONCE 渲一帧后自动停），
+		# 其它倍镜必须逐帧更新，否则瞄准时画面会卡顿。
+		if Optics.is_thermal(def.optic):
+			_scope_thermal_tick -= delta
+			if _scope_thermal_tick <= 0.0:
+				_scope_thermal_tick = 1.0 / SCOPE_THERMAL_FPS
+				_scope_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		else:
+			_scope_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		# 2 倍棱镜和 4/8 倍是圆形目镜，按 1:1 贴图；
+		# 热像棱镜的目镜是横向长方屏（SCOPE_ASPECT_THERMAL），视口必须同比例，
+		# 否则画面贴到长方形玻璃上会被横向压扁。
+		var want_size: Vector2i = WeaponModel.SCOPE_VIEWPORT_THERMAL if Optics.is_thermal(def.optic) \
+				else Vector2i(WeaponModel.SCOPE_VIEWPORT_SIZE, WeaponModel.SCOPE_VIEWPORT_SIZE)
+		if _scope_viewport.size != want_size:
+			_scope_viewport.size = want_size
 		_scope_camera.global_transform = camera.global_transform
 		var zoom: float = maxf(1.0, Optics.zoom_of(def.optic))
-		_scope_camera.fov = camera.fov / zoom
+		# 镜片若只占屏幕一小块，直接 fov/zoom 会让镜内每像素角度比屏幕大好几倍 ——
+		# 看起来是被缩小成广角窗。开镜时枪已推到眼前（SCOPE_PULL_IN），镜片占到半屏以上，
+		# 这里再按"镜片每像素角度"折算，让镜内物体正好比裸眼大 feel(=zoom) 倍。
+		var vs: Vector2 = get_viewport().get_visible_rect().size
+		var lens_px: float = scope_lens_screen_radius() * vs.y * 2.0
+		var feel: float = zoom
+		if lens_px > 4.0 and vs.y > 0.0:
+			# Camera3D.fov 下限是 1°，再小会报 "p_fov < 1"。
+			_scope_camera.fov = clampf(camera.fov * lens_px / (vs.y * feel), 1.0, camera.fov)
+		else:
+			_scope_camera.fov = camera.fov / zoom
 		_scope_camera.near = camera.near
-		_scope_camera.far = camera.far
+		# 画中画相机只需要看清准星附近的目标，没必要跟着主相机渲到 1km 外：
+		# 远处物体在镜内也就几个像素，收短 far 能少提交大量远景几何和阴影。
+		_scope_camera.far = minf(camera.far, 400.0)
 		# 主视口最后会对整张画面做一次 ACES 色调映射 + 辉光。如果 SubViewport 也走同一套，
 		# 镜片里的画面会被二次 tonemap（发灰、对比度变低）和二次泛光。
 		# 给倍镜相机复制一份环境并改成线性 tonemap、关掉辉光，主视口就只处理一次。
@@ -1043,6 +1199,12 @@ func _update_scope_mode() -> void:
 				var scope_env := world_env.duplicate() as Environment
 				scope_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 				scope_env.glow_enabled = false
+				# 镜内只是屏幕中间那一小块画面，体积雾/SSAO/SSR 在这个尺寸下几乎看不出来；
+				# 但环境是每台相机各自算的，主环境开着就等于第二台相机再付一遍全价。
+				# 关掉这三项能砍掉开镜额外开销的大头（实测 2048 时约 2.4ms/帧）。
+				scope_env.volumetric_fog_enabled = false
+				scope_env.ssao_enabled = false
+				scope_env.ssr_enabled = false
 				_scope_camera.environment = scope_env
 	elif _scope_viewport != null:
 		_scope_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -1052,37 +1214,9 @@ func _build_hand() -> void:
 	hand = Node3D.new()
 	hand.name = "Hand"
 
-	var skin := StandardMaterial3D.new()
-	# 和第一人称手臂的手套同色：换弹手升起来时必须像是玩家自己的那只左手，
-	# 肤色和深色手套差太远就成了"别人的手"。
-	skin.albedo_color = Color(0.21, 0.20, 0.19)
-	skin.roughness = 0.88
-
-	var palm := MeshInstance3D.new()
-	var palm_mesh := BoxMesh.new()
-	# 手掌/手指尺寸按真实比例收小：第一人称下手离眼睛约 0.6 米，
-	# 原来的方块手在画面里比枪身还粗，一眼就是积木。
-	palm_mesh.size = Vector3(0.060, 0.028, 0.085)
-	palm.mesh = palm_mesh
-	palm.material_override = skin
-	hand.add_child(palm)
-
-	for i in range(4):
-		var finger := MeshInstance3D.new()
-		var finger_mesh := BoxMesh.new()
-		finger_mesh.size = Vector3(0.011, 0.018, 0.046)
-		finger.mesh = finger_mesh
-		finger.material_override = skin
-		finger.position = Vector3(-0.022 + i * 0.0145, 0.010, -0.058)
-		hand.add_child(finger)
-
-	var thumb := MeshInstance3D.new()
-	var thumb_mesh := BoxMesh.new()
-	thumb_mesh.size = Vector3(0.016, 0.016, 0.038)
-	thumb.mesh = thumb_mesh
-	thumb.material_override = skin
-	thumb.position = Vector3(0.036, 0.0, -0.026)
-	hand.add_child(thumb)
+	# 这里只放「新弹匣」几何，不再造手掌/手指：那几块方块会和玩家自己的
+	# FPHands 左手同时出现在画面里（"第三只手"）。hand 节点本身保留为
+	# 换弹阶段的位置/姿态载体，Player 每帧读它的 transform 把同一只左手送过去。
 
 	# 手上拿着的新弹匣。
 	hand_mag = MeshInstance3D.new()
@@ -1090,17 +1224,20 @@ func _build_hand() -> void:
 	mag_mesh.size = Vector3(0.04, 0.14, 0.08)
 	hand_mag.mesh = mag_mesh
 	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.16, 0.16, 0.17)
-	metal.metallic = 0.7
-	metal.roughness = 0.38
+	# 弹匣和枪身一样是深色金属：原来 metallic 0.7 + 浅底色，在阳光下会反成一块
+	# 灰白积木，比枪身还抢眼。压暗并降金属度，让它融进枪身。
+	metal.albedo_color = Color(0.07, 0.07, 0.075)
+	metal.metallic = 0.35
+	metal.roughness = 0.6
 	hand_mag.material_override = metal
 	hand_mag.position = Vector3(0, -0.03, 0.03)
 	hand.add_child(hand_mag)
 
-	# 手也属于第一人称枪模层，倍镜 SubViewport 相机不能把它拍进放大画面。
+	# 放第 2 层（和枪身同层）：吃视角补光，亮度与枪一致；
+	# 倍镜 SubViewport 相机本来就排除了这一层，不会把弹匣拍进镜片。
 	for part in hand.get_children():
 		if part is GeometryInstance3D:
-			(part as GeometryInstance3D).layers = 1 << 2
+			(part as GeometryInstance3D).layers = 2
 
 	hand.visible = false
 	add_child(hand)
@@ -1388,6 +1525,11 @@ func _clear_scope_state() -> void:
 
 
 func set_aiming(value: bool) -> void:
+	# 头戴热成像仪罩住眼睛时只能用机瞄：佩戴热像设备时任何倍镜/红点都不许 ADS，
+	# 否则会出现"热像全屏 + 镜片白盘"这种不存在的观感。热成像棱镜是枪上瞄具，不受限制。
+	if value and GameState.optic_device == "thermal" and not Optics.is_thermal(def.optic):
+		_ads = false
+		return
 	_ads = value
 
 
@@ -1468,6 +1610,12 @@ func try_fire() -> void:
 	# 每帧探测之外，真正开火前再探一次：玩家先按开火、后跑 _process 的那一帧也不能漏。
 	_probe_wall()
 	if _wall_blocked:
+		return
+	# 冲刺时枪是斜举着的、双手在摆，这一段完全不能开火。
+	# 判据用玩家的冲刺意图（is_sprinting），不用速度：走路 6.0 m/s 也超过任何合理
+	# 的"速度阈值"，按速度判定会让正常走路也收枪、打不出子弹。
+	# 松开 shift 意图立刻变 false，这一帧就能接着打，不需要额外记录状态。
+	if player != null and player.is_sprinting():
 		return
 	if _drawing:
 		return
@@ -1602,9 +1750,10 @@ func _fire() -> void:
 	var recoil_mult: float = _attachment_mult("recoil_mult") * (1.0 + _recoil_streak) * _arm_penalty(0.35)
 	# 真实后坐力：弹头动量 → 自由后坐能量 → 抬枪角（scripts/weapons/recoil_model.gd）。
 	# 腰射没有枪托抵肩，枪口抬得更多；举镜抵肩贴腮，抬枪被压掉一小截。
-	var stance: float = RecoilModel.ADS_GAIN if is_aiming() else RecoilModel.HIP_GAIN
+	# 同一个姿态系数也乘到枪模视觉后推上，否则腰射只是镜头跳、枪模不顶，观感是断的。
+	var stance: float = RecoilModel.stance_gain(is_aiming())
 	var pitch_rad: float = deg_to_rad(RecoilModel.pitch_deg(def, ammo_mult) * stance * recoil_mult)
-	var vis: float = RecoilModel.visual_kick(def, ammo_mult) * recoil_mult
+	var vis: float = RecoilModel.visual_kick(def, ammo_mult) * recoil_mult * stance
 	_recoil += vis
 	# 弹簧后推的冲量：和射速/后坐力挂钩，连发时枪身被连续顶住、松手后弹回。
 	_recoil_vel += vis * 4.0
@@ -1640,18 +1789,25 @@ func _fire() -> void:
 	var is_tracer_ammo: bool = Loadout.ammo_is_tracer(ammo_type)
 	# 枪口焰每次击发都有，和弹丸数无关（霰弹枪也只闪一次）。
 	_spawn_muzzle_flash(muzzle)
+	# 热像棱镜开镜时，每发把镜片里的热像冲白 0.7 秒（玩家自己的视野不受影响）。
+	if is_scoped() and Optics.is_thermal(def.optic):
+		_scope_flash = 1.0
 	var spread: float = def.spread_ads if is_aiming() else def.spread_hip
 	spread *= _attachment_mult("spread_mult")
 	if not is_aiming():
 		spread *= _attachment_mult("spread_hip_mult")
 
-	# 移动开火惩罚：站定最稳、走路次之、冲刺最散（最多 ×1.85）。
+	# 移动开火惩罚：站定最稳、走路次之、冲刺最散（最多 ×2.7）。
 	# 以前跑着扫射和站桩一样准，"边跑边打"没有代价，掩体和站位的价值被抹平。
+	# 分两段：3.2 m/s 以内按走路线性给到 ×1.55；超过 3.2 再按 3 米行程叠到 ×1.75，
+	# 冲刺（6.2 m/s 以上）总惩罚约 ×2.7，跑着泼水基本只能压枪线不能点人。
 	if player != null and player is CharacterBody3D:
 		var v := (player as CharacterBody3D).velocity
 		var move_speed := Vector2(v.x, v.z).length()
 		if move_speed > 0.6:
-			spread *= lerpf(1.12, 1.85, clampf(move_speed / 6.5, 0.0, 1.0))
+			var walk_t := clampf(move_speed / 3.2, 0.0, 1.0)
+			var run_t := clampf((move_speed - 3.2) / 3.0, 0.0, 1.0)
+			spread *= lerpf(1.12, 1.55, walk_t) * lerpf(1.0, 1.75, run_t)
 
 	# 首发更准、连发逐步扩散：前 5 发 ×0.85，之后每多一发 +4%，上限 ×1.4。
 	# 这样"点射"和"按住泼水"是两种有代价的打法，而不是只有按住不放一种。
@@ -1721,13 +1877,15 @@ func _fire() -> void:
 					if collider.has_method("take_hit"):
 						collider.take_hit(0.0, _hit_part(collider, hit.position), dir)
 				else:
-					# 三层叠加：口径基础伤害 × 弹药类型倍率 × 枪管长度倍率，
-					# 再乘每把枪标定 TTK 用的 damage_scale（目标发数见 WeaponDefs 顶部）。
+					# 四层叠加：口径基础伤害 × 弹药类型倍率 × 枪管长度倍率，
+					# 再乘每把枪标定 TTK 用的 damage_scale（目标发数见 WeaponDefs 顶部），
+					# 最后按这一发沿弹道飞过的距离做存能衰减（ballistics.gd）。
 					# def.damage 不参与实战计算，它只是给部署台展示的基准值。
 					var dmg: float = Items.caliber_damage(def.caliber_id) \
 						* Loadout.ammo_damage_mult(ammo_type) \
 						* _attachment_mult("damage_mult") \
-						* def.damage_scale
+						* def.damage_scale \
+						* Ballistics.distance_mult(def.caliber_id, ammo_type, float(traced["distance"]))
 					# 训练靶也吃上面这条命中点判定，但它没有部位系统：不给它算爆头倍率，
 					# 否则在靶场就能把清剿的「爆头」任务刷满。
 					if _hit_part(collider, hit.position) == "head" \
@@ -1900,9 +2058,10 @@ func _sfx_for(def: WeaponDef) -> String:
 ## 弹壳挂在场景根节点下而不是枪模下面：挂枪下会跟着 sway/后坐/换弹一起摇，
 ## 看不出它是被甩出去的独立物体。
 func _eject_shell() -> void:
-	# 高倍镜开镜时整把枪是隐藏的，但弹壳在主渲染层，倍镜 SubViewport 相机拍得到。
-	# 不挡住的话，放大画面里会凭空飞出一根黄铜柱，正好糊在分划上。
-	if is_scoped():
+	# 隐藏枪身的高倍镜开镜时不能抛壳：弹壳在主渲染层，倍镜 SubViewport 相机拍得到，
+	# 不挡住的话放大画面里会凭空飞出一根黄铜柱，正好糊在分划上。
+	# 棱镜保留枪身，弹壳照常抛。
+	if scope_hides_gun():
 		return
 	if models.is_empty() or index < 0 or index >= models.size():
 		return
@@ -1977,25 +2136,13 @@ func _prune_shells() -> void:
 			_shells.remove_at(i)
 
 
-func _spawn_blood(pos: Vector3, dir: Vector3) -> void:
-	# 命中血雾：一圈红色粒子沿弹道方向喷出。
-	var particles := GPUParticles3D.new()
-	particles.amount = 14
-	particles.lifetime = 0.55
-	particles.one_shot = true
-	particles.explosiveness = 0.95
-
-	var process_mat := ParticleProcessMaterial.new()
-	process_mat.direction = dir
-	process_mat.spread = 55.0
-	process_mat.initial_velocity_min = 1.5
-	process_mat.initial_velocity_max = 5.5
-	process_mat.gravity = Vector3(0, -9.0, 0)
-	process_mat.scale_min = 0.6
-	process_mat.scale_max = 1.6
-	process_mat.color = Color(0.55, 0.04, 0.04)
-	particles.process_material = process_mat
-
+## 预建血雾池：节点、网格、绘制材质全部只建一次；每个槽的粒子材质保留一份，
+## 只因为 direction 要逐发改（共享一份的话会把正在播放的上一发也一起转向）。
+func _build_blood_pool() -> void:
+	if not _blood_pool.is_empty():
+		return
+	# 网格和绘制材质整套共享：粒子的颜色走 ParticleProcessMaterial.color，
+	# 材质只负责无光照显示，所有槽共用同一套不会互相干扰。
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.04
 	sphere.height = 0.08
@@ -2003,17 +2150,59 @@ func _spawn_blood(pos: Vector3, dir: Vector3) -> void:
 	draw_mat.albedo_color = Color(0.55, 0.04, 0.04)
 	draw_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sphere.material = draw_mat
-	particles.draw_pass_1 = sphere
 
-	var scene := get_tree().current_scene
-	if scene == null:
+	for i in BLOOD_POOL_SIZE:
+		var particles := GPUParticles3D.new()
+		particles.name = "BloodBurst%d" % i
+		particles.amount = 14
+		particles.lifetime = 0.55
+		particles.one_shot = true
+		particles.explosiveness = 0.95
+		# 世界坐标播放：控制器挂在相机下每帧都在动，粒子必须留在命中点，不能跟着镜头走。
+		particles.local_coords = false
+		particles.visible = false
+		particles.emitting = false
+
+		var process_mat := ParticleProcessMaterial.new()
+		process_mat.spread = 55.0
+		process_mat.initial_velocity_min = 1.5
+		process_mat.initial_velocity_max = 5.5
+		process_mat.gravity = Vector3(0, -9.0, 0)
+		process_mat.scale_min = 0.6
+		process_mat.scale_max = 1.6
+		process_mat.color = Color(0.55, 0.04, 0.04)
+		particles.process_material = process_mat
+
+		particles.draw_pass_1 = sphere
+		# one_shot 播完自动发 finished，用它把槽隐藏；不用每次 create_timer 再 queue_free。
+		particles.finished.connect(_on_blood_finished.bind(particles))
+		add_child(particles)
+		_blood_pool.append(particles)
+
+
+func _on_blood_finished(particles: GPUParticles3D) -> void:
+	if is_instance_valid(particles) and not particles.emitting:
+		particles.visible = false
+
+
+func _spawn_blood(pos: Vector3, dir: Vector3) -> void:
+	# 命中血雾：一圈红色粒子沿弹道方向喷出。
+	_build_blood_pool()
+	if _blood_pool.is_empty():
 		return
-	scene.add_child(particles)
+	var slot: int = _blood_cursor % _blood_pool.size()
+	_blood_cursor = (_blood_cursor + 1) % _blood_pool.size()
+	var particles: GPUParticles3D = _blood_pool[slot]
+	if not is_instance_valid(particles):
+		return
+	var process_mat := particles.process_material as ParticleProcessMaterial
+	if process_mat != null:
+		process_mat.direction = dir
 	particles.global_position = pos
+	particles.visible = true
+	# 环形复用：restart 会清掉上一发残留，one_shot 重新从第 0 帧发射。
+	particles.restart()
 	particles.emitting = true
-
-	var timer := get_tree().create_timer(1.4)
-	timer.timeout.connect(particles.queue_free)
 
 
 func _hit_part(target: Node3D, hit_pos: Vector3) -> String:
@@ -2038,37 +2227,70 @@ func _hit_part(target: Node3D, hit_pos: Vector3) -> String:
 ## 所以这里用固定 0.28 米的短胶囊沿弹道匀速飞过去：人眼看到的是一颗
 ## 划过去的光点，而不是一根瞬间出现又缩小的光管。
 ## tracer 为 true 表示玩家专门装了曳光弹种，亮度再高一档便于识别弹道。
-func _spawn_tracer(start_pos: Vector3, end_pos: Vector3, tracer := false) -> void:
-	var distance := start_pos.distance_to(end_pos)
-	# 贴脸射击时曳光完全来不及被看到，生成只是浪费一个网格。
-	if distance < 0.6:
+## 预建曳光池：CapsuleMesh 和两份材质（普通/专用曳光弹）全部共享，
+## 逐发只复用 MeshInstance3D + 一个 Tween，飞完隐藏回池。
+func _build_tracer_pool() -> void:
+	if not _tracer_pool.is_empty():
 		return
-
-	var mesh := MeshInstance3D.new()
 	var capsule := CapsuleMesh.new()
 	# 长度固定，不随命中距离拉伸：曳光弹本身就是这么长的一截光。
 	capsule.radius = 0.018
 	capsule.height = 0.28
 	capsule.radial_segments = 6
 	capsule.rings = 2
-	mesh.mesh = capsule
 
-	var mat := StandardMaterial3D.new()
 	# 暖橙色而不是纯白：真实曳光剂燃烧是橙红色，纯白看起来像霓虹灯。
-	mat.albedo_color = Color(1.0, 0.72, 0.28)
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.emission_enabled = true
-	mat.emission = Color(1.0, 0.55, 0.18)
+	var base := StandardMaterial3D.new()
+	base.albedo_color = Color(1.0, 0.72, 0.28)
+	base.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	base.emission_enabled = true
+	base.emission = Color(1.0, 0.55, 0.18)
 	# 1.6 只是"比环境亮一点"，不是自发光灯管；专用曳光弹种再亮一档。
-	mat.emission_energy_multiplier = 2.2 if tracer else 1.6
-	mesh.material_override = mat
-	# 飞行中的小光段不参与阴影，省一次阴影渲染。
-	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	base.emission_energy_multiplier = 1.6
+	_tracer_mat_normal = base
+	_tracer_mat_special = base.duplicate() as StandardMaterial3D
+	_tracer_mat_special.emission_energy_multiplier = 2.2
 
-	var scene := get_tree().current_scene
-	if scene == null:
+	for i in TRACER_POOL_SIZE:
+		var mesh := MeshInstance3D.new()
+		mesh.name = "Tracer%d" % i
+		mesh.mesh = capsule
+		mesh.material_override = _tracer_mat_normal
+		# 飞行中的小光段不参与阴影，省一次阴影渲染。
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mesh.visible = false
+		add_child(mesh)
+		_tracer_pool.append(mesh)
+		_tracer_tweens.append(null)
+
+
+## 曳光飞完的回调：隐藏回池，不再 queue_free。
+func _retire_tracer(mesh: MeshInstance3D) -> void:
+	if is_instance_valid(mesh):
+		mesh.visible = false
+
+
+func _spawn_tracer(start_pos: Vector3, end_pos: Vector3, tracer := false) -> void:
+	var distance := start_pos.distance_to(end_pos)
+	# 贴脸射击时曳光完全来不及被看到，生成只是浪费一个网格。
+	if distance < 0.6:
 		return
-	scene.add_child(mesh)
+	_build_tracer_pool()
+	if _tracer_pool.is_empty():
+		return
+
+	var slot: int = _tracer_cursor % _tracer_pool.size()
+	_tracer_cursor = (_tracer_cursor + 1) % _tracer_pool.size()
+	var mesh: MeshInstance3D = _tracer_pool[slot]
+	if not is_instance_valid(mesh):
+		return
+	# 槽可能还在飞上一发（极密集连发才会撞上）：先停掉旧 Tween，再从这个槽重新起飞。
+	var old_tween: Tween = _tracer_tweens[slot]
+	if old_tween != null and old_tween.is_valid():
+		old_tween.kill()
+
+	mesh.material_override = _tracer_mat_special if tracer else _tracer_mat_normal
+	mesh.visible = true
 	mesh.global_position = start_pos
 
 	var dir := (end_pos - start_pos).normalized()
@@ -2085,16 +2307,17 @@ func _spawn_tracer(start_pos: Vector3, end_pos: Vector3, tracer := false) -> voi
 	# 匀速是必须的——子弹出膛后不会继续加速，缓动曲线会让它像被弹弓射出去。
 	var duration := clampf(distance / 400.0, 0.03, 0.16)
 	var tween := mesh.create_tween()
+	_tracer_tweens[slot] = tween
 	tween.set_trans(Tween.TRANS_LINEAR)
 	tween.tween_property(mesh, "global_position", end_pos, duration)
-	tween.tween_callback(mesh.queue_free)
+	tween.tween_callback(_retire_tracer.bind(mesh))
 
 
 ## 枪口闪光：每次击发在枪管末端冒一个橙色小球，0.04 秒缩没。
 ## 真实枪口焰是一闪而过，停留超过一两帧就会像在枪口挂了颗灯泡。
 func _spawn_muzzle_flash(pos: Vector3) -> void:
-	# 高倍镜开镜时整把枪是隐藏的，枪口焰不该凭空飘在镜片画面里。
-	if is_scoped():
+	# 隐藏枪身的高倍镜开镜时，枪口焰不该凭空飘在镜片画面里；棱镜保留枪身，照常闪光。
+	if scope_hides_gun():
 		return
 	var flash_mult: float = _attachment_mult("flash_mult")
 	# 枪口烟和焰光分开判：消音器能把焰压没，但枪口仍然会吐一小团烟。
@@ -2978,6 +3201,9 @@ func switch_to(new_index: int) -> void:
 	_bind_scope_nodes()
 	# 新枪可能背着在背包里换过的瞄具，切过来立刻同步一次，别等 0.4 秒检测。
 	refresh_optic()
+	# 握点随枪型变，手也要跟着重锚；否则手还停在上一把枪的握把上。
+	if player != null and player.has_method("refresh_first_person_arms"):
+		player.refresh_first_person_arms()
 	# 掏出动画：先把新枪摆到下方起点，_process 里再逐帧抬起。
 	# 人机功效越高掏得越快；0.55 的重器材仍有约 1.5 倍基础时长。
 	_drawing = true

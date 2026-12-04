@@ -63,10 +63,12 @@ const ATTACHMENTS := [
 		"desc": "制式镜筒红点，光点清晰，适合作战距离内的快速瞄准。"},
 	{"id": "holo_sq", "name": "EOTech EXPS3 全息", "slot": "optic", "price": 620,
 		"desc": "方形全息分划，镜体较重但据枪更稳。"},
-	{"id": "prism2x", "name": "Trijicon ACOG 2x 棱镜", "slot": "optic", "price": 760,
-		"desc": "两倍定倍棱镜，中距离索敌与精度兼顾。"},
+	{"id": "prism2x", "name": "Trijicon ACOG 1.5x 棱镜", "slot": "optic", "price": 760,
+		"desc": "1.5 倍定倍棱镜，中近距离索敌与精度兼顾。"},
 	{"id": "scope4x", "name": "Trijicon ACOG TA31 4x", "slot": "optic", "price": 980,
 		"desc": "四倍战术镜，中远距离射击专用，近战视野很窄。"},
+	{"id": "prism_thermal", "name": "FLIR 热成像棱镜", "slot": "optic", "price": 1480,
+		"desc": "白热画中画棱镜，隔着烟雾和暗处也能把热源挑出来。"},
 	{"id": "scope6x", "name": "Vortex Razor HD Gen III 8x", "slot": "optic", "price": 1480,
 		"desc": "八倍密位分划镜，大图远段（150 米外）专用，举镜最慢。"},
 
@@ -430,42 +432,124 @@ static func legacy_level_for_plate(id: String) -> int:
 #   RIGS             胸挂（决定携带弹匣数）
 # 最终挡弹率 = PLATE_LEVELS.block + PLATE_MATERIALS.block_bonus，上限 95%。
 
-## 插板材质。决定单块重量、价格和少量防护加成。
-## weight 是每一块的公斤数：插板带得越多，总负重越大，移速和体力回复越差。
+## 插板材质。决定单块重量、价格、挡弹加成，以及耐久上限与磨损速度。
+## durability 是 I 级板的耐久上限，等级越高板越厚（见 PLATE_LEVELS.hp_mult）。
+## wear 是每挡下一发掉多少耐久的倍率：陶瓷一次掉得多，钢制几乎不掉。
 const PLATE_MATERIALS := [
-	{"id": "ceramic", "name": "陶瓷", "block_bonus": 0.15, "weight": 2.6, "price_mult": 1.8,
-		"desc": "防护最高但最重，多次受击后容易碎裂。"},
+	{"id": "ceramic", "name": "陶瓷", "block_bonus": 0.18, "weight": 2.6, "price_mult": 1.8,
+		"durability": 100.0, "wear": 1.4,
+		"desc": "挡弹率最高，但每挡一发掉耐久最快，连吃几发就碎。"},
 	{"id": "pe", "name": "聚乙烯", "block_bonus": 0.08, "weight": 1.2, "price_mult": 1.4,
-		"desc": "超高分子量聚乙烯，最轻，几乎不影响机动。"},
-	{"id": "steel", "name": "钢制", "block_bonus": 0.10, "weight": 3.4, "price_mult": 0.6,
-		"desc": "便宜耐用，但最重，而且受击会有崩溅。"},
-	{"id": "composite", "name": "复合", "block_bonus": 0.06, "weight": 1.9, "price_mult": 1.0,
-		"desc": "陶瓷与聚合物复合，均衡的入门选择。"},
+		"durability": 70.0, "wear": 0.85,
+		"desc": "最轻、几乎不影响机动，耐久池薄，靠轻量化取胜。"},
+	{"id": "steel", "name": "钢制", "block_bonus": 0.04, "weight": 3.8, "price_mult": 0.6,
+		"durability": 190.0, "wear": 0.5,
+		"desc": "最重、挡弹率偏低，但耐久极高且几乎不磨损，能一直扛。"},
+	{"id": "composite", "name": "复合", "block_bonus": 0.10, "weight": 1.9, "price_mult": 1.0,
+		"durability": 130.0, "wear": 1.0,
+		"desc": "陶瓷与聚合物复合，挡弹与耐久都在中间，均衡选择。"},
 ]
 
-## 插板防护等级。最终挡弹率 = 等级基础 + 材质加成。
+## 插板防护等级。最终挡弹率 = 等级基础 + 材质加成；hp_mult 放大耐久上限。
 const PLATE_LEVELS := [
-	{"level": 1, "block": 0.30, "name": "I 级", "price": 400},
-	{"level": 2, "block": 0.45, "name": "II 级", "price": 800},
-	{"level": 3, "block": 0.60, "name": "III 级", "price": 1500},
-	{"level": 4, "block": 0.72, "name": "IV 级", "price": 2600},
+	{"level": 1, "block": 0.30, "name": "I 级", "price": 400, "hp_mult": 1.0},
+	{"level": 2, "block": 0.45, "name": "II 级", "price": 800, "hp_mult": 1.15},
+	{"level": 3, "block": 0.60, "name": "III 级", "price": 1500, "hp_mult": 1.3},
+	{"level": 4, "block": 0.72, "name": "IV 级", "price": 2600, "hp_mult": 1.45},
 ]
 
-## 防弹衣载体：本身不挡弹，决定能装几块插板和覆盖哪些部位。
-## parts 与 Loadout.resolve_part() 返回的部位名一致；left_side / right_side
-## 是躯干两侧，已经加进 Loadout.ARMOR_PARTS 并在 resolve_part 里返回。
+## 分部位插板容量：每个部位独立上限，同一部位可以叠多块插板。
+## 一块插板只保护自己所在的部位；叠得多等于耐久池更厚，但重量线性上升。
+## 部位 id 与 Loadout.resolve_part() 的返回值一致。
+const PLATE_PART_CAPS := {
+	"chest": 4,
+	"abdomen": 2,
+	"back": 4,
+	"left_shoulder": 1,
+	"right_shoulder": 1,
+	"left_side": 1,
+	"right_side": 1,
+}
+
+## 部位展示顺序：从正面胸口往下，再肩、侧，最后背面。
+const PLATE_PART_ORDER := [
+	"chest", "abdomen", "left_shoulder", "right_shoulder",
+	"left_side", "right_side", "back",
+]
+
+const PLATE_PART_LABELS := {
+	"chest": "胸部",
+	"abdomen": "腹部",
+	"back": "背部",
+	"left_shoulder": "左肩",
+	"right_shoulder": "右肩",
+	"left_side": "左侧躯干",
+	"right_side": "右侧躯干",
+}
+
+## 窄处（背包装备栏、结算行）用的短名，避免一行塞不下七个部位。
+const PLATE_PART_SHORT := {
+	"chest": "胸",
+	"abdomen": "腹",
+	"back": "背",
+	"left_shoulder": "左肩",
+	"right_shoulder": "右肩",
+	"left_side": "左肋",
+	"right_side": "右肋",
+}
+
+## 防弹衣载体：本身不挡弹，决定哪些部位可以挂插板。
+## 每个部位能挂几块由 PLATE_PART_CAPS 决定，载体不再设"总板数"上限：
+## 想堆满就得吃满重量，机动性代价由 total_weight() 统一结算。
 ## weight 是背心本体的公斤数，插板另算（见 PLATE_MATERIALS.weight）。
 const ARMOR_CARRIERS := [
-	{"id": "carrier_none", "name": "无防弹衣", "max_plates": 0, "weight": 0.0, "price": 0,
+	{"id": "carrier_none", "name": "无防弹衣", "weight": 0.0, "price": 0,
 		"parts": [], "desc": "不穿防弹衣，无法安装插板。"},
-	{"id": "carrier_light", "name": "轻型携板背心", "max_plates": 2, "weight": 1.4, "price": 800,
-		"parts": ["chest", "back"], "desc": "前后各一块插板，最轻便。"},
-	{"id": "carrier_assault", "name": "突击背心", "max_plates": 4, "weight": 3.6, "price": 1800,
-		"parts": ["chest", "back", "left_side", "right_side"], "desc": "前后加两侧，覆盖躯干主要投影。"},
-	{"id": "carrier_heavy", "name": "重型板载背心", "max_plates": 6, "weight": 6.5, "price": 2800,
-		"parts": ["chest", "back", "left_side", "right_side", "groin", "shoulders"],
-		"desc": "全身覆盖，但机动性最差。"},
+	{"id": "carrier_light", "name": "轻型携板背心", "weight": 1.4, "price": 800,
+		"parts": ["chest", "back"], "desc": "只能挂前后板，最轻便，适合只要正面防护的打法。"},
+	{"id": "carrier_assault", "name": "突击背心", "weight": 3.6, "price": 1800,
+		"parts": ["chest", "abdomen", "back", "left_side", "right_side"],
+		"desc": "前后加腹部与两侧，覆盖躯干主要投影，机动与防护均衡。"},
+	{"id": "carrier_heavy", "name": "重型板载背心", "weight": 6.5, "price": 2800,
+		"parts": ["chest", "abdomen", "back", "left_shoulder", "right_shoulder",
+			"left_side", "right_side"],
+		"desc": "全部七个部位都能挂板，堆满后防护最全面，但机动性最差。"},
 ]
+
+
+## 单个部位最多能挂几块插板。未知部位返回 0。
+static func plate_part_capacity(part: String) -> int:
+	return int(PLATE_PART_CAPS.get(part, 0))
+
+
+static func plate_part_label(part: String) -> String:
+	return String(PLATE_PART_LABELS.get(part, part))
+
+
+## 短名：背包这种窄栏用，一行能放下全部部位。
+static func plate_part_short(part: String) -> String:
+	return String(PLATE_PART_SHORT.get(part, part))
+
+
+## 载体可挂板的部位，顺序按 PLATE_PART_ORDER 重排，界面不用再排一次。
+static func carrier_parts(id: String) -> Array[String]:
+	var out: Array[String] = []
+	var carrier := armor_carrier(id)
+	var raw: Variant = carrier.get("parts", [])
+	if typeof(raw) != TYPE_ARRAY:
+		return out
+	for part in PLATE_PART_ORDER:
+		if String(part) in raw:
+			out.append(String(part))
+	return out
+
+
+## 载体所有部位加起来的插板总容量（不是"必须装几块"，只是上限）。
+static func carrier_capacity(id: String) -> int:
+	var total := 0
+	for part in carrier_parts(id):
+		total += plate_part_capacity(part)
+	return total
 
 ## 头盔：无插板，防护完全由材质和切型决定。parts 对应 Loadout.HELMET_PARTS。
 ## weight 是头盔公斤数，直接计入移速与体力回复惩罚；面罩/护颚越大越重。
@@ -698,6 +782,21 @@ static func plate_speed_mult(material_id: String) -> float:
 	return float(plate_material(material_id).get("speed_mult", 1.0))
 
 
+## 一块插板的耐久上限：材质基础 × 等级厚度倍率。
+## 陶瓷 III 级 130，钢制 III 级 227，聚乙烯 III 级 91。
+static func plate_max_hp(material_id: String, level: int) -> float:
+	var material := plate_material(material_id)
+	var level_def := plate_level(level)
+	if material.is_empty() or level_def.is_empty():
+		return 100.0
+	return maxf(1.0, float(material.get("durability", 100.0)) * float(level_def.get("hp_mult", 1.0)))
+
+
+## 挡下一发掉多少耐久的倍率：陶瓷掉得最快，钢制最耐用。
+static func plate_wear(material_id: String) -> float:
+	return maxf(0.05, float(plate_material(material_id).get("wear", 1.0)))
+
+
 ## 单块插板价格 = 等级价格 × 材质倍率。
 static func plate_price(material_id: String, level: int) -> int:
 	var material := plate_material(material_id)
@@ -786,17 +885,21 @@ static func rig_max_magazines(id: String) -> int:
 	return int(rig(id).get("max_magazines", 2))
 
 
-## 从一组覆盖部位推断最合适的载体（旧存档迁移用）。装不下就退重型。
+## 从一组覆盖部位推断最合适的载体（旧存档迁移用）。同部位可能有多块板，
+## 按"部位逐个计数 + 分部位容量"判断，装不下就退重型。
 static func carrier_for_parts(parts: Array[String]) -> String:
 	if parts.is_empty():
 		return "carrier_none"
 	for c: Dictionary in ARMOR_CARRIERS:
-		if int(c.get("max_plates", 0)) < parts.size():
-			continue
 		var slots: Array = c.get("parts", [])
+		var counts: Dictionary = {}
 		var fits := true
 		for part in parts:
 			if not part in slots:
+				fits = false
+				break
+			counts[part] = int(counts.get(part, 0)) + 1
+			if int(counts[part]) > plate_part_capacity(part):
 				fits = false
 				break
 		if fits:

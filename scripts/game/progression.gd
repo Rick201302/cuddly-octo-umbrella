@@ -68,10 +68,12 @@ const NODES := [
 			"kind": "attachment", "target": "reddot_tube"},
 	{"id": "opt_holo", "name": "全息瞄具", "desc": "解锁 EOTech EXPS3 全息瞄具", "cost": 2, "needs": "opt_tube", "tier": 3,
 			"kind": "attachment", "target": "holo_sq"},
-	{"id": "opt_prism", "name": "2 倍棱镜", "desc": "解锁 ACOG 2x 棱镜", "cost": 2, "needs": "opt_tube", "tier": 3,
+	{"id": "opt_prism", "name": "1.5 倍棱镜", "desc": "解锁 ACOG 1.5x 棱镜", "cost": 2, "needs": "opt_tube", "tier": 3,
 			"kind": "attachment", "target": "prism2x"},
 	{"id": "opt_scope4x", "name": "4 倍镜", "desc": "解锁 ACOG TA31 4 倍镜", "cost": 2, "needs": "opt_tube", "tier": 3,
 			"kind": "attachment", "target": "scope4x"},
+	{"id": "opt_thermal", "name": "热成像棱镜", "desc": "解锁 FLIR 热成像棱镜（白热画中画）", "cost": 3, "needs": "opt_prism", "tier": 4,
+			"kind": "attachment", "target": "prism_thermal"},
 	{"id": "opt_scope6x", "name": "8 倍镜", "desc": "解锁 Vortex Razor 8 倍镜", "cost": 3, "needs": "opt_scope4x", "tier": 4,
 			"kind": "attachment", "target": "scope6x"},
 	# ---------------------------------------------------------------- 配件：枪口 / 弹匣
@@ -151,6 +153,10 @@ const NODES := [
 			"kind": "support", "target": "marker_supply"},
 	{"id": "sup_heli", "name": "直升机标记弹", "desc": "解锁蓝色直升机标记弹", "cost": 3, "needs": "sup_supply", "tier": 2,
 			"kind": "support", "target": "marker_heli"},
+	{"id": "sup_chaff", "name": "铝箔烟雾标记弹", "desc": "解锁银白铝箔烟雾：热成像与肉眼同样看不透", "cost": 2, "needs": "sup_ir", "tier": 2,
+			"kind": "support", "target": "marker_chaff"},
+	{"id": "sup_jammer", "name": "信号干扰器", "desc": "解锁灰箱干扰器：60 米内支援信标全部失效", "cost": 3, "needs": "sup_ir_recon", "tier": 3,
+			"level": 8, "kind": "support", "target": "marker_jammer"},
 ]
 var level := 1
 var xp := 0

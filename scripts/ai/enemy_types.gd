@@ -41,6 +41,8 @@ static func _rifleman() -> Dictionary:
 		"combat_speed": 4.4,
 		"sight_range": 34.0,
 		"fire_range": 38.0,
+		# 距离伤害衰减用的口径（见 ballistics.gd）；伤害基准仍是下面的 damage。
+		"caliber_id": "762x39",
 		"damage": 6.0,
 		"fire_interval": 0.32,
 		"reaction_time": 0.28,
@@ -68,6 +70,8 @@ static func _rusher() -> Dictionary:
 		"combat_speed": 6.2,
 		"sight_range": 28.0,
 		"fire_range": 22.0,
+		# 距离伤害衰减用的口径（见 ballistics.gd）；伤害基准仍是下面的 damage。
+		"caliber_id": "9mm",
 		"damage": 5.0,
 		"fire_interval": 0.55,
 		"reaction_time": 0.18,
@@ -94,6 +98,8 @@ static func _sniper() -> Dictionary:
 		"combat_speed": 3.0,
 		"sight_range": 58.0,
 		"fire_range": 62.0,
+		# 距离伤害衰减用的口径（见 ballistics.gd）；伤害基准仍是下面的 damage。
+		"caliber_id": "762x54r",
 		"damage": 42.0,
 		"fire_interval": 1.9,
 		"reaction_time": 0.5,
@@ -121,6 +127,8 @@ static func _heavy() -> Dictionary:
 		"combat_speed": 2.9,
 		"sight_range": 30.0,
 		"fire_range": 30.0,
+		# 距离伤害衰减用的口径（见 ballistics.gd）；伤害基准仍是下面的 damage。
+		"caliber_id": "556",
 		"damage": 9.0,
 		"fire_interval": 0.24,
 		"reaction_time": 0.35,
@@ -148,6 +156,8 @@ static func _grenadier() -> Dictionary:
 		"combat_speed": 3.8,
 		"sight_range": 32.0,
 		"fire_range": 34.0,
+		# 距离伤害衰减用的口径（见 ballistics.gd）；伤害基准仍是下面的 damage。
+		"caliber_id": "545",
 		"damage": 5.0,
 		"fire_interval": 0.4,
 		"reaction_time": 0.32,
@@ -174,6 +184,8 @@ static func _commander() -> Dictionary:
 		"combat_speed": 3.6,
 		"sight_range": 40.0,
 		"fire_range": 40.0,
+		# 距离伤害衰减用的口径（见 ballistics.gd）；伤害基准仍是下面的 damage。
+		"caliber_id": "762x39",
 		"damage": 7.0,
 		"fire_interval": 0.3,
 		"reaction_time": 0.25,
@@ -208,6 +220,8 @@ static func _boss() -> Dictionary:
 		"combat_speed": 4.8,
 		"sight_range": 60.0,
 		"fire_range": 80.0,
+		# 距离伤害衰减用的口径（见 ballistics.gd）；伤害基准仍是下面的 damage。
+		"caliber_id": "127x99",
 		# 专属 12.7mm 级重机枪：单发 14、射速 0.16s/发（约 87.5 发/分钟，88 伤害/秒），
 		# 慢射速大单发——打头一枪掉血肉眼可见，但比旧参数更容易被闪避。
 		"damage": 14.0,

@@ -1,7 +1,7 @@
 class_name MarkerModels
 extends RefCounted
 
-## 五种支援标记弹的程序化模型。掉落在地上的物资与飞行中的投掷体共用这一套，
+## 七种支援标记弹的程序化模型。掉落在地上的物资与飞行中的投掷体共用这一套，
 ## 保证「地上捡到的和手里扔出去的是同一个东西」。
 ##
 ## 外形必须互相有区分度：只看剪影就能认出叫的是哪种支援。
@@ -10,6 +10,8 @@ extends RefCounted
 ##   marker_supply  绿色方箱 + 十字涂装        ← 物资增援
 ##   marker_heli    蓝色罐 + 白色 H 涂装       ← 直升机
 ##   marker_ir_recon   红色罐 + 碟形天线          ← 红外频闪侦察标记
+##   marker_jammer     灰色方箱 + 鞭状天线        ← 信号干扰器
+##   marker_chaff      银白罐 + 顶部箔条板        ← 铝箔烟雾
 ##
 ## 所有尺寸都按真实投掷物体量写：罐体直径 33mm、总高约 95mm。
 
@@ -19,6 +21,8 @@ const COLORS := {
 	"marker_supply": Color(0.24, 0.52, 0.26),
 	"marker_heli": Color(0.16, 0.30, 0.62),
 	"marker_ir_recon": Color(0.46, 0.13, 0.14),
+	"marker_jammer": Color(0.52, 0.54, 0.50),
+	"marker_chaff": Color(0.78, 0.80, 0.83),
 }
 
 const LABELS := {
@@ -27,6 +31,8 @@ const LABELS := {
 	"marker_supply": "补给标记",
 	"marker_heli": "直升机标记",
 	"marker_ir_recon": "侦察标记（红外）",
+	"marker_jammer": "信号干扰器",
+	"marker_chaff": "铝箔烟雾",
 }
 
 
@@ -52,7 +58,7 @@ static func build(kind: String) -> Node3D:
 	var cap := _mat(body_color.darkened(0.35), 0.8, 0.3)
 
 	match kind:
-		"marker_supply":
+		"marker_supply", "marker_jammer":
 			_build_square(root, shell, cap)
 		_:
 			_build_canister(root, shell, cap)
@@ -82,6 +88,14 @@ static func build(kind: String) -> Node3D:
 					_mat(Color(0.92, 0.94, 0.96), 0.5, 0.5))
 			_box(root, Vector3(0, 0.004, -0.034), Vector3(0.04, 0.004, 0.008),
 				_mat(Color(0.92, 0.94, 0.96), 0.5, 0.5))
+		"marker_jammer":
+			# 顶上一根小鞭状天线：这是"机器"不是"烟"，剪影一眼能分。
+			_box(root, Vector3(0.0, 0.115, 0.0), Vector3(0.006, 0.09, 0.006), cap)
+		"marker_chaff":
+			# 顶部三片细箔条：铝箔干扰弹的识别特征。
+			for offset: Vector3 in [Vector3(-0.02, 0, 0), Vector3(0.0, 0, 0.008), Vector3(0.02, 0, 0)]:
+				_box(root, offset + Vector3(0, 0.106, 0), Vector3(0.012, 0.004, 0.03),
+					_mat(Color(0.88, 0.90, 0.93), 0.35, 0.7))
 	return root
 
 
