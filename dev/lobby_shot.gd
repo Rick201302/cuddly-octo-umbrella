@@ -3,13 +3,19 @@ extends Node
 ## 大厅（开始菜单）现状截图。用法: godot --path . res://dev/lobby_shot.tscn
 
 
+## 模组页要有内容才看得出排版：临时放一份示例配装文件，拍完删掉。
+const SAMPLE_MOD_FILE := "user://mods/loadouts/示例配装.json"
+
+
 func _ready() -> void:
+	# 先落示例文件再建大厅：模组页在 _ready 里扫一次目录。
+	_write_sample_mod()
 	var lobby = load("res://scenes/lobby.tscn").instantiate()
 	add_child(lobby)
 	await get_tree().create_timer(1.2).timeout
 
-	# 主页 + 四个子页各拍一张：确认是"点进去"的独立页面，不是原地往下展开。
-	for page_id in ["home", "solo", "multi", "settings", "keys", "match", "daily", "tree", "room"]:
+	# 主页 + 各子页各拍一张：确认是"点进去"的独立页面，不是原地往下展开。
+	for page_id in ["home", "solo", "multi", "settings", "keys", "match", "daily", "tree", "room", "manual", "mods"]:
 		lobby.call("_show_page", page_id)
 		await get_tree().create_timer(0.35).timeout
 		await RenderingServer.frame_post_draw
@@ -17,4 +23,23 @@ func _ready() -> void:
 		var path := "res://dev/lobby_%s.png" % page_id
 		var err := img.save_png(path)
 		print("LOBBY: %s (%s)" % [path, "ok" if err == OK else "失败"])
+	_remove_sample_mod()
 	get_tree().quit(0)
+
+
+func _write_sample_mod() -> void:
+	DirAccess.make_dir_recursive_absolute("user://mods/loadouts")
+	var file := FileAccess.open(SAMPLE_MOD_FILE, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(JSON.stringify({
+		"name": "示例配装",
+		"weapons": {"primary": "ar15", "secondary": "", "sidearm": "pistol"},
+		"rig": "rig_light",
+	}))
+	file.close()
+
+
+func _remove_sample_mod() -> void:
+	if FileAccess.file_exists(SAMPLE_MOD_FILE):
+		DirAccess.remove_absolute(SAMPLE_MOD_FILE)

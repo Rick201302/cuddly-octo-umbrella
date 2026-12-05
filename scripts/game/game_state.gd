@@ -2165,6 +2165,42 @@ func save_loadout_preset(weapons: Dictionary, preset_name := "默认") -> bool:
 	return _write_presets(presets)
 
 
+## 从模组文件导入一整套配装：直接追加到配装列表，不改当前手上这套。
+## entry 的字段跟 _build_preset_entry() 一致；只有 weapons 是字典才算数。
+## 名字与内置/已有配装撞了就自动加后缀（改名不覆盖别人存的那套），
+## 返回最终存下的名字，失败返回空串。
+func import_loadout_preset(entry: Dictionary) -> String:
+	if typeof(entry.get("weapons", null)) != TYPE_DICTIONARY:
+		return ""
+	var presets := _read_presets()
+	var base_name := String(entry.get("name", "")).strip_edges()
+	if base_name == "":
+		base_name = "导入配装"
+	var final_name := _unique_preset_name(base_name, presets)
+	var clean: Dictionary = entry.duplicate(true)
+	clean["name"] = final_name
+	presets.append(clean)
+	if not _write_presets(presets):
+		return ""
+	return final_name
+
+
+## 取一个不冲突的配装名：内置配装与已存配装都算占用，"名字 (2)" 依次往后试。
+func _unique_preset_name(base_name: String, presets: Array) -> String:
+	var taken := {}
+	for builtin_name in builtin_preset_names():
+		taken[builtin_name] = true
+	for item in presets:
+		if typeof(item) == TYPE_DICTIONARY:
+			taken[String(item.get("name", ""))] = true
+	if not taken.has(base_name):
+		return base_name
+	var index := 2
+	while taken.has("%s (%d)" % [base_name, index]):
+		index += 1
+	return "%s (%d)" % [base_name, index]
+
+
 ## 是否已经有同名的配装：部署台保存前用它决定要不要弹"是否覆盖"。
 func has_loadout_preset_named(preset_name: String) -> bool:
 	return preset_name in list_loadout_presets()

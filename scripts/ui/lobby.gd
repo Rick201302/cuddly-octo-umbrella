@@ -12,6 +12,7 @@ const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const LobbyBackdropScript := preload("res://scripts/ui/lobby_backdrop.gd")
 ## 装备图鉴：整屏子页，武器/物品/医疗物资按分类查，见 field_manual.gd。
 const FieldManualScript := preload("res://scripts/ui/field_manual.gd")
+const ModsPageScript := preload("res://scripts/ui/mods_page.gd")
 
 ## 连接超时：ENet 对不可达 IP 的失败回调可能很慢，大厅先自己兜底。
 ## 两台机器走无线/跨网段时握手会被拉长；如果主机正好在进图（建图要几秒），
@@ -55,6 +56,8 @@ const MENU_ENTRIES := [
 	["settings", "设置", "settings"],
 	# 图鉴放在设置和退出之间：查完资料接着回设置，或者直接退游戏。
 	["manual", "装备图鉴", "manual"],
+	# 模组紧贴退出上面：装模组、导配装是"改游戏内容"的事，归在最后一档。
+	["mods", "模组", "mods"],
 	# target 用伪页面 id "quit"：_make_entry 里特判成直接关进程，不进 _pages。
 	["quit", "退出游戏", "quit"],
 ]
@@ -66,6 +69,8 @@ const PAGE_SETTINGS := "settings"
 const PAGE_KEYS := "keys"
 ## 装备图鉴：整屏子页（和升级树一样挂在根节点上），不在左栏里。
 const PAGE_MANUAL := "manual"
+## 模组页：整屏，目录约定 + 配装导入（同图鉴一样挂根节点上）。
+const PAGE_MODS := "mods"
 ## 对局规则页：空投数量/价值、禁用增援开关。只在开局前能改。
 const PAGE_MATCH := "match"
 const PAGE_ROOM := "room"
@@ -234,6 +239,11 @@ func _build_menu_column() -> VBoxContainer:
 	manual.setup(_go_back)
 	_add_overlay_page(PAGE_MANUAL, manual)
 	manual.set_meta("back_to", PAGE_HOME)
+	# 模组页也是整屏：左栏放目录操作，右栏放配装文件列表。
+	var mods := ModsPageScript.new()
+	mods.setup(_go_back)
+	_add_overlay_page(PAGE_MODS, mods)
+	mods.set_meta("back_to", PAGE_HOME)
 	return column
 
 
