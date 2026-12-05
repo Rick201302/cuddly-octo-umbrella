@@ -85,13 +85,12 @@ const DATA := [
 	},
 	{
 		"id": "prism2x",
-		"name": "1.5 倍棱镜",
+		"name": "2 倍棱镜",
 		# kind 必须是 scope：只有 scope 才走画中画取景链路（SubViewport + 倍率相机）。
 		# 但 hidden_gun=false —— 棱镜开镜保留枪身，放大画面铺在 HUD 画中画方窗里。
 		"kind": "scope",
-		# 1.5 倍：真实 ACOG 1.5x16（TA44）就是这个档位。2.0 在小图上太贴脸，
-		# 1.8 仍然偏近，1.5 才同时保住"比肉眼近一点"和步枪手感。
-		"zoom": 1.5,
+		# 2 倍：按需求从 1.5 提到 2.0（游戏内统一叫 2 倍棱镜）。
+		"zoom": 2.0,
 		"sight_height": 0.092,
 		"window_pos": Vector3(0.0, 0.105, -0.06),
 		"window_radius": 0.026,
@@ -138,6 +137,48 @@ const DATA := [
 		"reticle": "mil_cross",
 		"hidden_gun": false,
 	},
+	{
+		"id": "flip_1_3",
+		"name": "Sig Sauer ROMEO8T + Juliet3 3×",
+		"kind": "scope",
+		# 翻转式：1 倍全息 + 3 倍放大镜。kind 仍是 scope —— 开镜走倍镜管线
+		# （画中画/灵敏度/收枪），具体哪套光路由 modes 里的当前档决定。
+		"zoom": 3.0,
+		"sight_height": 0.104,
+		"window_pos": Vector3(0.0, 0.118, -0.06),
+		"window_radius": 0.024,
+		"reticle": "none",
+		"hidden_gun": false,
+		# 翻转镜：两支镜都挂枪上，切到 1× 时 3× 放大镜绕右侧铰链翻到画面外。
+		"keep_models": true,
+		"hinge": {"dx": 0.042, "dy": -0.004, "dz": 0.05, "angle": -104.0},
+		"modes": [
+			{"name": "全息 1×", "zoom": 1.0, "reticle": "holo_box", "model": "holo", "sight_dy": 0.0, "dz": -0.03},
+			# 3 倍档不叠准星：全息分划在放大镜前面，镜内只该看到放大画面。
+			{"name": "3× 翻转", "zoom": 3.0, "reticle": "holo_box", "model": "scope", "sight_dy": 0.0, "dz": 0.05},
+		],
+	},
+	{
+		"id": "stack_1_6",
+		"name": "Aimpoint COMPM4 + 4× 叠装",
+		"kind": "scope",
+		# 上下叠装：上面筒状红点（1 倍）、下面 4 倍镜。红点比主光轴高 3cm，
+		# 开镜到红点档时枪整体下压 3cm，红点才会落在屏幕中心。
+		# 3cm 是上限：再大 4× 档举镜时整把枪要抬 5cm 以上，机匣会把下半屏全挡黑，
+		# 而且 4× 镜筒会压进导轨里（光轴离导轨顶只剩 6mm）。
+		"zoom": 4.0,
+		"sight_height": 0.112,
+		"window_pos": Vector3(0.0, 0.130, -0.06),
+		"window_radius": 0.026,
+		"reticle": "mil_cross",
+		"hidden_gun": false,
+		# 上下叠装是两支镜同时挂在枪上：两档模型都建出来，只有当前档参与成像。
+		"keep_models": true,
+		"modes": [
+			{"name": "筒状红点 1×", "zoom": 1.0, "reticle": "dot", "model": "tube_dot", "sight_dy": 0.030, "dz": 0.04},
+			{"name": "4× 镜", "zoom": 4.0, "reticle": "cross", "model": "scope", "sight_dy": -0.030, "dz": -0.05},
+		],
+	},
 ]
 
 
@@ -173,11 +214,107 @@ static func zoom_of(id: String) -> float:
 	return float(d["zoom"])
 
 
+## 变倍范围（x = 最小倍率, y = 最大倍率）。不留 zoom_min/zoom_max 的是定倍镜，
+## 返回 Vector2.ZERO 让调用方走 zoom_of() 的老路径。
+static func zoom_range(id: String) -> Vector2:
+	var d: Dictionary = by_id(id)
+	if not d.has("zoom_min") or not d.has("zoom_max"):
+		return Vector2.ZERO
+	var lo := maxf(1.0, float(d["zoom_min"]))
+	var hi := maxf(lo, float(d["zoom_max"]))
+	return Vector2(lo, hi)
+
+
+static func is_zoomable(id: String) -> bool:
+	var span: Vector2 = zoom_range(id)
+	if span.y > span.x:
+		return true
+	return is_multi_mode(id)
+
+
+## 组合瞄具（翻转 / 叠装）的档位表。没有 modes 的瞄具返回空数组。
+static func modes_of(id: String) -> Array:
+	var d: Dictionary = by_id(id)
+	if not d.has("modes"):
+		return []
+	return d["modes"]
+
+
+## 是否两档模型同时保留（上下叠装镜是两支实物镜挂在一起）。
+## 翻转镜的铰链（相对瞄具光轴基准点的偏移与翻起角度），没有铰链返回空字典。
+static func hinge_of(id: String) -> Dictionary:
+	return by_id(id).get("hinge", {})
+
+
+static func keeps_models(id: String) -> bool:
+	var info: Dictionary = by_id(id)
+	return bool(info.get("keep_models", false))
+
+
+static func is_multi_mode(id: String) -> bool:
+	return modes_of(id).size() >= 2
+
+
+static func mode_count(id: String) -> int:
+	return modes_of(id).size()
+
+
+## 取第 index 档的数据；越界时夹到有效档位，空表返回空字典。
+static func mode_of(id: String, index: int) -> Dictionary:
+	var modes: Array = modes_of(id)
+	if modes.is_empty():
+		return {}
+	return modes[clampi(index, 0, modes.size() - 1)]
+
+
+static func mode_zoom(id: String, index: int) -> float:
+	var mode: Dictionary = mode_of(id, index)
+	if mode.is_empty():
+		return zoom_of(id)
+	return maxf(1.0, float(mode.get("zoom", 1.0)))
+
+
+static func mode_reticle(id: String, index: int) -> String:
+	var mode: Dictionary = mode_of(id, index)
+	if mode.is_empty():
+		return reticle_of(id)
+	return String(mode.get("reticle", reticle_of(id)))
+
+
+## 该档光轴相对主光轴的垂直偏移（>0 = 更高）。
+static func mode_sight_dy(id: String, index: int) -> float:
+	var mode: Dictionary = mode_of(id, index)
+	if mode.is_empty():
+		return 0.0
+	return float(mode.get("sight_dy", 0.0))
+
+
+## 该档是否走倍镜画中画（组合瞄具的 1 倍档不走）。
+static func mode_is_scoped(id: String, index: int) -> bool:
+	if not is_multi_mode(id):
+		return true
+	var mode: Dictionary = mode_of(id, index)
+	return String(mode.get("model", "scope")) == "scope"
+
+
 ## 目镜取景圆的屏幕半径（UV 单位，0.5 = 屏幕半高）。
 ## projected 是按镜片物理位置算出来的原始投影半径；这里统一乘观感放大并夹到可用区间。
 ## 3D 镜片与 HUD 遮罩必须都走这一个函数，否则两边会错位。
 static func ocular_radius(projected: float) -> float:
 	return clampf(projected * OCULAR_GAIN, OCULAR_RADIUS_MIN, OCULAR_RADIUS_MAX)
+
+
+## 准星亮度：反射式瞄具的亮点受环境光影响很大。
+## 微型红点最廉价（0.45，正对天空就淡掉）、筒式 0.75、方形全息 1.0（对着太阳也能看见）。
+static func reticle_brightness(id: String) -> float:
+	match id:
+		"reddot_micro":
+			return 0.45
+		"reddot_tube":
+			return 0.75
+		"holo_sq":
+			return 1.0
+	return 0.85
 
 
 static func reticle_of(id: String) -> String:

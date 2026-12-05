@@ -22,7 +22,9 @@ extends RefCounted
 const TileDefsScript := preload("res://scripts/game/tile_defs.gd")
 
 const MIN_SIDE := 4
-const MAX_SIDE := 64
+## 上限从 64 提到 128：远郊长街的「大」档是 96 行（384 米），
+## 被 clamp 到 64 会静默截断南半张图、导航直接废掉。
+const MAX_SIDE := 128
 ## 旧版布局缺 cell 时沿用 4 米，保证已有自定义图逐点不变。
 const DEFAULT_CELL := 4.0
 ## 新地图默认 2.5 米基础网格；4 米保留给旧瓦片原尺寸与兼容模式。
@@ -155,7 +157,8 @@ static func fine_rect(entry: Dictionary) -> Rect2:
 	var x := float(entry.get("x", 0.0))
 	var z := float(entry.get("z", 0.0))
 	var half := Vector2(0.5, 0.5)
-	if String(entry.get("kind", "")) == "wall":
+	var kind := String(entry.get("kind", ""))
+	if kind == "wall" or kind == "marking":
 		var length := float(entry.get("len", 2.0))
 		if int(entry.get("rot", 0)) % 2 == 0:
 			half = Vector2(length * 0.5, 0.25)

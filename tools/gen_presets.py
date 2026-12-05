@@ -142,6 +142,16 @@ class TileMap:
         self.fine.append({"kind": "prop", "id": tile_id,
                           "x": round(wx, 2), "z": round(wz, 2), "rot": rot})
 
+    def marking(self, x, z, length, along_x=True, style="dash", w=0.15):
+        """路面标线：纯视觉贴花，不占格、不进导航。坐标是米（世界坐标）。
+
+        style: dash 虚线 / solid 实线 / yellow 黄色实线。
+        """
+        self._check(x, z)
+        self.fine.append({"kind": "marking", "x": round(x, 2), "z": round(z, 2),
+                          "rot": 0 if along_x else 1, "len": round(length, 2),
+                          "style": style, "w": w})
+
     def _check(self, x, z):
         half_x = self.cols * CELL * 0.5
         half_z = self.rows * CELL * 0.5
@@ -160,6 +170,8 @@ class TileMap:
                     blocked.add((gx + i, gy + j))
         for entry in self.fine:
             x, z = entry["x"], entry["z"]
+            if entry["kind"] == "marking":
+                continue  # 标线不占格
             if entry["kind"] == "wall":
                 length = entry["len"]
                 along_x = entry["rot"] % 2 == 0
@@ -529,19 +541,640 @@ def audit_buildings(tm):
 DISTRICT_SIZES = {"small": 24, "medium": 32, "large": 40}
 
 
-def build_district(size_id):
-    """临城街区：一座被战火停摆的中小城市街区，主街商业带 + 支路生活块 + 两处废墟。
+# ---------------------------------------------------------------- 临城街区
+#
+# 定位：4 m 巷战网 + 12~24 m 小街块，专给冲锋枪 / 霰弹枪打的 CQB 图。
+# 上一版按"真实城市"做 16 m 干道 + 24~40 m 街块，射界均值 66 m、六成格子能
+# 看 60 m 以上——那是步枪图。这一版按下面几条重排：
+#
+# 1. 路网窄而密：只留一条 12 m 主街（两侧人行道夹 4 m 车道）和一条同样宽的
+#    横街，其余全是 4 m 后巷；街块 12~24 m 见方，不再有 40 m 大院。
+# 2. 街块四面贴楼：南北沿街连续排店铺/民房，够宽时东西也排，中间只留 1~2 格
+#    天井；天井从后巷或立面上的缺口进出，形成"楼—巷—院—巷—楼"的贴身距离。
+# 3. 后巷打断：横向后巷每隔几格塞一间过街小屋，把 4 m 巷子切成 S 形，
+#    全图没有一条能从头看到尾的直线。
+# 4. 干道设卡：主街/横街每隔 8 格用公交、残车、隔离墩占掉三格路幅里的两格，
+#    只留一侧能过人，长射界被切成 30 m 以内。
+# 5. 地标收敛：广场/停车场/加油站只占少数街块，数量按尺寸给，不再让每张图
+#    都有四五个空场子。
+#
+# 与建图器的硬约束保持一致：建筑不贴地图边界（≤ n-2），街道与院子留够
+# 奇数格给敌人出生点（建图器只在 gx/gy 都为奇数的格取样）。
 
-    布局原则（对标真实城市）：
-    - 主街 = 商业街：1 车道沥青 + 两侧人行道，沿街连续店铺（雨棚店铺为主、两层楼点缀），
-      路口有路牌、消防栓，残车与路障沿街散落——这是全图的主要交火轴线。
-    - 支路 = 生活街：8 格周期（32m 街块），街块内 4 格周期摆住宅（两层楼 + 小院），
-      院墙（矮铁丝网 + 砖矮墙）断续围着，院里停车。
-    - 两处特色地块：西北停车场（整排残车 + 水泥墩）、东北加油站（油桶 + 发电机 + 枯树）；
-      废墟地块（东南 + 西南）用瓦砾 + 破墙 + 枯盆栽打破规整。
-    - 三层公寓（house_3story，CQB 大型建筑）：每图 2~5 栋，挑贴主街的街块放，
-      是全图最硬的据点。
-    - 街道家具按真实城市节奏：路灯每 24m、残车每 40m、沙袋/路障每 80m。
+## 沿街立面首选雨棚店铺，混两层楼与一间小门面。
+DISTRICT_SHOP_POOL = [
+    "house_awning", "house_awning", "house_awning",
+    "house_2story", "house_4x4", "house_awning",
+]
+## 院内/后排住宅，不再出现雨棚。
+DISTRICT_HOUSE_POOL = [
+    "house_4x4", "house_4x4", "house_2story", "house_4x4", "house_8x4",
+]
+## 院子里的杂物：视觉 + 低位掩体。
+DISTRICT_YARD_PROPS = [
+    "crates", "trash_bin", "pallet", "cable_spool", "tire_stack",
+    "rubble_pile", "fridge", "mattress", "chair_ruined", "table_ruined",
+    "dead_tree", "plant_dead",
+]
+## 废墟地块里散落的构件。
+DISTRICT_RUIN_PROPS = [
+    "rubble_pile", "rubble_pile", "tire_stack", "oil_drum", "crates",
+    "dead_tree", "plant_dead", "mattress", "fridge",
+]
+
+
+def _dh(*parts):
+    """确定性哈希：同一组输入永远同一个值，地图完全可复现（联机两端必须一致）。"""
+    h = 2166136261
+    for part in parts:
+        h ^= int(part) & 0xFFFFFFFF
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def _hr(*parts):
+    """哈希出来的 0..1，替代不可复现的随机。"""
+    return (_dh(*parts) & 0xFFFF) / 65535.0
+
+
+def _pick(pool, *parts):
+    return pool[int(_dh(*parts) % len(pool))]
+
+
+def _road(m, x0, y0, x1, y1):
+    m.street("ground_asphalt", x0, y0, x1, y1)
+
+
+def _walk_v(m, x, y0, y1):
+    """竖向人行道：换地面材质并禁建——paint 不禁建，人行道上不能长楼。"""
+    if x < 0 or x >= m.cols:
+        return
+    m.paint("ground_sidewalk", x, y0, x, y1)
+    for gy in range(max(0, y0), min(m.rows, y1 + 1)):
+        m.no_build.add((x, gy))
+
+
+def _walk_h(m, x0, x1, y):
+    if y < 0 or y >= m.rows:
+        return
+    m.paint("ground_sidewalk", x0, y, x1, y)
+    for gx in range(max(0, x0), min(m.cols, x1 + 1)):
+        m.no_build.add((gx, y))
+
+
+def _axis_layout(n, mid):
+    """一条轴上的街区划分：中间一条 3 格主街，两侧交替铺 3~6 格小街块与 1 格后巷。
+
+    返回 (blocks, corridors)。主街走廊是 3 格（人行道 + 车道 + 人行道），
+    支巷一律 1 格（4 m），街块之间只隔一条两人并行的窄巷。
+    """
+    blocks = []
+    corrs = [(mid - 1, mid + 1)]
+    cursor = mid - 2
+    while cursor >= 1:
+        bw = 3 + int(_hr(cursor, n, 63) * 4)     # 3~6 格 = 12~24 m
+        start = max(1, cursor - bw + 1)
+        if cursor - start + 1 < 2:
+            break
+        blocks.append((start, cursor))
+        cursor = start - 1
+        if cursor < 1:
+            break
+        corrs.append((cursor, cursor))           # 1 格后巷
+        cursor -= 1
+    cursor = mid + 2
+    while cursor <= n - 2:
+        bw = 3 + int(_hr(cursor, n, 64) * 4)
+        end = min(n - 2, cursor + bw - 1)
+        if end - cursor + 1 < 2:
+            break
+        blocks.append((cursor, end))
+        nxt = end + 1
+        if nxt > n - 2:
+            break
+        corrs.append((nxt, nxt))
+        cursor = nxt + 1
+    return sorted(blocks), sorted(corrs)
+
+
+def _corridor_cells(s, e):
+    """把走廊拆成（人行道格, 车行道格）：3 格主街两侧人行道，1 格后巷全是路面。"""
+    if e - s >= 2:
+        return [s, e], list(range(s + 1, e))
+    if e - s == 1:
+        return [s], [e]
+    return [], [s]
+
+
+def _front_h(m, x0, x1, edge, downward, pool, placed, skip=0.08, seed=0):
+    """沿东西向街道摆一排在 edge 行起步的临街建筑（进深 1 格）。
+
+    downward=True ：edge 是街块最北一排，建筑往下排（面朝北街）；
+    downward=False：edge 是最南一排，建筑往上排（面朝南街）。
+    """
+    gx = x0
+    while gx <= x1:
+        if _hr(gx, edge, seed) < skip:
+            gx += 1                      # 空一格 = 门洞 / 过道 / 空地
+            continue
+        tile_id = _pick(pool, gx, edge, seed + 1)
+        bw, bd = footprint(tile_id, 0)
+        if gx + bw - 1 > x1:
+            # 尾巴上塞一间小门面（1 格），别让街尾空出缺口
+            tile_id = "house_4x4"
+            bw, bd = footprint(tile_id, 0)
+            if gx + bw - 1 > x1:
+                break
+        gy = edge if downward else edge - bd + 1
+        if m.place(tile_id, gx, gy, 0):
+            placed += 1
+            gx += bw
+        else:
+            gx += 1
+    return placed
+
+
+def _front_v(m, y0, y1, edge, rightward, pool, placed, skip=0.12, seed=0):
+    """沿南北向后巷摆临街建筑：rot=1，面宽 1 格、进深 2 格。"""
+    gy = y0
+    while gy <= y1:
+        if _hr(edge, gy, seed) < skip:
+            gy += 1
+            continue
+        tile_id = _pick(pool, edge, gy, seed + 1)
+        bw, bd = footprint(tile_id, 1)
+        if gy + bd - 1 > y1:
+            tile_id = "house_4x4"
+            bw, bd = footprint(tile_id, 1)
+            if gy + bd - 1 > y1:
+                break
+        gx = edge if rightward else edge - bw + 1
+        if m.place(tile_id, gx, gy, 1):
+            placed += 1
+            gy += bd
+        else:
+            gy += 1
+    return placed
+
+
+def _scatter_yard(m, x0, y0, x1, y1, seed=9, chance=0.2):
+    """在还空着的院子里撒杂物：一格一件，不压建筑。"""
+    for gy in range(y0, y1 + 1):
+        for gx in range(x0, x1 + 1):
+            if not m.free(gx, gy):
+                continue
+            if _hr(gx, gy, seed) >= chance:
+                continue
+            m.prop_at(_pick(DISTRICT_YARD_PROPS, gx, gy, seed + 1), gx, gy,
+                      int(_dh(gx, gy, seed) % 4))
+
+
+def _inner_rect(x0, y0, x1, y1):
+    """立面之后剩下的天井：南北各让 1 排；够宽时东西各让 2 列（竖排进深 2 格）。"""
+    inset_x = 2 if (x1 - x0 + 1) >= 6 else 1
+    return x0 + inset_x, y0 + 1, x1 - inset_x, y1 - 1
+
+
+def _perimeter(m, x0, y0, x1, y1, pool, placed, skip=0.08, seed=1):
+    """四面贴街的街块：南北连续排楼，够宽时东西也排，中间只留 1~2 格天井。"""
+    w = x1 - x0 + 1
+    h = y1 - y0 + 1
+    placed = _front_h(m, x0, x1, y0, True, pool, placed, skip=skip, seed=seed)
+    if h >= 3:
+        placed = _front_h(m, x0, x1, y1, False, pool, placed, skip=skip,
+                          seed=seed + 1)
+    if w >= 6:
+        placed = _front_v(m, y0, y1, x0, True, pool, placed, skip=0.16,
+                          seed=seed + 2)
+        placed = _front_v(m, y0, y1, x1, False, pool, placed, skip=0.16,
+                          seed=seed + 3)
+    return placed
+
+
+def _block_cover(m, x0, y0, x1, y1, seed):
+    """天井里的隔墙与杂物：把「院子—院墙—院子」这一整条东西向通视切断。
+
+    同一个街块行里的所有院子 y 范围相同，如果院子里空着，站在一个院里能
+    顺着整排院子看到地图另一头（大图中实测有 160 m 直线）。所以在每个院子的
+    某一列立一道贯通整个院深的南北向隔墙，把这条线截断；墙两侧仍各自通后巷。
+    """
+    ix0, iy0, ix1, iy1 = _inner_rect(x0, y0, x1, y1)
+    w = ix1 - ix0 + 1
+    h = iy1 - iy0 + 1
+    if w >= 1 and h >= 1:
+        # 隔墙位置按街块哈希抖动，别让所有院子的墙排成一条直线。
+        order = [ix0 + (i + int(_hr(x0, y0, seed) * w)) % w for i in range(w)]
+        mat = "brick" if _hr(x0, y0, seed + 2) > 0.4 else "concrete"
+        for gx in order:
+            # 逐行补墙：院子里可能已经摆了一间小屋，屋子上下的空行仍要堵住，
+            # 否则同一条院子行上还能一路看到地图另一头。
+            any_row = False
+            for gy in range(iy0, iy1 + 1):
+                if m.free(gx, gy):
+                    any_row = True
+                    break
+            if not any_row:
+                continue
+            for gy in range(iy0, iy1 + 1):
+                if m.free(gx, gy):
+                    m.wall_at(gx, gy, 1, 2.6, False, mat)
+            break
+    _scatter_yard(m, ix0, iy0, ix1, iy1, seed=seed, chance=0.5)
+
+
+def _plaza(m, x0, y0, x1, y1, placed):
+    """被楼围住的小广场：水泥铺装 + 纪念碑 + 四角工事（只占天井，不碰立面）。"""
+    m.paint("ground_concrete", x0, y0, x1, y1)
+    cx = (x0 + x1) // 2
+    cy = (y0 + y1) // 2
+    if x1 - x0 >= 2 and y1 - y0 >= 2:
+        if m.free(cx, cy):
+            m.prop_at("billboard", cx, cy, 0)
+        for dx, dy, prop in ((-1, 0, "concrete_block"), (1, 0, "concrete_block"),
+                             (0, -1, "barrel_fire"), (0, 1, "sandbag")):
+            gx, gy = cx + dx, cy + dy
+            if x0 <= gx <= x1 and y0 <= gy <= y1 and m.free(gx, gy):
+                m.prop_at(prop, gx, gy, 0)
+    elif m.free(cx, cy):
+        m.prop_at("billboard", cx, cy, 0)
+    return placed
+
+
+def _parking_block(m, x0, y0, x1, y1, placed):
+    """停车场：两排车位夹一条车道，边角放水泥墩。"""
+    m.paint("ground_concrete", x0, y0, x1, y1)
+    lanes = (y0, y1) if y1 - y0 >= 2 else (y0,)
+    for gy in lanes:
+        for gx in range(x0, x1 + 1, 2):
+            if m.free(gx, gy):
+                m.prop_at("car_wreck", gx, gy, 0 if gy == y0 else 2)
+    lane = (y0 + y1) // 2
+    if lane not in lanes:
+        for gx in range(x0, x1 + 1, 3):
+            if m.free(gx, lane):
+                m.prop_at("concrete_block", gx, lane, 0)
+    return placed
+
+
+def _gas_station(m, x0, y0, x1, y1, placed):
+    """加油站场地：油桶 + 发电机 + 广告牌，夜里是热成像的明点。"""
+    m.paint("ground_concrete", x0, y0, x1, y1)
+    for gx in range(x0, x1 + 1, 2):
+        if m.free(gx, y0):
+            m.prop_at("oil_drum", gx, y0, 0)
+    for gx, gy, prop, rot in ((x1, y1, "generator", 0), (x0, y1, "billboard", 1),
+                              (x1, y0, "crates", 0), (x0, y0, "dead_tree", 0)):
+        if gx != x1 or gy != y0:
+            if m.free(gx, gy):
+                m.prop_at(prop, gx, gy, rot)
+    return placed
+
+
+def _service_block(m, x0, y0, x1, y1, placed):
+    """集装箱堆场：混凝土台面 + 交错堆放的货柜，硬掩体最密的一块。"""
+    m.paint("ground_concrete", x0, y0, x1, y1)
+    for gy in range(y0, y1 + 1, 2):
+        for gx in range(x0, x1 + 1, 2):
+            if m.free(gx, gy):
+                m.prop_at("container", gx, gy, int(_dh(gx, gy, 51) % 2))
+    return placed
+
+
+def _ruin_block(m, x0, y0, x1, y1, placed):
+    """废墟地块：塌了一半的楼，只剩几段承重墙，墙间是瓦砾与杂物。"""
+    m.paint("ground_rubble", x0, y0, x1, y1)
+    placed = _perimeter(m, x0, y0, x1, y1, DISTRICT_SHOP_POOL, placed,
+                        skip=0.3, seed=21)
+    ix0, iy0, ix1, iy1 = _inner_rect(x0, y0, x1, y1)
+    for gy in range(iy0, iy1 + 1):
+        for gx in range(ix0, ix1 + 1):
+            if not m.free(gx, gy):
+                continue
+            r = _hr(gx, gy, 31)
+            if r < 0.42:
+                m.wall_at(gx, gy, 1, 2.2 if r < 0.15 else 1.2,
+                          (gx + gy) % 2 == 0, "concrete")
+            else:
+                m.prop_at(_pick(DISTRICT_RUIN_PROPS, gx, gy, 32), gx, gy,
+                          int(_dh(gx, gy, 33) % 4))
+    return placed
+
+
+def _apartment_block(m, x0, y0, x1, y1, placed):
+    """公寓街块：四周贴街，天井正中立一栋三层公寓（CQB 主据点）。"""
+    placed = _perimeter(m, x0, y0, x1, y1, DISTRICT_SHOP_POOL, placed, seed=1)
+    cx = x0 + (x1 - x0 + 1) // 2 - 1
+    cy = y0 + (y1 - y0 + 1) // 2 - 1
+    for tile_id in ("house_3story", "house_2story"):
+        for gx, gy in ((cx, cy), (x0 + 1, y0 + 1), (x0, y0 + 1), (x0 + 1, y0)):
+            if gx < x0 or gy < y0:
+                continue
+            w, d = footprint(tile_id, 0)
+            if gx + w - 1 > x1 or gy + d - 1 > y1:
+                continue
+            if m.place(tile_id, gx, gy, 0):
+                placed += 1
+                return placed
+    return placed
+
+
+def _fill_block(m, x0, y0, x1, y1, kind, placed):
+    w = x1 - x0 + 1
+    h = y1 - y0 + 1
+    if w < 2 or h < 2:
+        return placed
+
+    if kind in ("plaza", "parking", "gas", "service"):
+        # 地标不是一个空场子：先四面贴楼，地标只占中间那 1~2 格天井。
+        placed = _perimeter(m, x0, y0, x1, y1, DISTRICT_SHOP_POOL, placed,
+                            skip=0.06, seed=1)
+        ix0, iy0, ix1, iy1 = _inner_rect(x0, y0, x1, y1)
+        if ix1 - ix0 < 1 or iy1 - iy0 < 1:
+            return _block_cover(m, x0, y0, x1, y1, 7)
+        if kind == "plaza":
+            return _plaza(m, ix0, iy0, ix1, iy1, placed)
+        if kind == "parking":
+            return _parking_block(m, ix0, iy0, ix1, iy1, placed)
+        if kind == "gas":
+            return _gas_station(m, ix0, iy0, ix1, iy1, placed)
+        return _service_block(m, ix0, iy0, ix1, iy1, placed)
+
+    if kind == "ruin":
+        return _ruin_block(m, x0, y0, x1, y1, placed)
+    if kind == "apartment":
+        return _apartment_block(m, x0, y0, x1, y1, placed)
+
+    placed = _perimeter(m, x0, y0, x1, y1, DISTRICT_SHOP_POOL, placed,
+                        skip=0.05, seed=1 + int(_hr(x0, y0, 7) * 7))
+    # 天井里再塞一间窄屋：小街块也能两排房子贴背，把巷战距离拉长
+    ix0, iy0, ix1, iy1 = _inner_rect(x0, y0, x1, y1)
+    if ix1 >= ix0 and iy1 - iy0 >= 1 and _hr(x0, y0, 17) > 0.45:
+        gx = ix0 + (ix1 - ix0) // 2
+        gy = iy0 + (iy1 - iy0) // 2
+        tile_id = "house_2story" if _hr(gx, gy, 18) > 0.62 else "house_4x4"
+        if m.place(tile_id, gx, gy, 0):
+            placed += 1
+    _block_cover(m, x0, y0, x1, y1, 23 + int(_hr(x0, y0, 29) * 11))
+    return placed
+
+
+def _drop_sealed(m):
+    """拆掉被三面夹死的 1×1 小屋：门口全被邻居堵住，只会变成走不进的死格。
+
+    拆掉后原地留一个 4 m 缺口，既通院子，也把连排楼切成能穿的门洞。
+    """
+    removed = 0
+    for (gx, gy), (tid, rot) in list(m.cells.items()):
+        w, d = footprint(tid, rot)
+        if w != 1 or d != 1:
+            continue
+        open_sides = 0
+        for c in ((gx + 1, gy), (gx - 1, gy), (gx, gy + 1), (gx, gy - 1)):
+            if m.taken.get(c, None) is None and 0 <= c[0] < m.cols and 0 <= c[1] < m.rows:
+                open_sides += 1
+        if open_sides >= 2:
+            continue
+        del m.cells[(gx, gy)]
+        m.taken.pop((gx, gy), None)
+        removed += 1
+    return removed
+
+
+## 各民居的门朝哪一面（面号顺时针：0 北 / 1 东 / 2 南 / 3 西，未旋转时）。
+DOOR_SIDES = {
+    "house_4x4": (2,), "house_awning": (2,), "house_2story": (2,),
+    "house_8x4": (2, 3),
+}
+
+
+def _wall_cells(m):
+    """精细墙段占住的格：一段 4 m 墙正好封死一格，BFS 必须把它当墙。"""
+    cells = set()
+    for e in m.fine:
+        if e["kind"] != "wall":
+            continue
+        length = float(e["len"])
+        along_x = int(e["rot"]) % 2 == 0
+        steps = max(1, int(math.ceil(length / CELL)))
+        for i in range(steps):
+            off = -length * 0.5 + (i + 0.5) * length / steps
+            if along_x:
+                cells.add(m.cell_at(e["x"] + off, e["z"]))
+            else:
+                cells.add(m.cell_at(e["x"], e["z"] + off))
+    return cells
+
+
+def _reachable_cells(m):
+    """从玩家出生点做四邻 BFS，返回所有能走到的空地格（瓦片与墙都算障碍）。"""
+    blocked = set(m.taken) | _wall_cells(m)
+    start = (m.cols // 2, m.rows - 1)
+    seen = {start}
+    stack = [start]
+    while stack:
+        gx, gy = stack.pop()
+        for nx, ny in ((gx + 1, gy), (gx - 1, gy), (gx, gy + 1), (gx, gy - 1)):
+            if not (0 <= nx < m.cols and 0 <= ny < m.rows):
+                continue
+            if (nx, ny) in seen or (nx, ny) in blocked:
+                continue
+            seen.add((nx, ny))
+            stack.append((nx, ny))
+    return seen
+
+
+def _door_cells(gx, gy, tid, rot):
+    """一栋楼的门洞外侧格：门朝哪面由 DOOR_SIDES 给，再按 rot 旋转。"""
+    w, d = footprint(tid, rot)
+    out = []
+    for side in DOOR_SIDES.get(tid, ()):
+        world_side = (side - rot) % 4
+        if world_side == 0:
+            out += [(gx + i, gy - 1) for i in range(w)]
+        elif world_side == 2:
+            out += [(gx + i, gy + d) for i in range(w)]
+        elif world_side == 1:
+            out += [(gx + w, gy + j) for j in range(d)]
+        else:
+            out += [(gx - 1, gy + j) for j in range(d)]
+    return out
+
+
+def _reseat_sealed(m):
+    """门被堵死的楼先原地转个身：把门转到临巷/临院的一侧，尽量少拆楼。
+
+    1×1、2×1 的民居转 90/180 度不改变占地，原地就能转；转完门还堵才交给
+    _prune_sealed 拆掉。
+    """
+    for _round in range(3):
+        reach = _reachable_cells(m)
+        turned = 0
+        for (gx, gy), (tid, rot) in list(m.cells.items()):
+            if tid not in DOOR_SIDES:
+                continue
+            if any(c in reach for c in _door_cells(gx, gy, tid, rot)):
+                continue
+            w, d = footprint(tid, rot)
+            del m.cells[(gx, gy)]
+            for i in range(w):
+                for j in range(d):
+                    m.taken.pop((gx + i, gy + j), None)
+            done = False
+            for alt in ((rot + 2) % 4, (rot + 1) % 4, (rot + 3) % 4):
+                if not m.place(tid, gx, gy, alt):
+                    continue
+                if any(c in reach for c in _door_cells(gx, gy, tid, alt)):
+                    done = True
+                    turned += 1
+                    break
+                aw, ad = footprint(tid, alt)
+                del m.cells[(gx, gy)]
+                for i in range(aw):
+                    for j in range(ad):
+                        m.taken.pop((gx + i, gy + j), None)
+            if not done:
+                m.place(tid, gx, gy, rot)      # 转不动就放回原位，交给 prune
+        if turned == 0:
+            break
+    return turned
+
+
+def _prune_sealed(m):
+    """拆掉门口全部被堵死的楼：门开在别人墙上、或开进封死的后院，进去也没用。
+
+    每拆一栋就重新算一次连通（拆楼只会让更多门露出来），最多三轮。
+    """
+    for _round in range(3):
+        reach = _reachable_cells(m)
+        removed = 0
+        for (gx, gy), (tid, rot) in list(m.cells.items()):
+            if tid not in DOOR_SIDES:
+                continue
+            w, d = footprint(tid, rot)
+            doors = _door_cells(gx, gy, tid, rot)
+            if any(c in reach for c in doors):
+                continue
+            del m.cells[(gx, gy)]
+            for i in range(w):
+                for j in range(d):
+                    m.taken.pop((gx + i, gy + j), None)
+            removed += 1
+        if removed == 0:
+            break
+    return removed
+
+
+def _alley_chicanes(m, y_corrs, x_corrs, mid):
+    """后巷按段封堵：每 3~5 格必有一道横墙，4 m 直巷变成一串口袋。
+
+    旧版按 62% 概率撒墙，某些 y 上哈希连续不中，整条 160 m 巷子会一根墙都没有。
+    现在改成按段推进：段长 3~5 格（哈希抖动），段尾必砌墙，巷口让开一格；
+    这样最长的连续通视也就 20 m 左右，整张图没有能一眼看穿的巷子。
+    """
+    xs = {s for s, _e in x_corrs}
+    ys = {s for s, _e in y_corrs}
+    for s, _e in y_corrs:
+        if abs(s - mid) <= 2:
+            continue                     # 主街 / 横街不堵
+        gx = 3
+        while gx < m.cols - 3:
+            gx += 3 + int(_hr(gx, s, 71) * 3)
+            if gx >= m.cols - 3:
+                break
+            if gx in xs:                 # 巷口让开一格
+                gx += 1
+                if gx >= m.cols - 3:
+                    break
+            if (gx, s) in m.taken:
+                continue
+            m.wall_at(gx, s, 1, 2.8 if _hr(gx, s, 74) > 0.3 else 2.2,
+                      False, "concrete" if _hr(gx, s, 73) > 0.45 else "brick")
+    for s, _e in x_corrs:
+        if abs(s - mid) <= 2:
+            continue
+        gy = 3
+        while gy < m.rows - 3:
+            gy += 3 + int(_hr(s, gy, 72) * 3)
+            if gy >= m.rows - 3:
+                break
+            if gy in ys:
+                gy += 1
+                if gy >= m.rows - 3:
+                    break
+            if (s, gy) in m.taken:
+                continue
+            m.wall_at(s, gy, 1, 2.8 if _hr(s, gy, 76) > 0.3 else 2.2,
+                      True, "concrete" if _hr(s, gy, 75) > 0.45 else "brick")
+
+
+def _street_choke(m, lane, walk_a, walk_b, y, idx, along_x=False):
+    """干道设卡：三格路幅占两格，只留一侧人行道，长射界被切成 30 m 以内。
+
+    along_x=False 是南北主街（车道 + 东西两条人行道），True 是东西横街。
+    """
+    free_walk = walk_a if idx % 2 == 0 else walk_b
+    blocked_walk = walk_b if idx % 2 == 0 else walk_a
+    if along_x:
+        m.prop_at("bus_wreck" if idx % 3 == 0 else "car_wreck", y, lane, 1)
+        m.prop_at("concrete_block", y, blocked_walk, 0)
+        m.prop_at("sandbag", y + 1, blocked_walk, 0)
+        m.prop_at("traffic_cone", y - 1, free_walk, 0)
+    else:
+        m.prop_at("bus_wreck" if idx % 3 == 0 else "car_wreck", lane, y, 0)
+        m.prop_at("concrete_block", blocked_walk, y, 0)
+        m.prop_at("sandbag", blocked_walk, y + 1, 0)
+        m.prop_at("traffic_cone", free_walk, y - 1, 0)
+
+
+def _border_barriers(m, mid):
+    """地图边缘那圈 4 m 空地也是百多米直通视：沿边拉一道塌了一半的围墙。
+
+    每 6 格留 2 格豁口，人还能沿边绕行、也能从缺口打出去，但视线走不了直线；
+    南侧出生点正对的一段留空，免得一出生就贴脸墙。
+    """
+    cols, rows = m.cols, m.rows
+    for gx in range(0, cols):
+        if gx % 6 in (0, 1):
+            continue
+        for gy in (0, rows - 1):
+            if gy == rows - 1 and abs(gx - mid) <= 3:
+                continue
+            m.wall_at(gx, gy, 1, 2.6 if (gx + gy) % 3 else 1.4,
+                      True, "concrete" if (gx // 3) % 2 == 0 else "brick")
+    for gy in range(0, rows):
+        if gy % 6 in (0, 1):
+            continue
+        for gx in (0, cols - 1):
+            m.wall_at(gx, gy, 1, 2.6 if (gx + gy) % 3 else 1.4,
+                      False, "concrete" if (gy // 3) % 2 == 0 else "brick")
+
+
+def _crossing_cover(m, y_corrs, x_corrs):
+    """每个巷口的转角补一件掩体：贴墙的箱子/沙袋，给拐角交火一个依托。"""
+    for s, _e in y_corrs:
+        for s2, _e2 in x_corrs:
+            for gx, gy, prop in ((s2 - 1, s - 1, "crates"),
+                                 (s2 + 1, s + 1, "sandbag"),
+                                 (s2 - 1, s + 1, "tire_stack"),
+                                 (s2 + 1, s - 1, "trash_bin")):
+                if not (0 <= gx < m.cols and 0 <= gy < m.rows):
+                    continue
+                if not m.free(gx, gy):
+                    continue
+                if _hr(gx, gy, 111) < 0.45:
+                    continue
+                m.prop_at(prop, gx, gy, int(_dh(gx, gy, 112) % 2))
+
+
+def build_district(size_id):
+    """临城街区：4 m 后巷 + 12~24 m 小街块的老城密集街区（CQB 图）。
+
+    读法：
+    - 一条 12 m 主街和一条 12 m 横街是仅有的两条"宽"路，路口是第一处交火焦点；
+    - 其余全是 4 m 后巷，街块之间只隔一条巷子，贴脸距离 4~8 m；
+    - 每个街块四面贴楼，中间 1~2 格天井，天井与后巷之间是连续的院墙/杂物；
+    - 横向后巷被过街小屋截成口袋，干道被公交车/残车设卡，全图没有长直射界；
+    - 广场、停车场、加油站只占少数街块，其余都是住宅/店铺/公寓。
     """
     side = DISTRICT_SIZES.get(size_id, 32)
     cols = rows = side
@@ -549,160 +1182,140 @@ def build_district(size_id):
     m.fill("ground_dirt")
     mid = side // 2
 
-    # 主街（商业街）：1 车道沥青贯通 + 两侧人行道
-    m.street("ground_asphalt", mid, 0, mid, rows - 1)
-    m.street("ground_asphalt", 0, mid, cols - 1, mid)
-    m.paint("ground_sidewalk", 0, mid - 1, cols - 1, mid - 1)
-    m.paint("ground_sidewalk", 0, mid + 1, cols - 1, mid + 1)
-    m.paint("ground_cracked", 0, mid, 3, mid)
-    m.paint("ground_cracked", cols - 4, mid, cols - 1, mid)
+    # ---- 1. 路网：一条主街 + 一条横街 + 满图的 4 m 后巷 ----
+    x_blocks, x_corrs = _axis_layout(cols, mid)
+    y_blocks, y_corrs = _axis_layout(rows, mid)
+    for s, e in x_corrs:
+        walks, roads = _corridor_cells(s, e)
+        for x in walks:
+            _walk_v(m, x, 0, rows - 1)
+        for x in roads:
+            _road(m, x, 0, x, rows - 1)
+    for s, e in y_corrs:
+        walks, roads = _corridor_cells(s, e)
+        for y in walks:
+            _walk_h(m, 0, cols - 1, y)
+        for y in roads:
+            _road(m, 0, y, cols - 1, y)
 
-    # 支路（生活街）：8 格周期，跳过主街两侧
-    for x in range(4, cols - 4, 8):
-        if abs(x - mid) <= 2:
+    # 路面补丁：沥青被炸开的地方露碎石，纯视觉
+    for i in range(4):
+        py = 3 + i * max(4, rows // 4)
+        if abs(py - mid) <= 2:
             continue
-        m.street("ground_asphalt", x, 0, x, rows - 1)
-    for y in range(4, rows - 4, 8):
-        if abs(y - mid) <= 2:
-            continue
-        m.street("ground_asphalt", 0, y, cols - 1, y)
+        m.paint("ground_cracked", max(0, mid - 1), py, min(cols - 1, mid + 1),
+                min(rows - 1, py + 1))
 
-    # 特色地块
-    # 西北停车场：整片碎石 + 整排残车
-    m.paint("ground_concrete", 1, 1, cols // 4, 5)
-    # 东北加油站：油桶 + 发电机 + 枯树
-    m.paint("ground_concrete", cols - cols // 4, 1, cols - 2, 4)
-    # 两处废墟地块（东南 + 西南）：瓦砾 + 破墙 + 枯盆栽
-    m.paint("ground_rubble", cols - 8, rows - 7, cols - 3, rows - 3)
-    m.paint("ground_rubble", 2, rows - 7, 6, rows - 3)
+    # ---- 2. 街块与地块类型 ----
+    blocks = [(bx0, by0, bx1, by1)
+              for bx0, bx1 in x_blocks for by0, by1 in y_blocks]
 
-    # ---- 沿街店铺：主街两侧人行道内侧，雨棚为主、两层楼点缀 ----
-    for gx in range(2, cols - 2, 2):
-        if any(abs(gx - x) <= 1 for x in range(4, cols - 4, 8)):
-            continue
-        if jitter(gx, mid - 1) < 0.75:
-            m.place("house_awning", gx, mid - 2, 0)
-        else:
-            m.place("house_2story", gx, mid - 2, 0)
-        if jitter(gx, mid + 1) < 0.75:
-            m.place("house_awning", gx, mid + 2, 0)
-        else:
-            m.place("house_2story", gx, mid + 2, 0)
+    # 地标按街块面积挑：广场占最大的靠中街块，其余按尺寸依次加入。
+    def area(b):
+        return (b[2] - b[0] + 1) * (b[3] - b[1] + 1)
 
-    # ---- 生活街块：支路之间的街区，4 格周期摆住宅 + 院墙 ----
-    kinds = ["house_4x4", "house_2story", "house_8x4"]
-    block = 4
+    def center_dist(b):
+        return abs((b[0] + b[2]) * 0.5 - mid) + abs((b[1] + b[3]) * 0.5 - mid)
+
+    kinds = {}
+    pool = sorted(blocks, key=lambda b: (-area(b), center_dist(b)))
+    plan: list = []
+    if pool:
+        plan.append("plaza")
+    if len(pool) >= 12:
+        plan.append("parking")
+    if len(pool) >= 22:
+        plan.append("gas")
+    if len(pool) >= 30:
+        plan.append("service")
+    used = set()
+    for kind in plan:
+        for b in pool:
+            if b in used or area(b) < 6:
+                continue
+            kinds[b] = kind
+            used.add(b)
+            break
+    # 废墟：挑离中心最远的街块，边缘破一点更像被战火扫过
+    far = sorted((b for b in blocks if b not in used),
+                 key=lambda b: -center_dist(b))
+    if len(far) > 4:
+        kinds[far[0]] = "ruin"
+        used.add(far[0])
+    # 三层公寓：CQB 主据点，中/大图各 1~2 栋，都要 4×4 以上的街块
+    flats = [b for b in sorted(blocks, key=lambda b: -area(b))
+             if b not in kinds and area(b) >= 16]
+    for i, b in enumerate(flats[:1 if size_id == "small" else (2 if size_id == "medium" else 3)]):
+        kinds[b] = "apartment"
+
     placed = 0
-    for by in range(2, rows - 4, block):
-        if abs(by - mid) <= 2:
+    for b in blocks:
+        kind = kinds.get(b)
+        if kind is None:
+            # 窄街块只做连排，够宽才做带天井的院宅
+            narrow = (b[2] - b[0] + 1) < 4
+            r = _hr(b[0], b[1], 5)
+            kind = "row" if narrow or r < 0.55 else "court"
+        placed = _fill_block(m, b[0], b[1], b[2], b[3], kind, placed)
+
+    # ---- 3. 后巷打断：过街小屋把 4 m 直巷切成口袋 ----
+    _alley_chicanes(m, y_corrs, x_corrs, mid)
+    _drop_sealed(m)
+    _reseat_sealed(m)
+    _drop_sealed(m)
+
+    # ---- 4. 路面标线：主街/横街中线 ----
+    halfx = cols * CELL * 0.5
+    halfz = rows * CELL * 0.5
+    lane_x = m.world(mid, 0)[0]
+    lane_z = m.world(0, mid)[1]
+    if rows * CELL > 24.0:
+        m.marking(lane_x, 2.0, rows * CELL - 24.0, along_x=False, style="dash")
+        m.marking(2.0, lane_z, cols * CELL - 24.0, along_x=True, style="yellow")
+
+    # ---- 5. 干道设卡：每 8 格一处，只留一侧能过人 ----
+    for i, gy in enumerate(range(4, rows - 4, 6)):
+        if abs(gy - mid) <= 3:
             continue
-        for bx in range(2, cols - 4, block):
-            if abs(bx - mid) <= 2:
-                continue
-            if any(abs(bx - x) <= 1 for x in range(4, cols - 4, 8)):
-                continue
-            if any(abs(by - y) <= 1 for y in range(4, rows - 4, 8)):
-                continue
-            kind = kinds[int(jitter(bx, by) * float(len(kinds))) % len(kinds)]
-            rot = 0 if jitter(by, bx) < 0.5 else 1
-            if m.place(kind, bx, by, rot):
-                placed += 1
-                # 街角补一栋小院，让街区不是整齐的棋盘
-                if jitter(bx + 1, by + 1) > 0.72:
-                    m.place("house_4x4", bx + 2, by + 2, (bx + by) % 2)
-    # 院墙：沿支路内侧断续拉矮铁丝网与砖矮墙，围出院落
-    for x in range(4, cols - 4, 8):
-        for gy in range(2, rows - 4, 4):
-            if any(abs(gy - y) <= 1 for y in range(4, rows - 4, 8)):
-                continue
-            if jitter(x, gy) > 0.45:
-                m.wall_at(x + 1, gy, 1, 1.2, True, "brick")
-            elif jitter(gy, x) > 0.5:
-                m.prop_at("wire_fence", x - 1, gy, 0)
-    for y in range(4, rows - 4, 8):
-        for gx in range(2, cols - 4, 4):
-            if any(abs(gx - x) <= 1 for x in range(4, cols - 4, 8)):
-                continue
-            if jitter(gx, y) > 0.45:
-                m.wall_at(gx, y + 1, 1, 1.2, False, "brick")
-            elif jitter(y, gx) > 0.5:
-                m.prop_at("wire_fence", gx, y - 1, 0)
-
-    # ---- 三层公寓：贴主街的街块放 CQB 大型建筑，每图至少 2 栋 ----
-    if size_id == "small":
-        big_spots = [(2, mid - 7), (cols - 4, mid + 3), (mid + 3, 6)]
-    elif size_id == "medium":
-        big_spots = [(6, mid - 9), (cols - 6, mid + 5), (mid + 9, 8), (mid - 9, rows - 6)]
-    else:
-        big_spots = [(6, mid - 13), (cols - 8, mid + 5), (mid + 13, 8),
-                     (mid - 11, rows - 8), (mid + 5, rows - 6)]
-    big_placed = 0
-    for bx, by in big_spots:
-        if m.place("house_3story", bx, by, 0):
-            big_placed += 1
-
-    # ---- 停车场：整排残车 + 水泥墩挡道 ----
-    for i in range(3):
-        m.prop_at("car_wreck", 2 + i * 2, 2 + i, 0 if i % 2 == 0 else 2)
-        m.prop_at("car_wreck", 2 + i * 2, 4, 1)
-        if i == 1:
-            m.prop_at("bus_wreck", 8, 2, 0)
-    for gx in range(1, cols // 4, 3):
-        m.prop_at("concrete_block", gx, 5, 0)
-
-    # ---- 加油站：油桶 + 发电机 + 枯树，夜里是热成像的明点 ----
-    m.prop_at("oil_drum", cols - cols // 4, 2, 0)
-    m.prop_at("oil_drum", cols - cols // 4 - 1, 3, 0)
-    m.prop_at("generator", cols - 4, 2, 0)
-    m.prop_at("dead_tree", cols - 3, 4, 0)
-    m.prop_at("billboard", cols - 5, 3, 1)
-
-    # ---- 废墟地块：破墙 + 瓦砾 + 枯盆栽 + 油桶 ----
-    for gx in range(cols - 7, cols - 3, 2):
-        m.wall_at(gx, rows - 6, 1, 2.2, True, "concrete", door=False, window=False)
-    m.prop_at("rubble_pile", cols - 5, rows - 5, 0)
-    m.prop_at("plant_dead", cols - 4, rows - 4, 0)
-    m.prop_at("tire_stack", cols - 6, rows - 3, 0)
-    for gx in range(3, 7, 2):
-        m.wall_at(gx, rows - 6, 1, 2.2, False, "concrete")
-    m.prop_at("rubble_pile", 4, rows - 5, 0)
-    m.prop_at("oil_drum", 5, rows - 4, 0)
-
-    # ---- 街道家具：路灯每 24m、残车每 40m、沙袋/路障每 80m ----
-    for x in range(3, cols - 3, 6):
-        m.prop_at("light_pole", x, mid - 1, 0)
-        m.prop_at("light_pole", x, mid + 1, 0)
-    for y in range(3, rows - 3, 6):
-        m.prop_at("light_pole", mid - 1, y, 0)
-        m.prop_at("light_pole", mid + 1, y, 0)
-    for i, y in enumerate(range(5, rows - 5, 10)):
-        m.prop_at("car_wreck", mid - 2 if i % 2 == 0 else mid + 2, y,
-                  0 if i % 2 == 0 else 2)
-    for i, x in enumerate(range(5, cols - 5, 10)):
-        m.prop_at("car_wreck", x, mid - 2 if i % 2 == 0 else mid + 2,
-                  0 if i % 2 == 0 else 2)
-    for i, y in enumerate(range(8, rows - 8, 20)):
-        if i % 2 == 0:
-            m.prop_at("sandbag", mid - 3, y, 0)
-        else:
-            m.prop_at("barricade", mid + 3, y, 0)
-    for i, x in enumerate(range(8, cols - 8, 20)):
-        if i % 2 == 0:
-            m.prop_at("barrel_fire", x, mid + 3, 0)
-        else:
-            m.prop_at("trash_bin", x, mid - 3, 0)
-    # 路口街道家具：路牌、消防栓、枯树
-    for x in range(4, cols - 4, 8):
-        if abs(x - mid) <= 2:
+        _street_choke(m, mid, mid - 1, mid + 1, gy, i)
+    for i, gx in enumerate(range(4, cols - 4, 6)):
+        if abs(gx - mid) <= 3:
             continue
-        m.prop_at("street_sign", x, mid + 2, 0)
-        m.prop_at("hydrant", x + 1, mid + 2, 0)
-    m.prop_at("dead_tree", 2, 2, 0)
-    m.prop_at("dead_tree", cols - 2, rows - 2, 0)
-    m.prop_at("traffic_cone", mid + 1, 2, 0)
-    m.prop_at("tire_stack", 2, rows - 3, 0)
-    m.prop_at("crates", cols - 4, rows - 4, 0)
-    return m, "临城街区_%s" % size_id, placed + big_placed
+        _street_choke(m, mid, mid - 1, mid + 1, gx, i, along_x=True)
+
+    # 主街/横街上的抛锚车与锥筒：在设卡之间再补几处，别让两卡之间空成 32 m 直线
+    for gy in range(6, rows - 5, 10):
+        if abs(gy - mid) <= 3:
+            continue
+        m.prop_at("traffic_cone", mid + 1, gy, 0)
+        if _hr(gy, 9, 83) > 0.5:
+            m.prop_at("barrel_fire", mid - 1, gy + 2, 0)
+    for gx in range(6, cols - 5, 10):
+        if abs(gx - mid) <= 3:
+            continue
+        m.prop_at("traffic_cone", gx, mid + 1, 0)
+        if _hr(gx, 9, 84) > 0.5:
+            m.prop_at("barrel_fire", gx + 2, mid - 1, 0)
+
+    # ---- 6. 街道家具：路口消防栓/路牌/垃圾桶，主街人行道路灯 ----
+    corners = []
+    for s, _e in y_corrs:
+        for s2, _e2 in x_corrs:
+            corners.append((s2, s))
+    for i, (gx, gy) in enumerate(corners[:10]):
+        if i % 3 == 0:
+            m.prop_at("hydrant", gx, gy, 0)
+        elif i % 3 == 1:
+            m.prop_at("street_sign", gx, gy, 0)
+        else:
+            m.prop_at("trash_bin", gx, gy, 0)
+    for i, gy in enumerate(range(3, rows - 3, 6)):
+        m.prop_at("light_pole", mid - 1 if i % 2 == 0 else mid + 1, gy, 0)
+    for i, gx in enumerate(range(3, cols - 3, 6)):
+        m.prop_at("light_pole", gx, mid - 1 if i % 2 == 0 else mid + 1, 0)
+    _crossing_cover(m, y_corrs, x_corrs)
+    _border_barriers(m, mid)
+    return m, "临城街区_%s" % size_id, placed
 
 
 # ---------------------------------------------------------------- 汇总
@@ -922,6 +1535,14 @@ DUNE_CLASSES = {
     "high": ("dune_crest_high", "dune_slope_high"),
 }
 
+## 段末收口件：脊背在土坎末端收平（收口方向朝瓦片本地 -X）。
+## 不收口的话脊背会悬在段末成一堵竖墙，从侧面看就是一块黑板。
+DUNE_CAP_CLASSES = {
+    "low": "dune_crest_cap_low",
+    "mid": "dune_crest_cap",
+    "high": "dune_crest_cap_high",
+}
+
 
 def _dune_segment(m, x0, y, length, kind):
     """一小段断开的土坎：脊顶 length 格 + 南北两条陡坡 + 两端收坡。
@@ -930,9 +1551,18 @@ def _dune_segment(m, x0, y, length, kind):
     rot2 向南抬、rot3 向东抬。坡件永远"脚朝外、肩朝脊"。
     """
     crest, slope = DUNE_CLASSES[kind]
+    cap = DUNE_CAP_CLASSES[kind]
     placed = 0
     for x in range(x0, x0 + length):
-        if m.place(crest, x, y, 0):
+        if x == x0:
+            # 西端收口：本地 -X 朝西
+            ok = m.place(cap, x, y, 0)
+        elif x == x0 + length - 1:
+            # 东端收口：rot 2 把本地 -X 翻到东边
+            ok = m.place(cap, x, y, 2)
+        else:
+            ok = m.place(crest, x, y, 0)
+        if ok:
             placed += 1
     if placed == 0:
         return
@@ -941,6 +1571,44 @@ def _dune_segment(m, x0, y, length, kind):
         m.place(slope, x, y + 1, 0)      # 南侧：向北抬
     m.place(slope, x0 - 1, y, 3)         # 西端：向东抬
     m.place(slope, x0 + length, y, 1)    # 东端：向西抬
+
+
+def _dune_segment_ns(m, x, y0, length, kind, blocked=()):
+    """南北走向的一小段土坎：脊顶 length 格 + 东西两条陡坡 + 两端收坡。
+
+    横向土坎（_dune_segment）之间的断口会留出东西向的直视线；用几段纵向的
+    把断口错开补上，视线就被切成几十米一段，人还是能从断口绕过去。
+    blocked：精细物件压住的格——纵向土坎不往那上面压（压上去物件会埋进沙里）。
+    """
+    crest, slope = DUNE_CLASSES[kind]
+    cap = DUNE_CAP_CLASSES[kind]
+
+    def put(tile_id, gx, gy, rot):
+        if (gx, gy) in blocked:
+            return False
+        return m.place(tile_id, gx, gy, rot)
+
+    placed = 0
+    for y in range(y0, y0 + length):
+        if y == y0:
+            # 南端收口：rot 3 把本地 -X 翻到南边
+            ok = put(cap, x, y, 3)
+        elif y == y0 + length - 1:
+            # 北端收口：rot 1 让本地 -X 朝北
+            ok = put(cap, x, y, 1)
+        else:
+            # 脊顶 rot 3：本地 X 轴指向南北，脊线才沿着土坎走
+            # （rot 0 时脊线横着穿过去，一段土坎变成一排梳齿）。
+            ok = put(crest, x, y, 3)
+        if ok:
+            placed += 1
+    if placed == 0:
+        return
+    for y in range(y0, y0 + length):
+        put(slope, x - 1, y, 3)      # 西侧：向东抬
+        put(slope, x + 1, y, 1)      # 东侧：向西抬
+    put(slope, x, y0 - 1, 2)         # 北端：向南抬
+    put(slope, x, y0 + length, 0)    # 南端：向北抬
 
 
 def _dune_field(m, bands, x0, x1):
@@ -959,29 +1627,68 @@ def _dune_field(m, bands, x0, x1):
                 break
             length = 2 + int(jitter(x, y + 17) * 4)  # 每段 2~5 格
             yoff = -1 + int(jitter(x, y + 31) * 3)   # 纵向错位 -1/0/+1
+            # 沙丘带一律 2.0 / 2.8 米：矮坎只有 1.2 米，挡不住 1.5 米的平视，
+            # 留一条带子全是矮坎就等于整条带子不挡视线。矮坎只放在下面单独摆的
+            # 那几坨孤立小土包里（趴着架枪用）。
             r = jitter(x, y + 53)
-            kind = "low" if r < 0.4 else ("mid" if r < 0.75 else "high")
+            kind = "mid" if r < 0.55 else "high"
             _dune_segment(m, x, y + yoff, length, kind)
             x += length + 1
 
 
-def build_longstreet():
-    """远郊长街：256 米长的荒漠公路，专供狙击与精确步枪。
+def build_longstreet(rows=64):
+    """远郊长街：荒漠公路，专供狙击与精确步枪。
 
-    南北一条 8 米宽柏油路直穿全图（出生点在南端，正对 230+ 米射界），
-    路两侧是横向沙丘带（2 米高：能趴着架枪、也能挡住视线绕行），
-    南北各一座小村落做近距离区，中段一栋三层塔楼与一栋两层民房当制高点。
-    cols=32（128 m）× rows=64（256 m）。
+    南北一条 8 米宽柏油路直穿全图，路两侧是横向沙丘带（2 米高：能趴着架枪、
+    也能挡住视线绕行），南北各一座小村落做近距离区，中段一栋三层塔楼与一栋
+    两层民房当制高点。cols=32（128 m 固定），rows 按档位变（192 / 256 / 384 m）。
+
+    纵向只改长度：北村与北段锚在 y=0 一侧、南村与出生广场锚在 rows-1 一侧，
+    中段（21≤y≤55）按比例拉开；rows=64 时 sy() 原样返回，所以「中」档与
+    改造前逐格一致，只有「小」「大」两档变长变短。
+
+    视线按「主射界保留狙击距离、其余方向一律压进 AI 的交战距离」设计（改造前
+    90% 的格子有 ≥60 米直视线，公路 248 米一条通到底，出生点一出生就对着 230 米
+    外的敌人；而 AI 的视距只有 34~61 米，200 米的射界是纯单向狙杀）：
+      - 沙丘带一律 2.0 / 2.8 米，切断南北向的直视线；
+      - 公路北段、南段各一道错缝路障墙（每格一段 4 米墙、两排交错），把主射界
+        切成 96 / 84 / 64 米三段——仍然是狙击距离，但不再是 248 米一条通到底；
+      - 沙丘带的断口用纵向土坎错缝补上；沙丘脚下那条东西向走廊（坡件
+        在格中心只有几十厘米高，挡不住平视）每隔十几格立一段南北向围挡或横一辆
+        大巴，全部压到 60 米以内——每条视线都在 AI 能还手的距离里。
     """
-    cols, rows = 32, 64
+    cols = 32
     m = TileMap(cols, rows)
     m.fill("ground_sand")
+
+    # 纵向锚点：北段固定，南段贴南沿，中段线性拉伸。rows == 64 时恒等。
+    north_anchor, south_anchor = 21, 55
+    stretch = float(rows - 9 - north_anchor) / float(south_anchor - north_anchor)
+
+    def sy(y):
+        if rows == 64:
+            return y
+        if y < north_anchor:
+            return y
+        if y >= south_anchor:
+            return y + (rows - 64)
+        return int(round(north_anchor + (y - north_anchor) * stretch))
+
 
     # ---- 公路：贯穿南北的主射界骨架 ----
     m.street("ground_cracked", 15, 1, 16, rows - 2)
     # 路肩：沙地被压实成土路，和公路做过渡，避免一条黑路直接切在沙里。
     m.paint("ground_dirt", 14, 1, 14, rows - 2)
     m.paint("ground_dirt", 17, 1, 17, rows - 2)
+    # 路面标线：路中虚线 + 两侧实线（纯视觉贴花，不占格、不进导航）。
+    # 公路占 gx15~16 两格 = 世界 x -4..4，中线正好在 x=0。
+    road_z0 = 1 * CELL - rows * CELL * 0.5
+    road_z1 = (rows - 1) * CELL - rows * CELL * 0.5
+    road_mid = (road_z0 + road_z1) * 0.5
+    road_len = road_z1 - road_z0
+    m.marking(0.0, road_mid, road_len, along_x=False, style="dash", w=0.16)
+    for edge_x in (-3.7, 3.7):
+        m.marking(edge_x, road_mid, road_len, along_x=False, style="solid", w=0.14)
     # 南端出生点广场与北端村落空地
     m.paint("ground_concrete", 12, rows - 8, 19, rows - 2)
     m.paint("ground_concrete", 11, 2, 20, 9)
@@ -999,24 +1706,28 @@ def build_longstreet():
         (4, 8, "house_4x4", 0), (25, 8, "house_4x4", 0),
     ]
     for gx, gy, tid, rot in south_houses + north_houses:
-        m.place(tid, gx, gy, rot)
+        m.place(tid, gx, sy(gy), rot)
 
     # ---- 中段制高点：西侧三层塔楼（全图最好的狙位）、东侧两层民房 ----
-    m.place("house_3story", 30, 29, 0)
-    m.place("house_2story", 2, 30, 0)
-    m.place("house_8x8", 27, 44, 0)      # 路东中段仓库：可绕后可架枪
-    m.place("house_8x4", 3, 46, 0)
+    m.place("house_3story", 30, sy(29), 0)
+    m.place("house_2story", 2, sy(30), 0)
+    m.place("house_8x8", 27, sy(44), 0)      # 路东中段仓库：可绕后可架枪
+    m.place("house_8x4", 3, sy(46), 0)
 
     # ---- 土坎（沙丘）：只在路两侧，断断续续、高低不一 ----
-    # 路肩（gx13~18）一律空着，主射界 248 米不能断；土坎是掩体与挡视线，
+    # 路肩（gx13~18）一律空着，主射界不能被断；土坎是掩体与挡视线，
     # 坡面刻意做成 48°+ 上不去（见 tile_kit._dune_slope）。
-    bands = [6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 56]
+    # ---- 沙丘（横向横档）：只在公路两侧，纵向间距恒定 5 格 ----
+    # 路肩（gx13~18）一律空着：横档不能封路，只能在大沙丘上开缺口让人绕。
+    # 间距用固定步长而不是 sy() 拉伸：图拉长时中段不能变成 60 米一道沙丘的
+    # 空地（那样中段就彻底没掩体了），密度跟中档保持一致。
+    bands = list(range(6, rows - 7, 5))
     _dune_field(m, bands, 2, 12)     # 西侧带
     _dune_field(m, bands, 19, 30)    # 东侧带
     # 中段再撒几坨孤立的小土包，破掉"两条平行带"的规整感。
     for gy, gx, kind in [(24, 9, "low"), (33, 22, "mid"), (44, 10, "high"),
                          (14, 21, "low"), (50, 22, "mid"), (29, 8, "low")]:
-        _dune_segment(m, gx, gy, 2, kind)
+        _dune_segment(m, gx, sy(gy), 2, kind)
 
 
     # ---- 公路边掩体：交替左右，间距 4~6 格，绝不压在路中央 ----
@@ -1031,28 +1742,82 @@ def build_longstreet():
         (14, 4, "sandbag", 0),
     ]
     for gx, gy, tid, rot in cover_line:
-        m.prop_at(tid, gx, gy, rot)
+        m.prop_at(tid, gx, sy(gy), rot)
 
     # ---- 细节：路牌、枯树、油桶、村口围墙 ----
     for gy in range(6, rows - 4, 7):
         m.prop_at("dead_tree", 9, gy, 0)
         m.prop_at("dead_tree", 22, gy + 3, 0)
     # 路牌与灯杆一律放在路肩外（路是 gx15~16）：立在路面上会变成 30 米处的
-    # 一堵小墙，把 248 米的主射界撕成两段。
-    for gy in (12, 26, 40, 54):
+    # 一堵小墙，把主射界撕成两段。
+    for gy in range(12, rows - 8, 14):
         m.prop_at("street_sign", 14, gy, 0)
         m.prop_at("light_pole", 17, gy, 0)
     m.prop_at("billboard", 12, rows - 6, 0)
     m.prop_at("billboard", 19, 5, 0)
-    m.prop_at("barrel_fire", 12, 45, 0)
-    m.prop_at("tire_stack", 19, 33, 0)
-    m.prop_at("traffic_cone", 14, 12, 0)
-    m.prop_at("traffic_cone", 17, 12, 0)
+    m.prop_at("barrel_fire", 12, sy(45), 0)
+    m.prop_at("tire_stack", 19, sy(33), 0)
+    m.prop_at("traffic_cone", 14, sy(12), 0)
+    m.prop_at("traffic_cone", 17, sy(12), 0)
     # 村口各留一道断墙：既是掩体，也提示"这里开始进村了"。
     for gx in (12, 13, 14, 17, 18, 19):
         m.wall_at(gx, rows - 9, 1, 1.2, True, "concrete")
     for gx in (11, 12, 19, 20):
         m.wall_at(gx, 10, 1, 1.2, True, "brick")
+
+    # ---- 打断超长视线 ----
+    fine_cells = m.blocked_cells() - set(m.taken)
+    # 1) 公路两道错缝路障墙：每格一段 4 米墙、两排交错——每一列都至少被一排挡住，
+    #    南北向直视线全断；人从两排之间 3.7 米宽的夹缝横着绕过去。
+    for gx in (12, 14, 16, 18):                       # 北道
+        m.wall_at(gx, sy(24), 1, 2.6, True, "corrugated")
+    for gx in (13, 15, 17, 19):
+        m.wall_at(gx, sy(25), 1, 2.6, True, "corrugated")
+    for gx in (15, 17, 19):                           # 南道
+        m.wall_at(gx, sy(46), 1, 2.6, True, "corrugated")
+    for gx in (16, 20):                               # (18,47) 的集装箱顶替一段
+        m.wall_at(gx, sy(47), 1, 2.6, True, "corrugated")
+    # 2) 纵向土坎：把沙丘带的断口错缝补上，东西向通视切成 30~50 米一段。
+    #    （脊顶不压在公路格 gx15~16 上：公路是禁建区，压上去坡件会被丢掉只剩立面。）
+    berms = [
+        (6, 0, 3, "mid"), (20, 0, 3, "mid"),            # 北缘
+        (12, 7, 3, "mid"), (21, 7, 3, "high"),          # 北村口两侧
+        (6, 9, 2, "mid"),
+        (3, 18, 2, "mid"), (18, 18, 2, "mid"), (27, 18, 2, "high"),
+        (4, 27, 2, "high"), (13, 27, 2, "mid"), (24, 27, 2, "mid"),
+        (18, 29, 2, "mid"), (20, 27, 2, "mid"),
+        (5, 32, 2, "mid"), (13, 32, 2, "mid"), (18, 33, 2, "mid"),
+        (26, 33, 2, "mid"),
+        (2, 37, 3, "mid"), (12, 37, 3, "high"), (24, 37, 3, "mid"),
+        (20, 43, 3, "mid"),
+        (13, 48, 2, "mid"), (27, 48, 2, "high"),
+        (8, 50, 2, "mid"), (18, 50, 2, "mid"),
+        (13, 52, 2, "mid"), (26, 52, 3, "mid"),
+        (18, 57, 2, "mid"),
+        (8, 58, 6, "mid"), (20, 58, 6, "mid"),          # 南端出生广场两侧
+    ]
+    for x, y0, length, kind in berms:
+        _dune_segment_ns(m, x, sy(y0), length, kind, fine_cells)
+    # 3) 西侧地图边缘：cols 0~2 原来从北到南一条通视，补几坨横向土坎。
+    #    南沿那几坨按 sy() 跟着南村走，rows 变长时自动往下散开。
+    for y, length, kind in ((12, 3, "high"), (20, 3, "mid"), (30, 2, "mid"),
+                            (40, 2, "mid"), (48, 3, "mid")):
+        _dune_segment(m, 0, sy(y), length, kind)
+    # 4) 沙丘脚下的东西向通视：坡件在格中心只有几十厘米高（3 米坡脚沉在地面下、
+    #    1 米陡坎贴着脊顶），挡不住平视，于是每条沙丘带南北两侧各留一条 128 米的
+    #    走廊。沿坡脚每隔十几格立一段南北向的铁皮围挡，或者横一辆大巴（占两格）。
+    for gx, gy in ((13, 3), (9, 4), (17, 4), (25, 4), (2, 6), (17, 6), (17, 10),
+                   (25, 12), (12, 14), (1, 16), (14, 16), (19, 20), (8, 23),
+                   (13, 24), (26, 24), (11, 26), (18, 26), (3, 29), (27, 32),
+                   (3, 34), (5, 40), (8, 45), (6, 54), (15, 56)):
+        m.wall_at(gx, sy(gy), 1, 2.6, False, "corrugated")
+    for gx, gy in ((14, 13), (26, 13), (14, 20), (14, 22), (12, 30), (17, 35),
+                   (19, 40), (15, 54)):
+        m.prop_at("bus_wreck", gx, sy(gy), 1)
+    # 5) 沙丘带之间的南北向通视（断口上下对齐的那些列）再各补一段东西向的围挡。
+    for gx, gy in ((13, 12), (7, 13), (26, 22), (3, 30), (14, 30), (25, 30),
+                   (8, 40), (9, 46), (14, 50), (21, 50), (19, 52)):
+        m.wall_at(gx, sy(gy), 1, 2.6, True, "corrugated")
 
     return m, "远郊长街"
 
@@ -1079,6 +1844,25 @@ def _write(tilemap, label):
     return data
 
 
+## 远郊长街三档：只改长度（行数），列数固定 32 格。uint8 版本号不变，
+## GridMapBuilder 按 rows 自动居中，出生点跟着南沿走。
+LONGSTREET_ROWS = {"small": 48, "medium": 64, "large": 96}
+
+
+def _write_longstreet():
+    """远郊长街按三档长度各出一份预设，另外保留无后缀那份给旧代码兜底。"""
+    for size_id, rows in LONGSTREET_ROWS.items():
+        tilemap, _label = build_longstreet(rows)
+        _write(tilemap, "远郊长街_%s" % size_id)
+        picked = tilemap.enemy_spawns()
+        print("longstreet-%-7s %dx%d (%.0f×%.0f m)  tiles=%d fine=%d spawns=%d" % (
+            size_id, tilemap.cols, tilemap.rows, tilemap.cols * CELL,
+            tilemap.rows * CELL, len(tilemap.to_dict()["tiles"]),
+            len(tilemap.fine), len(picked)))
+    medium, _label = build_longstreet(LONGSTREET_ROWS["medium"])
+    _write(medium, "远郊长街")
+
+
 def main(argv):
     wanted = argv[1:] or list(BUILDERS)
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -1094,6 +1878,11 @@ def main(argv):
             for issue in issues[:6]:
                 print("              ! " + issue)
         wanted = [k for k in wanted if k != "district"]
+        if not wanted:
+            return 0
+    if "longstreet" in wanted:
+        _write_longstreet()
+        wanted = [k for k in wanted if k != "longstreet"]
         if not wanted:
             return 0
     for key in wanted:

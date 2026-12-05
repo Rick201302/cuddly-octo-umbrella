@@ -65,6 +65,16 @@ var _optic_id := ""
 var _built_weapon := ""
 var _built_optic := ""
 
+## 手持道具的联机可见状态。目前只渲染防弹盾牌：id 为空或没举盾时整块隐藏。
+## 由主机权威广播，客户端不自己推断，避免两端对"举没举盾"判断不一致。
+var gear_id := ""
+var gear_shield_up := false
+## 裂纹档：0 完好 / 1 中度裂纹 / 2 重度裂纹。
+var gear_crack_stage := 0
+var _gear_shield: Node3D
+var _gear_plate_mat: StandardMaterial3D
+var _gear_cracks: Array[MeshInstance3D] = []
+
 var _display_name := ""
 var _label: Label3D
 var _visual: Node3D
@@ -283,6 +293,110 @@ func _rebuild_gun() -> void:
 		WorldWeaponScript.REFERENCE_LENGTH)
 	_built_weapon = weapon_id
 	_built_optic = _optic_id
+	# 换枪会新建节点，把"手持道具时藏枪"的状态重新盖上去。
+	_refresh_gear_visual()
+
+
+## 其它端看到的手持盾牌：id / 举盾 / 裂纹档都来自主机广播。
+## 只有防弹盾牌且举盾、活着、没倒地时显示；模型懒建一次，之后只切显隐和裂纹档。
+func apply_gear_state(id: String, shield_up: bool, crack_stage: int) -> void:
+	gear_id = id
+	gear_shield_up = shield_up
+	gear_crack_stage = clampi(crack_stage, 0, 2)
+	if gear_id == "ballistic_shield" and gear_shield_up and not dead and not downed \
+			and _gear_shield == null:
+		_build_gear_shield()
+	_refresh_gear_visual()
+
+
+## 显隐和 Model 同步：死亡/倒地时盾牌也收起来，否则会有一块板浮在趴下的人身上。
+## 手里拿着任何道具时把枪收掉（第一人称也是这么做的），远处看才像"换了手里的东西"。
+func _refresh_gear_visual() -> void:
+	var holding := gear_id != "" and not dead and not downed
+	if _gun != null and is_instance_valid(_gun):
+		_gun.visible = not holding
+	if _gear_shield == null:
+		return
+	var shown := gear_id == "ballistic_shield" and gear_shield_up \
+		and not dead and not downed
+	_gear_shield.visible = shown
+	if shown:
+		_apply_gear_cracks()
+
+
+## 一块 0.62×0.9×0.05 的深灰板 + 观察窗 + 四道深色裂纹。
+## 挂在模型下随身体朝向；位置略前偏左，远看就能认出是面盾。
+func _build_gear_shield() -> void:
+	var parent: Node3D = self
+	if _visual != null:
+		parent = _visual
+	_gear_shield = Node3D.new()
+	_gear_shield.name = "GearShield"
+	_gear_shield.position = Vector3(-0.26, 1.25, -0.34)
+	parent.add_child(_gear_shield)
+
+	_gear_plate_mat = StandardMaterial3D.new()
+	_gear_plate_mat.albedo_color = Color(0.10, 0.10, 0.11)
+	_gear_plate_mat.roughness = 0.7
+	_gear_plate_mat.metallic = 0.35
+	var plate := MeshInstance3D.new()
+	var plate_mesh := BoxMesh.new()
+	plate_mesh.size = Vector3(0.62, 0.9, 0.05)
+	plate.mesh = plate_mesh
+	plate.material_override = _gear_plate_mat
+	_gear_shield.add_child(plate)
+
+	# 观察窗：贴在板面前方的浅色透明片。不挖真洞，远看足够分辨是带窗的盾。
+	var glass_mat := StandardMaterial3D.new()
+	glass_mat.albedo_color = Color(0.55, 0.62, 0.68, 0.18)
+	glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass_mat.roughness = 0.12
+	glass_mat.metallic = 0.2
+	glass_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var glass := MeshInstance3D.new()
+	var glass_mesh := BoxMesh.new()
+	glass_mesh.size = Vector3(0.28, 0.2, 0.012)
+	glass.mesh = glass_mesh
+	glass.material_override = glass_mat
+	glass.position = Vector3(0.0, 0.25, -0.032)
+	_gear_shield.add_child(glass)
+
+	# 裂纹：两档各多露两道；颜色比板面更深，近看能看出被打裂了。
+	var crack_mat := StandardMaterial3D.new()
+	crack_mat.albedo_color = Color(0.02, 0.02, 0.025)
+	crack_mat.roughness = 0.9
+	_add_gear_crack(Vector3(0.006, 0.30, 0.006), Vector3(-0.13, 0.05, -0.029), 0.5, crack_mat)
+	_add_gear_crack(Vector3(0.006, 0.22, 0.006), Vector3(0.07, -0.05, -0.029), -0.65, crack_mat)
+	_add_gear_crack(Vector3(0.16, 0.006, 0.006), Vector3(0.02, 0.20, -0.029), 0.15, crack_mat)
+	_add_gear_crack(Vector3(0.006, 0.18, 0.006), Vector3(0.14, -0.22, -0.029), 1.05, crack_mat)
+	_apply_gear_cracks()
+
+
+func _add_gear_crack(mesh_size: Vector3, pos: Vector3, angle: float,
+		mat: StandardMaterial3D) -> void:
+	var crack := MeshInstance3D.new()
+	var crack_mesh := BoxMesh.new()
+	crack_mesh.size = mesh_size
+	crack.mesh = crack_mesh
+	crack.material_override = mat
+	crack.position = pos
+	crack.rotation.z = angle
+	crack.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_gear_shield.add_child(crack)
+	_gear_cracks.append(crack)
+
+
+## 0 档不露裂纹；1 档露前两道并让板面略深；2 档四道全露、板面更深。
+func _apply_gear_cracks() -> void:
+	if _gear_plate_mat != null:
+		var shade := 0.10
+		if gear_crack_stage >= 2:
+			shade = 0.065
+		elif gear_crack_stage == 1:
+			shade = 0.085
+		_gear_plate_mat.albedo_color = Color(shade, shade, shade * 1.08)
+	for i in _gear_cracks.size():
+		_gear_cracks[i].visible = i < gear_crack_stage * 2
 
 
 ## 武器射线走到这里：把伤害可靠地发给替身所属玩家，由目标本地 Player 结算护甲/死亡。
@@ -291,26 +405,28 @@ func take_hit(amount: float, part: String, hit_dir := Vector3.ZERO) -> void:
 		return
 	if Net.online():
 		Net.rpc_id(peer_id, "apply_player_damage", amount, part,
-			GameState.player_loadout.ammo_type, "")
+			GameState.player_loadout.ammo_type, "", false, hit_dir)
 
 
 ## AI 射线命中替身：弹种由开枪的 AI 决定（不是本地配装的弹种），
 ## 否则远距离衰减/穿甲修正会按玩家自己的子弹算。
-func take_hit_from_ai(amount: float, part: String, ammo_id: String) -> void:
+func take_hit_from_ai(amount: float, part: String, ammo_id: String,
+		from_dir := Vector3.ZERO) -> void:
 	if dead or peer_id == 0:
 		return
 	if Net.online():
-		Net.rpc_id(peer_id, "apply_player_damage", amount, part, ammo_id, "", true)
+		Net.rpc_id(peer_id, "apply_player_damage", amount, part, ammo_id, "", true, from_dir)
 
 
 ## 精确护甲部位版本：chest/back/left_side 等由开枪端射线算好，
 ## 目标端按真实插板和真实弹种挡弹，避免 PVP 里 torso 永远打不中插板。
-func take_hit_with_armor_part(amount: float, part: String, armor_part: String) -> void:
+func take_hit_with_armor_part(amount: float, part: String, armor_part: String,
+		from_dir := Vector3.ZERO) -> void:
 	if dead or peer_id == 0:
 		return
 	if Net.online():
 		Net.rpc_id(peer_id, "apply_player_damage", amount, part,
-			GameState.player_loadout.ammo_type, armor_part)
+			GameState.player_loadout.ammo_type, armor_part, false, from_dir)
 
 
 ## 手雷等直接伤害的兜底：没有部位信息，一律按躯干转给所属玩家。
@@ -340,6 +456,8 @@ func _refresh_death() -> void:
 	# 死了就不再挡人，临时例外也没必要留着。
 	if dead and _ghost_time > 0.0:
 		_end_ghost()
+	# 阵亡/倒地时把盾牌一起收掉，别让一块板浮在趴下的人身上。
+	_refresh_gear_visual()
 
 
 func _refresh_label() -> void:

@@ -12298,10 +12298,118 @@
    "rot": 0
   },
   {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 0,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 6,
+   "y": 0,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 0,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 0,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 0,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 0,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 1,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 6,
+   "y": 1,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 1,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 1,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 20,
+   "y": 1,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 1,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 2,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 6,
+   "y": 2,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 2,
+   "rot": 1
+  },
+  {
    "id": "house_4x4",
    "x": 8,
    "y": 2,
    "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 2,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 2,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 2,
+   "rot": 1
   },
   {
    "id": "house_awning",
@@ -12316,37 +12424,49 @@
    "rot": 0
   },
   {
+   "id": "dune_slope",
+   "x": 6,
+   "y": 3,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 20,
+   "y": 3,
+   "rot": 0
+  },
+  {
    "id": "house_2story",
    "x": 23,
    "y": 3,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 4,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 5,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 7,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 8,
    "y": 4,
    "rot": 2
@@ -12376,73 +12496,73 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 20,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 21,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 22,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 23,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 24,
    "y": 4,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 3,
    "y": 5,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 4,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 5,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 6,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 7,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 8,
    "y": 5,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 9,
    "y": 5,
    "rot": 1
@@ -12454,7 +12574,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 11,
    "y": 5,
    "rot": 0
@@ -12472,49 +12592,49 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 14,
    "y": 5,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 19,
    "y": 5,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 20,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 21,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 22,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 23,
    "y": 5,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 24,
    "y": 5,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 25,
    "y": 5,
    "rot": 1
@@ -12544,31 +12664,31 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 4,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 5,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 7,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 8,
    "y": 6,
    "rot": 0
@@ -12598,31 +12718,31 @@
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 20,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 21,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 22,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 23,
    "y": 6,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 24,
    "y": 6,
    "rot": 0
@@ -12634,7 +12754,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 28,
    "y": 6,
    "rot": 0
@@ -12652,10 +12772,46 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 31,
    "y": 6,
-   "rot": 0
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 11,
+   "y": 7,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 12,
+   "y": 7,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 7,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 20,
+   "y": 7,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 21,
+   "y": 7,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 22,
+   "y": 7,
+   "rot": 1
   },
   {
    "id": "dune_slope_high",
@@ -12688,10 +12844,100 @@
    "rot": 0
   },
   {
+   "id": "dune_slope",
+   "x": 6,
+   "y": 8,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 11,
+   "y": 8,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 12,
+   "y": 8,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 8,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 20,
+   "y": 8,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 21,
+   "y": 8,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 22,
+   "y": 8,
+   "rot": 1
+  },
+  {
    "id": "house_4x4",
    "x": 25,
    "y": 8,
    "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 9,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 6,
+   "y": 9,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 9,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 11,
+   "y": 9,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 12,
+   "y": 9,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 9,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 20,
+   "y": 9,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 21,
+   "y": 9,
+   "rot": 1
   },
   {
    "id": "dune_slope_high",
@@ -12712,16 +12958,28 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 4,
    "y": 10,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 5,
    "y": 10,
    "rot": 2
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 6,
+   "y": 10,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 10,
+   "rot": 1
   },
   {
    "id": "dune_slope",
@@ -12742,7 +13000,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 25,
    "y": 10,
    "rot": 0
@@ -12754,10 +13012,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 27,
    "y": 10,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -12766,49 +13024,67 @@
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
+   "x": 0,
+   "y": 11,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 1,
+   "y": 11,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 2,
+   "y": 11,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
    "x": 3,
    "y": 11,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 4,
    "y": 11,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 5,
    "y": 11,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 11,
    "rot": 1
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 8,
    "y": 11,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 9,
    "y": 11,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 10,
    "y": 11,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 11,
    "y": 11,
    "rot": 2
@@ -12820,16 +13096,16 @@
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 20,
    "y": 11,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 21,
    "y": 11,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope",
@@ -12856,49 +13132,73 @@
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_crest_cap_high",
+   "x": 0,
+   "y": 12,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 1,
+   "y": 12,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 2,
+   "y": 12,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 3,
+   "y": 12,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
    "x": 4,
    "y": 12,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 5,
    "y": 12,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 7,
    "y": 12,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 8,
    "y": 12,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 9,
    "y": 12,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 10,
    "y": 12,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 11,
    "y": 12,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 12,
    "y": 12,
    "rot": 1
@@ -12916,25 +13216,43 @@
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope_high",
+   "x": 0,
+   "y": 13,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 1,
+   "y": 13,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 2,
+   "y": 13,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
    "x": 8,
    "y": 13,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 9,
    "y": 13,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 10,
    "y": 13,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 11,
    "y": 13,
    "rot": 0
@@ -12952,19 +13270,19 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 3,
    "y": 14,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 4,
    "y": 14,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 5,
    "y": 14,
    "rot": 2
@@ -12976,16 +13294,16 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap_low",
    "x": 21,
    "y": 14,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap_low",
    "x": 22,
    "y": 14,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_low",
@@ -12994,31 +13312,31 @@
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 2,
    "y": 15,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 3,
    "y": 15,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 4,
    "y": 15,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 5,
    "y": 15,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 15,
    "rot": 1
@@ -13036,268 +13354,370 @@
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 29,
    "y": 15,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 30,
    "y": 15,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 31,
    "y": 15,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 3,
    "y": 16,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 4,
    "y": 16,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 5,
    "y": 16,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 8,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 9,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 10,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 11,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 21,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 22,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 16,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 28,
    "y": 16,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 29,
    "y": 16,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 30,
    "y": 16,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 31,
    "y": 16,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 3,
+   "y": 17,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
    "x": 7,
    "y": 17,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 8,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 9,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 10,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 11,
    "y": 17,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 12,
    "y": 17,
    "rot": 1
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 18,
+   "y": 17,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
    "x": 20,
    "y": 17,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 21,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 22,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 23,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 24,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 25,
    "y": 17,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 26,
    "y": 17,
    "rot": 1
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope_high",
+   "x": 27,
+   "y": 17,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
    "x": 29,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 30,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 31,
    "y": 17,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 2,
+   "y": 18,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 3,
+   "y": 18,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 4,
+   "y": 18,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
    "x": 8,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 9,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 10,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 11,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 17,
+   "y": 18,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 18,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 18,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
    "x": 21,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 22,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 18,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 18,
    "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 26,
+   "y": 18,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 27,
+   "y": 18,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 28,
+   "y": 18,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 0,
+   "y": 19,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 1,
+   "y": 19,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 2,
+   "y": 19,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 3,
+   "y": 19,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 4,
+   "y": 19,
+   "rot": 1
   },
   {
    "id": "dune_slope",
@@ -13322,6 +13742,66 @@
    "x": 11,
    "y": 19,
    "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 19,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 19,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 19,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 26,
+   "y": 19,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 27,
+   "y": 19,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 28,
+   "y": 19,
+   "rot": 1
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 0,
+   "y": 20,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest",
+   "x": 1,
+   "y": 20,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 2,
+   "y": 20,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 3,
+   "y": 20,
+   "rot": 0
   },
   {
    "id": "dune_slope",
@@ -13330,7 +13810,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 8,
    "y": 20,
    "rot": 0
@@ -13348,10 +13828,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 11,
    "y": 20,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope",
@@ -13360,34 +13840,64 @@
    "rot": 1
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 18,
+   "y": 20,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
    "x": 21,
    "y": 20,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 22,
    "y": 20,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 20,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 20,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 20,
    "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 27,
+   "y": 20,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 0,
+   "y": 21,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 1,
+   "y": 21,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 2,
+   "y": 21,
+   "rot": 0
   },
   {
    "id": "dune_slope",
@@ -13432,61 +13942,61 @@
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 20,
    "y": 21,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 21,
    "y": 21,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 22,
    "y": 21,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 23,
    "y": 21,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 24,
    "y": 21,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 25,
    "y": 21,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 26,
    "y": 21,
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 21,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 21,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 21,
    "rot": 2
@@ -13498,7 +14008,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 3,
    "y": 22,
    "rot": 0
@@ -13510,10 +14020,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 5,
    "y": 22,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope",
@@ -13522,61 +14032,61 @@
    "rot": 1
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 21,
    "y": 22,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 22,
    "y": 22,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 22,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 22,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 22,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 27,
    "y": 22,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 28,
    "y": 22,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 29,
    "y": 22,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 30,
    "y": 22,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 22,
    "rot": 1
@@ -13612,58 +14122,58 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 23,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 23,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 23,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 5,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 7,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 8,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 9,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap_low",
    "x": 10,
    "y": 24,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_low",
@@ -13696,73 +14206,73 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 27,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 24,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 4,
    "y": 25,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 5,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 6,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 7,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 8,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 9,
    "y": 25,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 10,
    "y": 25,
    "rot": 1
@@ -13774,7 +14284,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 21,
    "y": 25,
    "rot": 0
@@ -13792,10 +14302,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 24,
    "y": 25,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -13804,70 +14314,88 @@
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 26,
    "y": 25,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 27,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 28,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 29,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 30,
    "y": 25,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 31,
    "y": 25,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
+   "x": 4,
+   "y": 26,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
    "x": 5,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 7,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 8,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 9,
    "y": 26,
    "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 26,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 20,
+   "y": 26,
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -13894,79 +14422,277 @@
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 27,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 26,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 26,
    "rot": 0
   },
   {
+   "id": "dune_slope_high",
+   "x": 3,
+   "y": 27,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 4,
+   "y": 27,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 5,
+   "y": 27,
+   "rot": 1
+  },
+  {
    "id": "dune_slope",
+   "x": 12,
+   "y": 27,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 14,
+   "y": 27,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 27,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 27,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 27,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 23,
+   "y": 27,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 24,
+   "y": 27,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 27,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 3,
+   "y": 28,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 4,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 5,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 12,
+   "y": 28,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 13,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 14,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 18,
+   "y": 28,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 28,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 23,
+   "y": 28,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 24,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 28,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 0,
+   "y": 29,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 1,
+   "y": 29,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 4,
+   "y": 29,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
    "x": 5,
    "y": 29,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 29,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 7,
    "y": 29,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 8,
    "y": 29,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 9,
    "y": 29,
    "rot": 2
   },
   {
    "id": "dune_slope",
+   "x": 13,
+   "y": 29,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 29,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 29,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 29,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 20,
+   "y": 29,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 24,
+   "y": 29,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
    "x": 27,
    "y": 29,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 29,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 29,
    "rot": 2
@@ -13978,50 +14704,80 @@
    "rot": 0
   },
   {
+   "id": "dune_crest_cap",
+   "x": 0,
+   "y": 30,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 1,
+   "y": 30,
+   "rot": 2
+  },
+  {
    "id": "house_2story",
    "x": 2,
    "y": 30,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 4,
    "y": 30,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 5,
    "y": 30,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 6,
    "y": 30,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 7,
    "y": 30,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 8,
    "y": 30,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 9,
    "y": 30,
-   "rot": 0
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 10,
+   "y": 30,
+   "rot": 1
   },
   {
    "id": "dune_slope",
-   "x": 10,
+   "x": 17,
+   "y": 30,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 30,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
    "y": 30,
    "rot": 1
   },
@@ -14050,58 +14806,76 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 26,
    "y": 30,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 27,
    "y": 30,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 28,
    "y": 30,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 29,
    "y": 30,
    "rot": 0
   },
   {
    "id": "dune_slope",
+   "x": 0,
+   "y": 31,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 1,
+   "y": 31,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
    "x": 5,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 7,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 8,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 9,
    "y": 31,
    "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 31,
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -14110,7 +14884,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 21,
    "y": 31,
    "rot": 0
@@ -14128,10 +14902,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 24,
    "y": 31,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -14140,34 +14914,76 @@
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 27,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 31,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 31,
    "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 4,
+   "y": 32,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 5,
+   "y": 32,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 6,
+   "y": 32,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 12,
+   "y": 32,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 13,
+   "y": 32,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 14,
+   "y": 32,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 18,
+   "y": 32,
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -14192,6 +15008,60 @@
    "x": 24,
    "y": 32,
    "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 26,
+   "y": 32,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 4,
+   "y": 33,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 5,
+   "y": 33,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 6,
+   "y": 33,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 12,
+   "y": 33,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 13,
+   "y": 33,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 14,
+   "y": 33,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 33,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 33,
+   "rot": 3
   },
   {
    "id": "dune_slope",
@@ -14200,22 +15070,46 @@
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 22,
    "y": 33,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 23,
    "y": 33,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope",
    "x": 24,
    "y": 33,
    "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 33,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 26,
+   "y": 33,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 27,
+   "y": 33,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 34,
+   "rot": 0
   },
   {
    "id": "dune_slope_high",
@@ -14236,6 +15130,30 @@
    "rot": 2
   },
   {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 34,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 34,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 34,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 34,
+   "rot": 1
+  },
+  {
    "id": "dune_slope_high",
    "x": 21,
    "y": 34,
@@ -14255,12 +15173,30 @@
   },
   {
    "id": "dune_slope",
+   "x": 25,
+   "y": 34,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 26,
+   "y": 34,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 27,
+   "y": 34,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
    "x": 5,
    "y": 35,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 35,
    "rot": 2
@@ -14272,7 +15208,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 10,
    "y": 35,
    "rot": 0
@@ -14284,16 +15220,22 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 12,
    "y": 35,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
    "x": 13,
    "y": 35,
    "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 18,
+   "y": 35,
+   "rot": 0
   },
   {
    "id": "dune_slope_high",
@@ -14302,7 +15244,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 21,
    "y": 35,
    "rot": 0
@@ -14314,10 +15256,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 23,
    "y": 35,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -14327,36 +15269,48 @@
   },
   {
    "id": "dune_slope",
+   "x": 26,
+   "y": 35,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
    "x": 27,
    "y": 35,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 35,
    "rot": 2
   },
   {
    "id": "dune_slope",
+   "x": 2,
+   "y": 36,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
    "x": 4,
    "y": 36,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 5,
    "y": 36,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 6,
    "y": 36,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 7,
    "y": 36,
    "rot": 1
@@ -14399,372 +15353,582 @@
   },
   {
    "id": "dune_slope",
+   "x": 24,
+   "y": 36,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
    "x": 26,
    "y": 36,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 27,
    "y": 36,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 28,
    "y": 36,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 36,
    "rot": 1
   },
   {
    "id": "dune_slope",
+   "x": 1,
+   "y": 37,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 2,
+   "y": 37,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 3,
+   "y": 37,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
    "x": 5,
    "y": 37,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 6,
    "y": 37,
    "rot": 0
   },
   {
+   "id": "dune_slope_high",
+   "x": 11,
+   "y": 37,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 12,
+   "y": 37,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 13,
+   "y": 37,
+   "rot": 1
+  },
+  {
    "id": "dune_slope",
+   "x": 23,
+   "y": 37,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 24,
+   "y": 37,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 37,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
    "x": 27,
    "y": 37,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 37,
    "rot": 0
   },
   {
    "id": "dune_slope",
+   "x": 1,
+   "y": 38,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 2,
+   "y": 38,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 3,
+   "y": 38,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 11,
+   "y": 38,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 12,
+   "y": 38,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 13,
+   "y": 38,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 23,
+   "y": 38,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 24,
+   "y": 38,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 38,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 0,
+   "y": 39,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 1,
+   "y": 39,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 2,
+   "y": 39,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 3,
+   "y": 39,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 11,
+   "y": 39,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 12,
+   "y": 39,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 13,
+   "y": 39,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 23,
+   "y": 39,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 24,
+   "y": 39,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 39,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
    "x": 29,
    "y": 39,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 39,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 39,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_crest_cap",
+   "x": 0,
+   "y": 40,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 1,
+   "y": 40,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 2,
+   "y": 40,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
    "x": 11,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 12,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 13,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 14,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 22,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 26,
    "y": 40,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 28,
    "y": 40,
    "rot": 3
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 29,
    "y": 40,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 30,
    "y": 40,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 31,
    "y": 40,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 0,
+   "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 1,
+   "y": 41,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
    "x": 4,
    "y": 41,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 5,
    "y": 41,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 6,
    "y": 41,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 7,
    "y": 41,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 10,
    "y": 41,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 11,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 12,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 13,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 14,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 21,
    "y": 41,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 22,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 23,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 24,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 25,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 26,
    "y": 41,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 27,
    "y": 41,
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 41,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 3,
    "y": 42,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 4,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 5,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 6,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 7,
    "y": 42,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 8,
    "y": 42,
    "rot": 1
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 11,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 12,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 13,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 14,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 20,
+   "y": 42,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
    "x": 22,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 26,
    "y": 42,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 4,
    "y": 43,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 5,
    "y": 43,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 6,
    "y": 43,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 7,
    "y": 43,
    "rot": 0
@@ -14780,6 +15944,24 @@
    "x": 11,
    "y": 43,
    "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 43,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 43,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 43,
+   "rot": 1
   },
   {
    "id": "dune_slope_high",
@@ -14788,20 +15970,38 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 10,
    "y": 44,
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 11,
    "y": 44,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
    "x": 12,
+   "y": 44,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 44,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 20,
+   "y": 44,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
    "y": 44,
    "rot": 1
   },
@@ -14812,19 +16012,19 @@
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 44,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 44,
    "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 44,
    "rot": 2
@@ -14836,76 +16036,94 @@
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 11,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 12,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 13,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 14,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 19,
+   "y": 45,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 45,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 45,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
    "x": 22,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 26,
    "y": 45,
    "rot": 2
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 29,
    "y": 45,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 30,
    "y": 45,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 31,
    "y": 45,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "house_8x4",
@@ -14914,592 +16132,922 @@
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 5,
    "y": 46,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 6,
    "y": 46,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 7,
    "y": 46,
    "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 10,
    "y": 46,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 11,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 12,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 13,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 14,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 20,
+   "y": 46,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
    "x": 21,
    "y": 46,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 22,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 23,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 24,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 25,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 26,
    "y": 46,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 27,
    "y": 46,
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 29,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 30,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 31,
    "y": 46,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
+   "x": 0,
+   "y": 47,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 1,
+   "y": 47,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 2,
+   "y": 47,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
    "x": 3,
    "y": 47,
    "rot": 3
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 4,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 5,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest",
    "x": 6,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_crest_low",
+   "id": "dune_crest_cap",
    "x": 7,
    "y": 47,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 8,
    "y": 47,
    "rot": 1
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 11,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 12,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 13,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 14,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 22,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 23,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 24,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 25,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
+   "id": "dune_slope",
    "x": 26,
    "y": 47,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
-   "x": 4,
+   "id": "dune_slope_high",
+   "x": 27,
+   "y": 47,
+   "rot": 2
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 0,
    "y": 48,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
-   "x": 5,
+   "id": "dune_crest",
+   "x": 1,
    "y": 48,
    "rot": 0
   },
   {
-   "id": "dune_slope_low",
-   "x": 6,
+   "id": "dune_crest_cap",
+   "x": 2,
    "y": 48,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 7,
-   "y": 48,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 22,
-   "y": 50,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 23,
-   "y": 50,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 24,
-   "y": 50,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 25,
-   "y": 50,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 5,
-   "y": 51,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 6,
-   "y": 51,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 7,
-   "y": 51,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 10,
-   "y": 51,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 11,
-   "y": 51,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 21,
-   "y": 51,
-   "rot": 3
-  },
-  {
-   "id": "dune_crest_high",
-   "x": 22,
-   "y": 51,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest_high",
-   "x": 23,
-   "y": 51,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest_high",
-   "x": 24,
-   "y": 51,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest_high",
-   "x": 25,
-   "y": 51,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 26,
-   "y": 51,
-   "rot": 1
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 4,
-   "y": 52,
-   "rot": 3
-  },
-  {
-   "id": "dune_crest_low",
-   "x": 5,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest_low",
-   "x": 6,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest_low",
-   "x": 7,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 8,
-   "y": 52,
-   "rot": 1
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 9,
-   "y": 52,
-   "rot": 3
-  },
-  {
-   "id": "dune_crest_low",
-   "x": 10,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest_low",
-   "x": 11,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 12,
-   "y": 52,
-   "rot": 1
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 22,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 23,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 24,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 25,
-   "y": 52,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 5,
-   "y": 53,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 6,
-   "y": 53,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 7,
-   "y": 53,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 10,
-   "y": 53,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope_low",
-   "x": 11,
-   "y": 53,
-   "rot": 0
-  },
-  {
-   "id": "dune_slope",
-   "x": 9,
-   "y": 54,
    "rot": 2
   },
   {
    "id": "dune_slope",
-   "x": 10,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 11,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 12,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 13,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 20,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 21,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 22,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 23,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope",
-   "x": 24,
-   "y": 54,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
    "x": 3,
-   "y": 55,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 4,
-   "y": 55,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 5,
-   "y": 55,
-   "rot": 2
-  },
-  {
-   "id": "dune_slope_high",
-   "x": 6,
-   "y": 55,
-   "rot": 2
+   "y": 48,
+   "rot": 1
   },
   {
    "id": "dune_slope",
-   "x": 8,
-   "y": 55,
+   "x": 4,
+   "y": 48,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 48,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 6,
+   "y": 48,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 48,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 12,
+   "y": 48,
    "rot": 3
   },
   {
-   "id": "dune_crest",
-   "x": 9,
-   "y": 55,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest",
-   "x": 10,
-   "y": 55,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest",
-   "x": 11,
-   "y": 55,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest",
-   "x": 12,
-   "y": 55,
-   "rot": 0
-  },
-  {
-   "id": "dune_crest",
+   "id": "dune_crest_cap",
    "x": 13,
-   "y": 55,
-   "rot": 0
+   "y": 48,
+   "rot": 3
   },
   {
    "id": "dune_slope",
    "x": 14,
-   "y": 55,
+   "y": 48,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 26,
+   "y": 48,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 27,
+   "y": 48,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 28,
+   "y": 48,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 0,
+   "y": 49,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 1,
+   "y": 49,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 2,
+   "y": 49,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 8,
+   "y": 49,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 12,
+   "y": 49,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 13,
+   "y": 49,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 14,
+   "y": 49,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 18,
+   "y": 49,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 26,
+   "y": 49,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 27,
+   "y": 49,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 28,
+   "y": 49,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 50,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 8,
+   "y": 50,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 50,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 50,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 50,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 50,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 50,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 22,
+   "y": 50,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 23,
+   "y": 50,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 24,
+   "y": 50,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 25,
+   "y": 50,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 27,
+   "y": 50,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 51,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 6,
+   "y": 51,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 51,
+   "rot": 2
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 8,
+   "y": 51,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 51,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 10,
+   "y": 51,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 11,
+   "y": 51,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 13,
+   "y": 51,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 51,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 51,
    "rot": 1
   },
   {
    "id": "dune_slope",
    "x": 19,
-   "y": 55,
+   "y": 51,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 21,
+   "y": 51,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 22,
+   "y": 51,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 23,
+   "y": 51,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 24,
+   "y": 51,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 25,
+   "y": 51,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 26,
+   "y": 51,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 4,
+   "y": 52,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 5,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest",
+   "x": 6,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 7,
+   "y": 52,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 8,
+   "y": 52,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 52,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 10,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 11,
+   "y": 52,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 12,
+   "y": 52,
+   "rot": 1
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 13,
+   "y": 52,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 14,
+   "y": 52,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 18,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 22,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 23,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 24,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 25,
+   "y": 52,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 26,
+   "y": 52,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 27,
+   "y": 52,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 5,
+   "y": 53,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 6,
+   "y": 53,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 53,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 10,
+   "y": 53,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 11,
+   "y": 53,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 12,
+   "y": 53,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 13,
+   "y": 53,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 14,
+   "y": 53,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 53,
    "rot": 3
   },
   {
    "id": "dune_crest",
+   "x": 26,
+   "y": 53,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 27,
+   "y": 53,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 9,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 10,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 11,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 12,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 13,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 20,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 21,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 22,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 23,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 24,
+   "y": 54,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 25,
+   "y": 54,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 26,
+   "y": 54,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 27,
+   "y": 54,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 3,
+   "y": 55,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 4,
+   "y": 55,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 5,
+   "y": 55,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 6,
+   "y": 55,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 8,
+   "y": 55,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 9,
+   "y": 55,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 10,
+   "y": 55,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 11,
+   "y": 55,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_high",
+   "x": 12,
+   "y": 55,
+   "rot": 0
+  },
+  {
+   "id": "dune_crest_cap_high",
+   "x": 13,
+   "y": 55,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 14,
+   "y": 55,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope_high",
+   "x": 19,
+   "y": 55,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap_high",
    "x": 20,
    "y": 55,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 21,
    "y": 55,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 22,
    "y": 55,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_high",
    "x": 23,
    "y": 55,
    "rot": 0
   },
   {
-   "id": "dune_crest",
+   "id": "dune_crest_cap_high",
    "x": 24,
    "y": 55,
-   "rot": 0
+   "rot": 2
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 25,
    "y": 55,
    "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 26,
+   "y": 55,
+   "rot": 0
   },
   {
    "id": "dune_slope_high",
@@ -15550,10 +17098,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 6,
    "y": 56,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -15562,49 +17110,55 @@
    "rot": 1
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 9,
    "y": 56,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 10,
    "y": 56,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 11,
    "y": 56,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 12,
    "y": 56,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 13,
    "y": 56,
    "rot": 0
   },
   {
    "id": "dune_slope",
+   "x": 18,
+   "y": 56,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope_high",
    "x": 20,
    "y": 56,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 21,
    "y": 56,
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 22,
    "y": 56,
    "rot": 0
@@ -15616,7 +17170,7 @@
    "rot": 0
   },
   {
-   "id": "dune_slope",
+   "id": "dune_slope_high",
    "x": 24,
    "y": 56,
    "rot": 0
@@ -15628,7 +17182,7 @@
    "rot": 3
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 28,
    "y": 56,
    "rot": 0
@@ -15646,10 +17200,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "dune_crest_cap_high",
    "x": 31,
    "y": 56,
-   "rot": 0
+   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -15682,6 +17236,36 @@
    "rot": 0
   },
   {
+   "id": "dune_slope",
+   "x": 8,
+   "y": 57,
+   "rot": 2
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 57,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 57,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 57,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 20,
+   "y": 57,
+   "rot": 2
+  },
+  {
    "id": "house_awning",
    "x": 27,
    "y": 57,
@@ -15712,20 +17296,281 @@
    "rot": 0
   },
   {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 58,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 8,
+   "y": 58,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 58,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 17,
+   "y": 58,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 18,
+   "y": 58,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 58,
+   "rot": 1
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 58,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 58,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 59,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 8,
+   "y": 59,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 59,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 18,
+   "y": 59,
+   "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 59,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 20,
+   "y": 59,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 59,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 60,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 8,
+   "y": 60,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 60,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 60,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 20,
+   "y": 60,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 60,
+   "rot": 1
+  },
+  {
    "id": "house_8x4",
    "x": 4,
    "y": 61,
    "rot": 0
   },
   {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 61,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 8,
+   "y": 61,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 61,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 61,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 20,
+   "y": 61,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 61,
+   "rot": 1
+  },
+  {
    "id": "house_8x4",
    "x": 24,
    "y": 61,
    "rot": 0
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 62,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 8,
+   "y": 62,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 62,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 62,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest",
+   "x": 20,
+   "y": 62,
+   "rot": 3
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 62,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 7,
+   "y": 63,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 8,
+   "y": 63,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 9,
+   "y": 63,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 19,
+   "y": 63,
+   "rot": 3
+  },
+  {
+   "id": "dune_crest_cap",
+   "x": 20,
+   "y": 63,
+   "rot": 1
+  },
+  {
+   "id": "dune_slope",
+   "x": 21,
+   "y": 63,
+   "rot": 1
   }
  ],
  "buildings": [],
  "fine": [
+  {
+   "kind": "marking",
+   "x": 0.0,
+   "z": 0.0,
+   "rot": 1,
+   "len": 248.0,
+   "style": "dash",
+   "w": 0.16
+  },
+  {
+   "kind": "marking",
+   "x": -3.7,
+   "z": 0.0,
+   "rot": 1,
+   "len": 248.0,
+   "style": "solid",
+   "w": 0.14
+  },
+  {
+   "kind": "marking",
+   "x": 3.7,
+   "z": 0.0,
+   "rot": 1,
+   "len": 248.0,
+   "style": "solid",
+   "w": 0.14
+  },
   {
    "kind": "prop",
    "id": "sandbag",
@@ -16148,6 +17993,590 @@
    "len": 4.0,
    "h": 1.2,
    "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -14.0,
+   "z": -30.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -6.0,
+   "z": -30.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 2.0,
+   "z": -30.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 10.0,
+   "z": -30.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -10.0,
+   "z": -26.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -2.0,
+   "z": -26.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": -26.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 14.0,
+   "z": -26.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -2.0,
+   "z": 58.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": 58.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 14.0,
+   "z": 58.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 2.0,
+   "z": 62.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 18.0,
+   "z": 62.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -10.0,
+   "z": -114.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -26.0,
+   "z": -110.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": -110.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 38.0,
+   "z": -110.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -54.0,
+   "z": -102.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": -102.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": -86.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 38.0,
+   "z": -78.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -14.0,
+   "z": -70.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -58.0,
+   "z": -62.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -6.0,
+   "z": -62.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 14.0,
+   "z": -46.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -30.0,
+   "z": -34.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -10.0,
+   "z": -30.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 42.0,
+   "z": -30.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -18.0,
+   "z": -22.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 10.0,
+   "z": -22.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -50.0,
+   "z": -10.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 46.0,
+   "z": 2.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -50.0,
+   "z": 10.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -42.0,
+   "z": 34.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -30.0,
+   "z": 54.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -38.0,
+   "z": 90.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -2.0,
+   "z": 98.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": -6.0,
+   "z": -74.0,
+   "rot": 1
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": 42.0,
+   "z": -74.0,
+   "rot": 1
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": -6.0,
+   "z": -46.0,
+   "rot": 1
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": -6.0,
+   "z": -38.0,
+   "rot": 1
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": -14.0,
+   "z": -6.0,
+   "rot": 1
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": 6.0,
+   "z": 14.0,
+   "rot": 1
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": 14.0,
+   "z": 34.0,
+   "rot": 1
+  },
+  {
+   "kind": "prop",
+   "id": "bus_wreck",
+   "x": -2.0,
+   "z": 90.0,
+   "rot": 1
+  },
+  {
+   "kind": "wall",
+   "x": -10.0,
+   "z": -78.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -34.0,
+   "z": -74.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 42.0,
+   "z": -38.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -50.0,
+   "z": -6.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -6.0,
+   "z": -6.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 38.0,
+   "z": -6.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -30.0,
+   "z": 34.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -26.0,
+   "z": 58.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -6.0,
+   "z": 74.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 22.0,
+   "z": 74.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 14.0,
+   "z": 82.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "corrugated",
    "door": false,
    "window": false
   }

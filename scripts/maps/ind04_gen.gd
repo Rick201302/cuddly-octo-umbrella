@@ -76,6 +76,8 @@ func build(map_size: String) -> Dictionary:
 		"origin": [_origin.x, 0.0, _origin.z],
 		"expand": {"x": 1, "z": 1},
 		"rules": [{"type": "ground", "id": "ground_concrete"}],
+		# 外围围栏由 _build_perimeter 的纯铁丝网负责，别再让通用围墙围一圈。
+		"boundary_walls": false,
 		"tiles": _tiles,
 		"modules": _modules,
 		"enemy_spawn_points": _spawns,
@@ -95,6 +97,8 @@ func build(map_size: String) -> Dictionary:
 	_build_office(s)
 	_build_yard(s)
 	_build_roads(s)
+	_build_perimeter(s)
+	_build_backdrop()
 	_collect_spawns(s)
 	return _layout
 
@@ -520,6 +524,92 @@ func _build_roads(s: Dictionary) -> void:
 		"street": true})
 
 
+# ---------------------------------------------------------------- 厂区外围
+
+## 外围不再只是一圈空地：铁网围栏断断续续围住厂区，四角各一座钢架角楼，
+## 西/东各立一根排气烟囱（全图最高的地标），围栏内贴边散着油桶、轮胎、枯树、
+## 倒塌的围挡与集装箱堆——从任何角度进来，先认得出这是"废弃工厂"而不是一块空地。
+## 全部是视觉与掩体，不给 AI 新增活动区域（导航仍然只认厂区内）。
+func _build_perimeter(s: Dictionary) -> void:
+	var road_z0 := _rows - 3
+	# 1) 外围围栏只有一种东西：和玩家自己拉的部署物铁丝网同款（立柱 + 横丝 + 斜拉），
+	#    高度 3.4 米（比玩家部署那版高一截，翻不过去也看不出去）。
+	#    四面各拉一整段，段内没有接缝，段与段首尾相接，不留缺口。
+	#    南缘留着大门那几格：中间是放下的门扇（高度降到 1.4 米，一眼能认出是门）。
+	var fence_h := 3.4
+	var fence_end := maxi(8, road_z0 - 6)
+	var gate_c := int(_cols / 2)
+	_add_module({"kind": "wire_run", "x": 0, "y": 0, "w": _cols, "d": 1,
+		"height": fence_h, "axis": "x"})
+	_add_module({"kind": "wire_run", "x": 0, "y": 0, "w": 1, "d": _rows,
+		"height": fence_h, "axis": "z"})
+	_add_module({"kind": "wire_run", "x": _cols - 1, "y": 0, "w": 1, "d": _rows,
+		"height": fence_h, "axis": "z"})
+	var gate_left := gate_c - 2
+	var gate_width := 4
+	var gate_right := gate_left + gate_width
+	_add_module({"kind": "wire_run", "x": 0, "y": _rows - 1, "w": gate_left, "d": 1,
+		"height": fence_h, "axis": "x"})
+	_add_module({"kind": "wire_run", "x": gate_right, "y": _rows - 1,
+		"w": _cols - gate_right, "d": 1, "height": fence_h, "axis": "x"})
+	_add_module({"kind": "wire_run", "x": gate_left, "y": _rows - 1,
+		"w": gate_width, "d": 1, "height": 1.4, "axis": "x"})
+	# 2) 四角瞭望塔：四个墙角各一座，任何一面靠过来都能先看见人。
+	for corner: Array in [[0, 0], [_cols - 2, 0],
+			[0, maxi(1, road_z0 - 4)], [_cols - 2, maxi(1, road_z0 - 4)]]:
+		_try_module({"kind": "watchtower", "x": int(corner[0]), "y": int(corner[1]),
+			"w": 2, "d": 2, "height": 6.2})
+	# 3) 烟囱：西墙中段 16 米、东墙中段 13 米、东南角 11 米，
+	#    都比厂房内部高，夜间是地图上唯一的垂直剪影。
+	_try_module({"kind": "stack", "x": 0, "y": _fz + _fd / 2,
+		"w": 1, "d": 1, "height": 16.0, "width": 1.7})
+	_try_module({"kind": "stack", "x": _cols - 1, "y": _fz + 3,
+		"w": 1, "d": 1, "height": 13.0, "width": 1.5})
+	_try_module({"kind": "stack", "x": _cols - 1, "y": maxi(2, _rows - 7),
+		"w": 1, "d": 1, "height": 11.0, "width": 1.4})
+	# 4) 贴边杂物：油桶、轮胎、枯树、混凝土块、路障，沿铁网内侧散落。
+	#    放在第 1 列 / 倒数第 2 列，给铁丝网留出站人的空档。
+	var clutter: Array = ["oil_drum", "tire_stack", "dead_tree", "concrete_block",
+		"barricade", "rubble_pile", "wood_pallet"]
+	for raw in range(4, maxi(5, fence_end - 2), 6):
+		var gy: int = raw
+		var tid := String(clutter[gy % clutter.size()])
+		_add_tile(tid, 1, gy, 0)
+		_add_tile(String(clutter[(gy + 3) % clutter.size()]), _cols - 2, gy, 0)
+	for raw in range(4, maxi(5, _cols - 3), 5):
+		var gx: int = raw
+		_add_tile(String(clutter[(gx + 1) % clutter.size()]), gx, 1, 0)
+	# 5) 北缘堆场：集装箱、报废大巴、轮胎堆，把北墙外的车辆停放场做出来。
+	for i in [0, 1, 2]:
+		_add_tile("container", 3 + i * 6, 0, 0)
+	_add_tile("container", _fx + _fw - 2, _fz - 1, 0)
+	_add_tile("bus_wreck", mini(_cols - 3, _fx + _fw + 2), 0, 1)
+	_add_tile("bus_wreck", mini(_cols - 3, _fx + _fw + 4), 1, 1)
+	for i in [0, 1, 2, 3]:
+		_add_tile("tire_stack", mini(_cols - 2, _fx + _fw + 5 + i), 0, 0)
+	_add_tile("billboard", _cols - 8, 1, 0)
+	# 6) 四盏探照灯：两盏看东西向大路，两盏照厂房背面，夜战有锚点。
+	for spec: Array in [[1, _rows / 2], [_cols - 2, _rows / 2],
+			[1, 3], [_cols - 2, 3]]:
+		_add_module({"kind": "point_lamp", "x": int(spec[0]), "y": int(spec[1]),
+			"street": true})
+## 简化外景：地图外面那片空地不该是虚空。
+## 交给模块构建器铺一块外场地面 + 远处的厂房/水塔/烟囱剪影，只做视觉。
+func _build_backdrop() -> void:
+	_modules.append({"kind": "backdrop", "cols": _cols, "rows": _rows})
+
+
+func _try_module(data: Dictionary) -> bool:
+	var rc := Rect2i(int(data.get("x", 0)), int(data.get("y", 0)),
+		int(data.get("w", 1)), int(data.get("d", 1)))
+	for o: Rect2i in _occupied:
+		if o.intersects(rc):
+			return false
+	_add_module(data)
+	_occupy(rc)
+	return true
+
+
 # ---------------------------------------------------------------- 装饰与出生点
 
 func _collect_spawns(s: Dictionary) -> void:
@@ -548,11 +638,16 @@ func _collect_spawns(s: Dictionary) -> void:
 	# 货场与主路：按货场宽度的比例取点，小/中/大图都在场地内且避开货柜。
 	_add_spawn(_yx + float(_yw) * 0.34, _fz + float(_fd) * 0.74, 0.15)
 	_add_spawn(_yx + float(_yw) * 0.52, _fz + float(_fd) * 0.44, 0.15)
-	_add_spawn(int(_cols / 2) + 3, _rows - 3, 0.15)
+	# 主路东端：旧版这个点就在玩家出生点东侧 3 格（不到 8 米），开局直接贴脸。
+	_add_spawn(_cols - 4, _rows - 2, 0.15)
 
 
 func _add_spawn(gx: float, gz: float, y: float) -> void:
 	var p := Vector3(_cell_x(gx), y, _cell_z(gz))
+	# 离玩家出生点 20 米以内不登记：开局贴脸。Squad 激活时还会按玩家实际位置再筛 30 米。
+	var ps := Vector3(_cell_x(float(_cols / 2)), 0.0, _cell_z(float(_rows - 4)))
+	if Vector2(p.x - ps.x, p.z - ps.z).length() < 20.0:
+		return
 	_spawns.append([p.x, p.y, p.z])
 
 

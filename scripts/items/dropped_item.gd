@@ -107,6 +107,24 @@ func pick_up() -> bool:
 		GameState.dm_nvg_unlocked = false
 		GameState.equipped_device = "thermal"
 		GameState.optic_device = "thermal"
+	elif GearDefs.is_equipment(item_id):
+		# 手持道具每人只带 1 件：捡起来就换成它，原来那件直接让位。
+		# 不能在这里调 sync_carried_gear()：那会把已经放出去的部署物也补满，等于白送。
+		GameState.equipped_equipment = item_id
+		for other_id in GearDefs.equipment_ids():
+			var oid := String(other_id)
+			if oid != item_id:
+				GameState.set_item_count(oid, 0)
+		GameState.set_item_count(item_id, 1)
+	elif GearDefs.is_deployable(item_id):
+		# 部署物按种类有携带上限，捡到超过上限的部分直接不捡（箱子留在原地）。
+		var cap := GearDefs.max_per_round(item_id)
+		var have := GameState.item_count(item_id)
+		if cap <= 0 or have >= cap:
+			return false
+		GameState.add_item(item_id, mini(count, cap - have))
+		if GameState.equipped_deployable == "":
+			GameState.equipped_deployable = item_id
 	elif Items.is_attachment(item_id):
 		var is_optic := String(Items.attachment(item_id).get("slot", "")) == "optic"
 		# 备用瞄具位满了就不让拾取，箱子留在原地；先判再写入，避免重复刷物品。
@@ -142,6 +160,8 @@ func _build() -> void:
 		_build_marker_extras(marker)
 		return
 
+	# 道具 / 部署物也走下面的纸箱：地上这些补给统一是"快递盒 + 名字标签"，
+	# 玩家先看名字再决定捡不捡，不必为每件东西维护一套掉落外形。
 	var is_gun := WeaponDefs.by_id(item_id) != null
 	var is_ammo := not is_gun and Items.is_ammo(item_id)
 	var dims := Vector3(0.5, 0.5, 0.5)

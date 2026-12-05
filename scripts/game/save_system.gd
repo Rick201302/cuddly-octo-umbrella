@@ -112,6 +112,11 @@ func save(slot := -1) -> bool:
 		"attachments_by_weapon": GameState.attachments_by_weapon.duplicate(true),
 		"equipped_attachments": GameState.equipped_attachments.duplicate(),
 		"carried_optics": GameState.carried_optics.duplicate(),
+		# 本局携带的 1 件手持道具 + 1 件部署物（2026-12 起）。
+		"equipped_equipment": GameState.equipped_equipment,
+		"equipped_deployable": GameState.equipped_deployable,
+		"carry_deployables": GameState.carry_deployables,
+		"carried_deployables": GameState.carried_deployables.duplicate(),
 		"rig_id": GameState.rig_id,
 		"armor_level": GameState.player_loadout.armor_level,
 		"helmet_level": GameState.player_loadout.helmet_level,
@@ -216,6 +221,24 @@ func _apply(data: Dictionary) -> void:
 	GameState.carried_optics = _read_string_array(
 		data, "carried_optics", GameState.carried_optics)
 	GameState.sanitize_carried_optics()
+
+	GameState.equipped_equipment = _read_string(
+		data, "equipped_equipment", GameState.equipped_equipment)
+	GameState.equipped_deployable = _read_string(
+		data, "equipped_deployable", GameState.equipped_deployable)
+	# 老存档里这两项可能是别的平台/已改名 id，读进来先校验一次。
+	if GameState.equipped_equipment != "" and not GearDefs.is_equipment(GameState.equipped_equipment):
+		GameState.equipped_equipment = ""
+	if GameState.equipped_deployable != "" and not GearDefs.is_deployable(GameState.equipped_deployable):
+		GameState.equipped_deployable = ""
+	GameState.carry_deployables = bool(data.get("carry_deployables", GameState.carry_deployables))
+	GameState.carried_deployables.clear()
+	var carried_raw: Variant = data.get("carried_deployables", [])
+	if carried_raw is Array:
+		for raw_id in carried_raw:
+			var item_id := String(raw_id)
+			if GearDefs.is_deployable(item_id) and not GameState.carried_deployables.has(item_id):
+				GameState.carried_deployables.append(item_id)
 
 	var rig := _read_string(data, "rig_id", GameState.rig_id)
 	if rig != "":

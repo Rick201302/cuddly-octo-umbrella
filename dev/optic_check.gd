@@ -202,6 +202,11 @@ func _ready() -> void:
 				if absf(per_mil_px - hud_mil_px) > per_mil_px * 0.05:
 					failures += 1
 					print("OPTIC: 8x 密位刻度与镜内视场不匹配")
+				# 刻度的「可用范围」也要守住：半径里至少要有 8 mil，
+				# 否则 230 米人形（约 7.6 mil）连一个完整刻度都量不出来。
+				if reticle_span_mil < 8.0:
+					failures += 1
+					print("OPTIC: 8x 分划半径只有 %.1f mil，量不了目标")
 
 		await _capture("res://dev/optic_%s.png" % String(c["tag"]))
 		if is_thermal_case:

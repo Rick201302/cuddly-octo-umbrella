@@ -79,6 +79,14 @@ func _build_module(m: Dictionary) -> void:
 			_gate(m)
 		"point_lamp":
 			_point_lamp(m)
+		"watchtower":
+			_watchtower(m)
+		"stack":
+			_stack(m)
+		"wire_run":
+			_wire_run(m)
+		"backdrop":
+			_backdrop_far(m)
 		_:
 			push_warning("IND04: 未知模块 %s" % String(m.get("kind", "")))
 
@@ -205,7 +213,7 @@ func _street_lamp(pos: Vector3, energy := 3.2, light_range := 22.0) -> void:
 
 
 func _cover(pos: Vector3, block: Vector3, height := 1.2) -> void:
-	_covers.append({"pos": pos, "block_center": block, "height": height})
+	_covers.append({"pos": pos, "block_center": block, "height": height, "src": "module"})
 
 
 # ---------------------------------------------------------------- 墙体与开口
@@ -399,6 +407,12 @@ func _factory_shell(m: Dictionary) -> void:
 		gz += 2
 
 	_roof_factory(r, h)
+	# 厂房本体进 buildings：小地图靠这份数据画楼块，否则工厂图上只剩一条维修走廊。
+	_build_meta.append({
+		"name": "厂房", "kind": "factory",
+		"center": Vector3(r.cx, h * 0.5, r.cz),
+		"size": Vector2(r.w, r.d), "height": h,
+	})
 
 
 ## 某坐标是否落在门窗洞口的 [a,b] 区间里（柱子避让用）。
@@ -584,10 +598,11 @@ func _fit_hall(m: Dictionary) -> void:
 	for i in 4:
 		_cyl(Vector3(px - press_w * 0.6 + float(i) * press_w * 0.4, h - 0.9, pz),
 			0.13, 3.2, "rust", Vector3.RIGHT)
-	_cover(Vector3(px + press_w * 0.62, 0.9, pz),
-		Vector3(px, 1.0, pz), 1.6)
-	_cover(Vector3(px - press_w * 0.55, 0.9, pz + press_d * 0.4),
-		Vector3(px, 1.0, pz), 1.6)
+	# 站位离围栏/机身 0.9 米：旧版贴在围栏上（0.1 米），敌人胶囊根本站不进去。
+	_cover(Vector3(px + press_w * 0.58 + 0.9, 0.9, pz),
+		Vector3(px + press_w * 0.5, 1.0, pz), 1.6)
+	_cover(Vector3(px - press_w * 0.5 - 0.9, 0.9, pz - press_d * 0.2),
+		Vector3(px - press_w * 0.5, 1.0, pz - press_d * 0.2), 1.6)
 
 	# 废弃生产线：输送带横贯大厅，辊筒、支腿、检修工位。
 	var line_z := z0 + d * 0.72
@@ -606,10 +621,11 @@ func _fit_hall(m: Dictionary) -> void:
 		_box(Vector3(lx, 0.45, line_z), Vector3(0.5, 0.9, 2.4), "steel")
 	_box(Vector3(line_x0 + line_len * 0.9, 1.7, line_z),
 		Vector3(2.0, 1.4, 1.4), "yellow")
-	_cover(Vector3(line_x0 + line_len * 0.5, 0.9, line_z + 1.3),
-		Vector3(line_x0 + line_len * 0.5, 1.0, line_z), 1.4)
-	_cover(Vector3(line_x0 + line_len * 0.28, 0.9, line_z - 1.3),
-		Vector3(line_x0 + line_len * 0.28, 1.0, line_z), 1.4)
+	# 支腿外沿在 ±1.2 米，站位退到 2.1 米（旧版 1.3 米贴着支腿）。
+	_cover(Vector3(line_x0 + line_len * 0.5, 0.9, line_z + 2.1),
+		Vector3(line_x0 + line_len * 0.5, 1.0, line_z + 1.2), 1.4)
+	_cover(Vector3(line_x0 + line_len * 0.28, 0.9, line_z - 2.1),
+		Vector3(line_x0 + line_len * 0.28, 1.0, line_z - 1.2), 1.4)
 
 	# 多台工业电动机：沿大厅东侧排列。
 	var motor_x := x0 + w * 0.74
@@ -620,7 +636,8 @@ func _fit_hall(m: Dictionary) -> void:
 		_cyl(Vector3(motor_x, 1.5, mz + 1.25), 0.52, 1.4, "rust", Vector3.BACK)
 		_box(Vector3(motor_x, 2.15, mz), Vector3(0.7, 0.9, 0.7), "yellow")
 		_cyl(Vector3(motor_x + 1.35, 1.2, mz), 0.3, 2.4, "steel", Vector3.RIGHT)
-		_cover(Vector3(motor_x + 1.7, 1.0, mz), Vector3(motor_x, 1.0, mz), 1.3)
+		# 站西侧：东侧那根传动轴（长 2.4 米）从机身一直伸到 +2.55 米，旧版点正好在轴里。
+		_cover(Vector3(motor_x - 2.2, 1.0, mz), Vector3(motor_x - 1.3, 1.0, mz), 1.3)
 
 	# 悬挂式工业吊车：两条轨道 + 桥架 + 吊钩。
 	var beam_y := minf(h - 0.8, 6.2)
@@ -698,8 +715,10 @@ func _fit_storage(m: Dictionary) -> void:
 			for k in 2:
 				_box(Vector3(sx - 0.5 + float(k) * 1.0, 1.95, sz),
 					Vector3(0.7, 0.7, 0.55), "wood", false)
-		_cover(Vector3(x0 + w * 0.5, 1.1, sz + (0.9 if side == 0 else -0.9)),
-			Vector3(x0 + w * 0.5, 1.2, sz), 1.5)
+		# 货架是通透的（只有立柱和搁板挡人），不算掩体；真正能挡的是东墙的货箱。
+		if side == 0:
+			_cover(Vector3(float(r.x1) - 2.4, 0.9, z0 + d * 0.5),
+				Vector3(float(r.x1) - 1.5, 1.0, z0 + d * 0.5), 1.1)
 	# 地面货箱沿东墙码放，中间通道和出生点保持空的。
 	for i in 3:
 		_box(Vector3(float(r.x1) - 0.9, 0.55, z0 + d * (0.28 + float(i) * 0.22)),
@@ -723,8 +742,8 @@ func _fit_control(m: Dictionary) -> void:
 		_box(Vector3(float(r.x1) - 0.55, 0.55, cz), Vector3(0.8, 1.1, 1.6), "dark")
 		_box(Vector3(float(r.x1) - 0.2, 1.15, cz), Vector3(0.08, 0.35, 1.1), "lamp", false)
 		_box(Vector3(float(r.x1) - 0.55, 1.15, cz), Vector3(0.7, 0.1, 1.4), "steel", false)
-	_cover(Vector3(float(r.x1) - 1.2, 1.1, z0 + d * 0.5),
-		Vector3(float(r.x1) - 0.55, 1.2, z0 + d * 0.5), 1.4)
+	_cover(Vector3(float(r.x1) - 1.85, 1.1, z0 + d * 0.5),
+		Vector3(float(r.x1) - 0.95, 1.2, z0 + d * 0.5), 1.4)
 	# 服务器柜与值班桌。
 	_box(Vector3(r.cx, 1.0, float(r.z1) - 0.55),
 		Vector3(1.0, 2.0, 0.7), "dark")
@@ -765,8 +784,9 @@ func _fit_maintenance(m: Dictionary) -> void:
 			0.34, 1.1, "rust", Vector3.UP, true)
 	_box(Vector3(x0 + w * 0.5, 0.6, z0 + d * 0.8),
 		Vector3(2.2, 1.2, 0.8), "rust")
-	_cover(Vector3(x0 + w * 0.5, 1.0, z0 + d * 0.3),
-		Vector3(x0 + w * 0.45, 1.0, z0 + d * 0.3), 1.3)
+	# 工作台南侧：旧版的点落在台面里（台面宽 0.45w，点在 0.5w）。
+	_cover(Vector3(x0 + w * 0.28, 1.0, z0 + d * 0.3 + 1.3),
+		Vector3(x0 + w * 0.28, 1.0, z0 + d * 0.3 + 0.4), 1.3)
 	_light(Vector3(r.cx, h - 0.4, r.cz), 1.6, 11.0)
 
 
@@ -793,7 +813,9 @@ func _fit_break(m: Dictionary) -> void:
 		Vector3(0.9, 1.8, 0.7), "paper")
 	_box(Vector3(float(r.x1) - 0.8, 1.2, float(r.z1) - 0.6),
 		Vector3(0.5, 1.2, 0.5), "paper")
-	_cover(Vector3(r.cx, 0.9, r.cz), Vector3(r.cx, 1.0, r.cz), 1.0)
+	# 北墙铁皮柜背后：旧版的点在桌子正中心。
+	_cover(Vector3(x0 + 0.6, 0.9, z0 + 1.675),
+		Vector3(x0 + 0.6, 1.0, z0 + 0.775), 2.0)
 	_light(Vector3(r.cx, h - 0.4, r.cz), 1.3, 9.0)
 
 
@@ -837,8 +859,9 @@ func _fit_compressor(m: Dictionary) -> void:
 	for i in 3:
 		_cyl(Vector3(r.cx, h - 0.9, z0 + 0.6 + float(i) * 0.35),
 			0.1, w * 0.8, "steel", Vector3.RIGHT)
-	_cover(Vector3(x0 + w * 0.3, 1.2, z0 + d * 0.4),
-		Vector3(x0 + w * 0.3, 1.2, z0 + d * 0.4), 1.5)
+	# 机身南侧：旧版的点在机身正中心。
+	_cover(Vector3(x0 + w * 0.3, 1.2, z0 + d * 0.4 + 1.65),
+		Vector3(x0 + w * 0.3, 1.2, z0 + d * 0.4 + 0.75), 1.5)
 	_light(Vector3(r.cx, h - 0.4, r.cz), 1.2, 8.0)
 
 
@@ -858,11 +881,17 @@ func _fit_reception(m: Dictionary) -> void:
 	# 玩家胶囊直径 0.8 m，被卡在沙发和楼梯间墙之间进不去。
 	_box(Vector3(x0 + w * 0.18, 0.35, float(r.z1) - 0.7),
 		Vector3(1.6, 0.7, 0.8), "tarp")
-	_box(Vector3(x0 + w * 0.56, 2.1, z0 + 0.2),
-		Vector3(2.2, 1.1, 0.08), "paper")
+	# 公告板贴北墙挂。墙面是格子边界往内 0.15（墙厚 0.3），
+	# 之前用内缩矩形（+0.5）算位置，板子离墙 0.5 米，看着像凭空飘着一块板。
+	var face_z: float = float(_rect(m).z0) + 0.19
+	_box(Vector3(x0 + w * 0.56, 2.1, face_z),
+		Vector3(2.26, 1.16, 0.05), "dark", false)
+	_box(Vector3(x0 + w * 0.56, 2.1, face_z + 0.05),
+		Vector3(2.2, 1.1, 0.05), "paper", false)
 	_cyl(Vector3(float(r.x1) - 0.9, 0.55, z0 + 0.7), 0.32, 1.0, "tarp", Vector3.UP, true)
-	_cover(Vector3(x0 + w * 0.32, 0.9, z0 + d * 0.28),
-		Vector3(x0 + w * 0.32, 1.0, z0 + d * 0.28), 1.2)
+	# 前台南侧：旧版的点在前台正中心。
+	_cover(Vector3(x0 + w * 0.32, 0.9, z0 + d * 0.28 + 1.275),
+		Vector3(x0 + w * 0.32, 1.0, z0 + d * 0.28 + 0.375), 1.2)
 	_light(Vector3(r.cx, h - 0.4, r.cz), 1.1, 9.0)
 
 
@@ -885,12 +914,16 @@ func _fit_office(m: Dictionary) -> void:
 			Vector3(0.52, 0.9, 0.52), "dark")
 		_box(Vector3(dx + 0.7, 0.82, z0 + d * 0.3 + 0.1),
 			Vector3(0.3, 0.06, 0.4), "paper", false)
-	_box(Vector3(float(r.x1) - 0.7, 0.9, z0 + d * 0.55),
+	# 铁皮柜靠东墙，但必须让开东墙那樘通往档案室的门（门在墙长 0.6 处）：
+	# 旧版柜子在 0.55 处，正堵住门洞北半边，档案室在导航上成了孤岛——
+	# 玩家挤得进去，AI 寻路进不去。挪到 0.85（房间东南角）。
+	_box(Vector3(float(r.x1) - 0.7, 0.9, z0 + d * 0.85),
 		Vector3(0.7, 1.8, 1.2), "steel")
 	_box(Vector3(x0 + 0.6, 0.4, float(r.z1) - 0.5),
 		Vector3(0.8, 0.8, 0.6), "dark")
-	_cover(Vector3(r.cx, 0.9, z0 + d * 0.35),
-		Vector3(r.cx, 0.9, z0 + d * 0.3), 1.1)
+	# 铁皮文件柜西侧：旧版的点卡在办公桌里。
+	_cover(Vector3(float(r.x1) - 1.95, 0.9, z0 + d * 0.85),
+		Vector3(float(r.x1) - 1.05, 1.0, z0 + d * 0.85), 1.8)
 	_light(Vector3(r.cx, h - 0.4, r.cz), 1.2, 9.0)
 
 
@@ -908,7 +941,10 @@ func _fit_archive(m: Dictionary) -> void:
 			var sx: float = x0 + 0.5 + (float(k) + 0.5) * (w - 1.0) / float(count)
 			_box(Vector3(sx, 1.0, sz), Vector3(1.1, 2.0, 0.45), "steel")
 			_box(Vector3(sx, 1.3, sz - 0.25), Vector3(0.85, 0.18, 0.05), "paper", false)
-		_cover(Vector3(r.cx, 1.1, sz), Vector3(r.cx, 1.2, sz), 1.6)
+		# 两排书架：第 1 排站南侧过道，第 2 排站北侧过道。旧版的点在书架里。
+		var side := 1.0 if i == 0 else -1.0
+		_cover(Vector3(r.cx, 1.1, sz + side * 1.125),
+			Vector3(r.cx, 1.2, sz + side * 0.225), 1.6)
 	for i in 3:
 		_box(Vector3(x0 + 0.6 + float(i) * 0.65, 0.2, float(r.z1) - 0.6),
 			Vector3(0.55, 0.4, 0.45), "wood", false, float(i) * 0.2)
@@ -927,12 +963,18 @@ func _fit_meeting(m: Dictionary) -> void:
 		for side in [-1.0, 1.0]:
 			_box(Vector3(cx, 0.45, r.cz + side * 1.15),
 				Vector3(0.52, 0.9, 0.52), "dark")
-	# 白板与投影幕。
-	_box(Vector3(r.cx - w * 0.2, 2.0, float(r.z0) + 0.2),
-		Vector3(minf(3.6, w * 0.45), 1.1, 0.06), "paper", false)
-	_box(Vector3(r.cx + w * 0.24, 1.9, float(r.z0) + 0.2),
-		Vector3(1.3, 0.8, 0.08), "dark", false)
-	_cover(Vector3(r.cx, 0.9, r.cz), Vector3(r.cx, 0.9, r.cz), 1.0)
+	# 白板与投影幕：贴墙挂。墙面在格子边界往内 0.15，不能用内缩矩形算。
+	var face_z: float = float(_rect(m).z0) + 0.19
+	_box(Vector3(r.cx - w * 0.2, 2.0, face_z),
+		Vector3(minf(3.6, w * 0.45) + 0.06, 1.16, 0.05), "dark", false)
+	_box(Vector3(r.cx - w * 0.2, 2.0, face_z + 0.05),
+		Vector3(minf(3.6, w * 0.45), 1.1, 0.05), "paper", false)
+	_box(Vector3(r.cx + w * 0.24, 1.9, face_z + 0.03),
+		Vector3(1.3, 0.8, 0.06), "dark", false)
+	# 长桌西端：旧版的点在桌子正中心。
+	var table_half := minf(2.6, w * 0.325)
+	_cover(Vector3(r.cx - table_half - 0.9, 0.9, r.cz),
+		Vector3(r.cx - table_half, 0.8, r.cz), 1.0)
 	_light(Vector3(r.cx, h - 0.4, r.cz), 1.3, 10.0)
 
 
@@ -956,8 +998,9 @@ func _fit_manager(m: Dictionary) -> void:
 	for i in 4:
 		_box(Vector3(float(r.x1) - 0.7, 0.6 + float(i) * 0.42, z0 + d * 0.55),
 			Vector3(0.5, 0.3, 0.4), "paper", false)
-	_cover(Vector3(x0 + w * 0.35, 0.9, z0 + d * 0.35),
-		Vector3(x0 + w * 0.35, 0.9, z0 + d * 0.35), 1.1)
+	# 资料柜西侧：旧版的点在办公桌里。
+	_cover(Vector3(float(r.x1) - 1.95, 0.9, z0 + d * 0.55),
+		Vector3(float(r.x1) - 1.05, 1.0, z0 + d * 0.55), 2.0)
 	_light(Vector3(r.cx, h - 0.4, r.cz), 1.1, 9.0)
 
 
@@ -1016,10 +1059,11 @@ func _catwalk(m: Dictionary) -> void:
 		Vector3(1.5, 1.2, 0.55), "yellow")
 	_box(Vector3(r.cx + 3.5, y + 0.8, z0 + 0.5),
 		Vector3(2.0, 1.6, 0.5), "rust")
-	_cover(Vector3(r.cx - 3.0, y + 0.7, z0 + 0.55),
-		Vector3(r.cx - 3.0, y + 1.0, z0 + 0.55), 1.3)
-	_cover(Vector3(r.cx + 3.5, y + 0.8, z0 + 0.5),
-		Vector3(r.cx + 3.5, y + 1.0, z0 + 0.5), 1.5)
+	# 工具箱/备件架南侧：旧版的点在箱子里面。
+	_cover(Vector3(r.cx - 3.0, y + 0.7, z0 + 1.725),
+		Vector3(r.cx - 3.0, y + 1.0, z0 + 0.825), 1.3)
+	_cover(Vector3(r.cx + 3.5, y + 0.8, z0 + 1.65),
+		Vector3(r.cx + 3.5, y + 1.0, z0 + 0.75), 1.5)
 	for i in 2:
 		_light(Vector3(x0 + w * (0.3 + float(i) * 0.4), y + 2.3, r.cz),
 			1.2, 8.0, Color(1.0, 0.86, 0.62))
@@ -1074,11 +1118,19 @@ func _stair_z(x: float, z_low: float, z_high: float, y_top: float, width: float)
 	for i in steps:
 		var top_y := rise * float(i + 1)
 		var z := z_low + run * (float(i) + 0.5)
-		_box(Vector3(x, top_y * 0.5, z),
-			Vector3(width, top_y, absf(run) + 0.06), "steel", false)
+		# 只做踏面，不再从地面堆一整块实心：旧版每级都是"从地面到踏面"的方块，
+		# 侧面糊成一整片板，挨着栏杆/设备时看着像穿模。
+		_box(Vector3(x, top_y - 0.03, z),
+			Vector3(width, 0.06, absf(run) + 0.02), "steel", false)
 	# 斜板碰撞：顶面正好落在各级踏步的前缘连线上。
 	var dz := z_high - z_low
 	var length := sqrt(dz * dz + y_top * y_top)
+	# 两侧各一根斜梁托住踏面，侧面有明确的梁线，不再是一块平板。
+	var beam_slope := atan2(-y_top, dz)
+	for sx in [-1.0, 1.0]:
+		var beam := _box(Vector3(x + float(sx) * (width * 0.5 - 0.05), y_top * 0.5 - 0.17,
+			(z_low + z_high) * 0.5), Vector3(0.09, 0.32, length), "rust", false)
+		beam.rotation = Vector3(beam_slope, 0.0, 0.0)
 	var normal := Vector3(0.0, -dz, y_top).normalized()
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
@@ -1274,7 +1326,9 @@ func _yard_platform(m: Dictionary) -> void:
 		Vector3(1.8, 0.4, 2.4), "wood")
 	_box(Vector3(r.cx, ph + 0.9, float(r.z1) - 3.5),
 		Vector3(1.4, 1.4, 1.4), "wood")
-	_cover(Vector3(r.cx + 0.8, ph + 0.6, r.cz), Vector3(r.cx, ph, r.cz), 1.2)
+	# 木箱北侧：旧版的点面前是空的（依托点落在平台上）。
+	_cover(Vector3(r.cx, ph + 0.6, float(r.z1) - 5.1),
+		Vector3(r.cx, ph + 0.9, float(r.z1) - 4.2), 1.2)
 	# 雨棚下两盏灯，接入建筑灯组。
 	for i in 2:
 		_light(Vector3(r.cx, canopy_y - 0.4,
@@ -1310,7 +1364,12 @@ func _cargo_container(m: Dictionary) -> void:
 		"paper", false, rot)
 	_box(c + Vector3(-half + 0.9, 1.2, deep * 0.5 + 0.02), Vector3(0.35, 2.0, 0.05),
 		"dark", false, rot)
-	_cover(c + Vector3(0.0, 1.2, 0.0), c + Vector3(0.0, 1.4, 0.0), 2.4)
+	# 两个长面各两个点：旧版把点放在箱体正中心（物体内部），AI 选它就会卡死。
+	for sx in [-0.25, 0.25]:
+		for sz in [-1.0, 1.0]:
+			var stand := Vector3(sx * long, 0.0, sz * (deep * 0.5 + 0.9)).rotated(Vector3.UP, rot)
+			var face := Vector3(sx * long, 0.0, sz * deep * 0.5).rotated(Vector3.UP, rot)
+			_cover(c + stand + Vector3(0.0, 1.2, 0.0), c + face + Vector3(0.0, 1.2, 0.0), 2.4)
 
 
 func _truck(m: Dictionary) -> void:
@@ -1348,8 +1407,10 @@ func _truck(m: Dictionary) -> void:
 			var wp: Vector3 = at.call(Vector3(sx * 1.25, 0.55, lz))
 			_cyl(wp, 0.48, 0.3, "dark", Vector3.RIGHT if absf(fwd.z) > 0.5 else Vector3.BACK,
 				true)
-	_cover(at.call(Vector3(0, 1.0, 1.3)), at.call(Vector3(0, 1.2, 1.3)), 2.0)
-	_cover(at.call(Vector3(1.5, 1.0, -2.2)), at.call(Vector3(1.2, 1.2, -2.2)), 1.6)
+	# 车厢两侧各一个、驾驶室右侧一个：旧版把点放在车厢中心（物体内部）。
+	_cover(at.call(Vector3(2.1, 1.0, 1.3)), at.call(Vector3(1.2, 1.2, 1.3)), 2.0)
+	_cover(at.call(Vector3(-2.1, 1.0, 1.3)), at.call(Vector3(-1.2, 1.2, 1.3)), 2.0)
+	_cover(at.call(Vector3(2.0, 1.0, -2.2)), at.call(Vector3(1.1, 1.2, -2.2)), 1.6)
 
 
 func _forklift(m: Dictionary) -> void:
@@ -1377,7 +1438,8 @@ func _forklift_at(pos: Vector3, rot_y: float) -> void:
 	for sx in [-1.0, 1.0]:
 		_box(c + right * (sx * 0.38) + fwd * 1.35 + Vector3(0, 0.15, 0),
 			Vector3(0.16, 0.08, 1.2), "steel", false, rot_y)
-	_cover(c + fwd * 0.2 + Vector3(0, 1.0, 0), c + Vector3(0, 1.0, 0), 1.5)
+	# 车尾（配重侧）：旧版的点在车身里。
+	_cover(c - fwd * 2.0 + Vector3(0, 1.0, 0), c - fwd * 1.1 + Vector3(0, 1.0, 0), 1.5)
 
 
 # ---------------------------------------------------------------- 门卫室与大门
@@ -1406,8 +1468,9 @@ func _gatehouse(m: Dictionary) -> void:
 	_box(Vector3(float(r.x1) - 1.0, 0.85, r.cz), Vector3(0.4, 0.06, 0.3), "paper", false)
 	_box(Vector3(float(r.x0) + 0.7, 0.45, r.cz), Vector3(0.55, 0.9, 0.55), "dark")
 	_light(Vector3(r.cx, h - 0.45, r.cz), 1.0, 7.0)
-	_cover(Vector3(float(r.x1) - 1.0, 0.9, r.cz),
-		Vector3(float(r.x1) - 1.0, 1.0, r.cz), 1.1)
+	# 登记桌西侧：旧版的点在桌面上。
+	_cover(Vector3(float(r.x1) - 2.6, 0.9, r.cz),
+		Vector3(float(r.x1) - 1.7, 0.9, r.cz), 1.1)
 
 
 ## 独立点光源：生成器只给世界坐标，路灯/室内灯在这里落到组里。
@@ -1433,5 +1496,207 @@ func _gate(m: Dictionary) -> void:
 	# 道闸杆（抬起状态），不参与碰撞。
 	var bar := _box(c + Vector3(2.4, 3.0, 0), Vector3(3.6, 0.12, 0.12), "red", false)
 	bar.rotation.z = 0.5
-	_cover(c + Vector3(-3.2, 2.0, 0), c + Vector3(-3.2, 2.0, 0), 2.2)
-	_cover(c + Vector3(3.2, 2.0, 0), c + Vector3(3.2, 2.0, 0), 2.2)
+	# 门柱背后各一个：旧版把点放在门柱中心（物体内部）。
+	_cover(c + Vector3(-3.2, 1.0, 1.25), c + Vector3(-3.2, 1.0, 0.35), 2.2)
+	_cover(c + Vector3(3.2, 1.0, -1.25), c + Vector3(3.2, 1.0, -0.35), 2.2)
+
+
+## 厂区角楼：四根钢柱架空到 6 米平台，铁皮顶 + 沙袋 + 探照灯。
+## 纯视觉地标 + 探照灯，平台不参与碰撞（只有柱子会挡人），
+## 免得玩家爬到半空把 AI 的视线与导航搞乱。
+func _watchtower(m: Dictionary) -> void:
+	var r := _rect(m)
+	var h := float(m.get("height", 6.2))
+	var half_x: float = r.w * 0.5 - 0.5
+	var half_z: float = r.d * 0.5 - 0.5
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_box(Vector3(float(r.cx) + sx * half_x, h * 0.5,
+				float(r.cz) + sz * half_z), Vector3(0.24, h, 0.24), "rust")
+			# 斜撑：从柱脚斜到平台下，远看是交叉的 X。
+			var brace := _box(Vector3(float(r.cx) + sx * half_x * 0.5, h * 0.42,
+				float(r.cz) + sz * half_z), Vector3(0.12, h * 1.05, 0.12),
+				"rust", false)
+			brace.rotation.z = sx * 0.34
+			brace.rotation.x = sz * 0.16
+	# 平台 + 一圈 1.05 米高的栏板（只挡视觉，不挡子弹：方便玩家看见塔上的人）。
+	_box(Vector3(r.cx, h, r.cz), Vector3(r.w - 0.2, 0.2, r.d - 0.2), "concrete_dark")
+	var rail_h := 1.05
+	for sx in [-1.0, 1.0]:
+		_box(Vector3(float(r.cx) + sx * half_x, h + 0.6, r.cz),
+			Vector3(0.12, rail_h, r.d - 0.2), "corrugated", false)
+	for sz in [-1.0, 1.0]:
+		_box(Vector3(r.cx, h + 0.6, float(r.cz) + sz * half_z),
+			Vector3(r.w - 0.2, rail_h, 0.12), "corrugated", false)
+	# 铁皮顶：一根高柱 + 斜顶，雨夜从远处一眼就能认出这座塔。
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_box(Vector3(float(r.cx) + sx * half_x, h + 1.9,
+				float(r.cz) + sz * half_z), Vector3(0.2, 2.2, 0.2), "rust")
+	_box(Vector3(r.cx, h + 3.05, r.cz), Vector3(r.w + 0.9, 0.18, r.d + 0.9), "corrugated")
+	# 塔上沙袋、探照灯、盘起来的电缆。
+	_box(Vector3(float(r.cx) - 0.6, h + 0.35, float(r.cz) + 0.5),
+		Vector3(1.1, 0.45, 0.5), "yellow")
+	_light(Vector3(r.cx, h + 2.4, r.cz), 1.8, 16.0)
+	_box(Vector3(float(r.cx) + 0.8, h + 0.16, float(r.cz) - 0.6),
+		Vector3(0.5, 0.12, 0.5), "dark", false)
+
+
+## 厂房外的排气烟囱：三段筒身 + 两道红白箍 + 顶盖，全图最高的一根地标。
+func _stack(m: Dictionary) -> void:
+	var r := _rect(m)
+	var h := float(m.get("height", 16.0))
+	var w := float(m.get("width", 1.6))
+	var seg := 3
+	for i in seg:
+		var t := float(i) / float(seg)
+		var seg_h := h / float(seg)
+		var seg_w := lerpf(w, w * 0.68, t)
+		_box(Vector3(r.cx, seg_h * (float(i) + 0.5), r.cz),
+			Vector3(seg_w, seg_h, seg_w), "concrete_dark", i == 0)
+		if i > 0:
+			# 段间红白警示箍。
+			_box(Vector3(r.cx, seg_h * float(i), r.cz),
+				Vector3(seg_w + 0.14, 1.1, seg_w + 0.14), "yellow", false)
+	# 顶盖与排气管口。
+	_box(Vector3(r.cx, h + 0.18, r.cz), Vector3(w * 0.9, 0.36, w * 0.9), "rust")
+	_box(Vector3(r.cx, h + 0.5, r.cz), Vector3(w * 0.35, 0.7, w * 0.35), "dark", false)
+	_cover(Vector3(float(r.cx) - w, 0.9, float(r.cz)),
+		Vector3(float(r.cx) + w, 0.9, float(r.cz)), 1.2)
+
+
+# ---------------------------------------------------------------- 外围铁丝网
+
+## 纯铁丝网围栏：立柱 + 五道横丝 + 交叉斜拉，比玩家部署的那版更高（默认 2.4 米）。
+## 地图外围用它替掉原来的铁皮围挡瓦片，视觉上和玩家自己拉的铁丝网是同一套东西。
+func _wire_run(m: Dictionary) -> void:
+	var r := _rect(m)
+	var h := float(m.get("height", 2.4))
+	var axis := String(m.get("axis", "z"))
+	var length: float = float(r.d) if axis == "z" else float(r.w)
+	if length <= 0.2:
+		return
+	# 横丝从 0.35 米起每 0.5 米一道，最上一道压着柱顶。
+	var wire_heights: Array = []
+	var wy := 0.35
+	while wy < h - 0.1:
+		wire_heights.append(wy)
+		wy += 0.5
+	# 立柱：每 2.5 米一根，段首段尾各一根。
+	var post_count := maxi(2, int(round(length / 2.5)) + 1)
+	for i in post_count:
+		var t := float(i) / float(post_count - 1)
+		var px: float = r.cx if axis == "z" else lerpf(float(r.x0) + 0.12, float(r.x1) - 0.12, t)
+		var pz: float = lerpf(float(r.z0) + 0.12, float(r.z1) - 0.12, t) if axis == "z" else float(r.cz)
+		_box(Vector3(px, h * 0.5, pz), Vector3(0.09, h, 0.09), "steel")
+	for raw in wire_heights:
+		var wy2: float = raw
+		var wire_size := Vector3(0.028, 0.028, length - 0.24) if axis == "z" 			else Vector3(length - 0.24, 0.028, 0.028)
+		_box(Vector3(r.cx, wy2, r.cz), wire_size, "steel", false)
+	# 每 5 米一对斜拉，凑成 X。只有视觉，不加碰撞。
+	var seg := maxi(1, int(round(length / 5.0)))
+	for i in seg:
+		var mid := (float(i) + 0.5) / float(seg)
+		for side in [-1.0, 1.0]:
+			var brace := _box(Vector3(r.cx, h * 0.55, r.cz),
+				Vector3(0.03, h * 1.25, 0.03), "steel", false)
+			if axis == "z":
+				brace.position = Vector3(float(r.cx) - side * 0.1, h * 0.55,
+					lerpf(float(r.z0), float(r.z1), mid))
+				brace.rotation.x = side * 0.62
+			else:
+				brace.position = Vector3(lerpf(float(r.x0), float(r.x1), mid), h * 0.55,
+					float(r.cz) - side * 0.1)
+				brace.rotation.z = side * 0.62
+	# 一整段的薄碰撞墙：只给立柱做碰撞的话 AI 会从丝网缝里钻过去。
+	var shape := CollisionShape3D.new()
+	var solid := BoxShape3D.new()
+	solid.size = Vector3(0.22, h, length) if axis == "z" else Vector3(length, h, 0.22)
+	shape.shape = solid
+	shape.position = Vector3(r.cx, h * 0.5, r.cz)
+	_body.add_child(shape)
+	# 也进掩体列表，让 AI 知道"这后面能躲"。
+	if axis == "z":
+		_cover(Vector3(float(r.cx), 1.0, float(r.z0)), Vector3(float(r.cx), 1.0, float(r.z1)), 1.15)
+	else:
+		_cover(Vector3(float(r.x0), 1.0, float(r.cz)), Vector3(float(r.x1), 1.0, float(r.cz)), 1.15)
+
+
+# ---------------------------------------------------------------- 外围外景
+
+## 地图外一圈简化外景：铺一块大地，远处摆几栋厂房剪影 + 水塔 + 烟囱。
+## 只做视觉：不加碰撞、不进 cover_points / buildings 统计，也不参与导航。
+func _backdrop_far(m: Dictionary) -> void:
+	var cols := int(m.get("cols", 40))
+	var rows := int(m.get("rows", 34))
+	var hx := float(cols) * _cell * 0.5
+	var hz := float(rows) * _cell * 0.5
+	# 1) 外场地面：压在地图地面下方 4 厘米，盖住"走到边缘看见虚空"的断层。
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	var span := maxf(hx, hz) * 6.0 + 200.0
+	plane.size = Vector2(span, span)
+	ground.mesh = plane
+	ground.material_override = _kit.mat_simple(Color(0.42, 0.37, 0.29), "sand", 0.92)
+	ground.position = Vector3(0.0, -0.04, 0.0)
+	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(ground)
+	# 2) 远处厂房剪影：位置写死（不用随机数），每次生成一致，回归好比对。
+	var far_mat: Material = _kit.mat_simple(Color(0.40, 0.39, 0.37), "concrete", 0.78)
+	# [x 方向倍数, z 方向倍数, 宽, 深, 高, 朝向]
+	# 倍数要 ≥2.0：机位常在地图边缘外 10~15 米，剪影离得太近会变成贴脸黑墙。
+	var blocks: Array = [
+		[-2.15, -0.55, 34.0, 22.0, 13.0, 0.18],
+		[-1.85, 1.05, 26.0, 16.0, 9.0, -0.32],
+		[2.20, -0.75, 30.0, 20.0, 11.0, 0.26],
+		[1.95, 1.15, 22.0, 15.0, 8.0, -0.14],
+		[0.25, -2.25, 40.0, 18.0, 15.0, 0.05],
+		[-0.75, 2.30, 28.0, 16.0, 10.0, -0.08],
+	]
+	for raw in blocks:
+		var b: Array = raw
+		var mi := MeshInstance3D.new()
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3(float(b[2]), float(b[4]), float(b[3]))
+		mi.mesh = mesh
+		mi.material_override = far_mat
+		mi.position = Vector3(float(b[0]) * hx, float(b[4]) * 0.5 - 0.1, float(b[1]) * hz)
+		mi.rotation.y = float(b[5])
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+	# 3) 水塔：三条腿 + 圆罐，放在西北角外面，夜里是一个清晰的剪影。
+	var tower_x := -hx - 46.0
+	var tower_z := -hz - 34.0
+	for i in 3:
+		var ang := float(i) * TAU / 3.0
+		var leg := MeshInstance3D.new()
+		var leg_mesh := BoxMesh.new()
+		leg_mesh.size = Vector3(0.5, 22.0, 0.5)
+		leg.mesh = leg_mesh
+		leg.material_override = far_mat
+		leg.position = Vector3(tower_x + cos(ang) * 3.2, 11.0, tower_z + sin(ang) * 3.2)
+		leg.rotation.x = sin(ang) * 0.06
+		leg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(leg)
+	var tank := MeshInstance3D.new()
+	var tank_mesh := CylinderMesh.new()
+	tank_mesh.top_radius = 4.6
+	tank_mesh.bottom_radius = 4.6
+	tank_mesh.height = 7.0
+	tank.mesh = tank_mesh
+	tank.material_override = far_mat
+	tank.position = Vector3(tower_x, 25.5, tower_z)
+	tank.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(tank)
+	# 4) 远处烟囱：东北角，两根，顶端略收，比地图里的烟囱更细更高。
+	for spec: Array in [[hx + 58.0, -hz - 40.0, 34.0], [hx + 74.0, -hz - 26.0, 26.0]]:
+		var chim := MeshInstance3D.new()
+		var chim_mesh := CylinderMesh.new()
+		chim_mesh.top_radius = 1.1
+		chim_mesh.bottom_radius = 1.8
+		chim_mesh.height = float(spec[2])
+		chim.mesh = chim_mesh
+		chim.material_override = far_mat
+		chim.position = Vector3(float(spec[0]), float(spec[2]) * 0.5, float(spec[1]))
+		chim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(chim)

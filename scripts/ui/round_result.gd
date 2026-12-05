@@ -21,15 +21,22 @@ extends Control
 
 signal closed
 
-const COLOR_DIM := Color(0.02, 0.03, 0.04, 0.85)
-const COLOR_SURFACE := Color(0.086, 0.086, 0.086)
-const COLOR_PANEL := Color(0.11, 0.11, 0.11)
-const COLOR_ACCENT := Color(0.851, 0.51, 0.169)  # #D9822B
-const COLOR_TEXT := Color(0.949, 0.949, 0.949)
-const COLOR_TEXT_SUB := Color(0.6, 0.6, 0.6)
-const COLOR_TEXT_DESC := Color(0.48, 0.48, 0.48)
-const COLOR_BORDER := Color(0.165, 0.165, 0.165)
-const COLOR_LOSS := Color(0.85, 0.28, 0.24)
+const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+
+## 配色跟部署台/大厅统一：冷调深灰蓝底 + 琥珀强调 + 语义红。
+## 以前这里是纯黑底 + 纯白字，联机玩家一进结算就看到一张"黑白配装页"，
+## 和部署台完全是两套观感；数值与排版没变，只换了颜色和按钮态。
+const COLOR_DIM := Color(0.02, 0.03, 0.04, 0.86)
+const COLOR_SURFACE := Color(0.055, 0.07, 0.085, 0.95)
+const COLOR_PANEL := Color(0.055, 0.07, 0.085, 0.88)
+const COLOR_ACCENT := Color(0.96, 0.71, 0.24, 1.0)
+const COLOR_ACCENT_HOVER := Color(1.0, 0.80, 0.36, 1.0)
+const COLOR_TEXT := Color(0.93, 0.95, 0.96, 1.0)
+const COLOR_TEXT_SUB := Color(0.70, 0.75, 0.79, 1.0)
+const COLOR_TEXT_DESC := Color(0.52, 0.57, 0.62, 1.0)
+const COLOR_BORDER := Color(0.17, 0.21, 0.25, 1.0)
+const COLOR_BORDER_STRONG := Color(0.27, 0.32, 0.37, 1.0)
+const COLOR_LOSS := Color(0.93, 0.38, 0.33, 1.0)
 
 const SLOT_KEYS := ["large1", "large2", "sidearm"]
 const SLOT_TITLES := {"large1": "主武器 1", "large2": "主武器 2", "sidearm": "手枪位"}
@@ -61,6 +68,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
+	theme = TacticalUIScript.get_theme()
 
 
 ## 打开结算面板。可在 add_child 前后调用。
@@ -128,8 +136,6 @@ func _refresh_countdown(now_msec: int) -> void:
 	if secs != _last_secs:
 		_last_secs = secs
 		_countdown_label.text = "下一局 %d 秒" % secs
-		_countdown_label.add_theme_color_override(
-			"font_color", COLOR_LOSS if secs <= 3 else COLOR_ACCENT)
 
 
 func _close() -> void:
@@ -373,7 +379,7 @@ func _build_ui() -> void:
 	add_child(margin)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
+	panel.add_theme_stylebox_override("panel", _make_style(COLOR_SURFACE, COLOR_BORDER_STRONG, 6, 1))
 	margin.add_child(panel)
 
 	var inner := MarginContainer.new()
@@ -422,10 +428,6 @@ func _build_header() -> Control:
 	_countdown_label = _label("下一局 --", 24, COLOR_ACCENT)
 	_countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	header.add_child(_countdown_label)
-
-	var hint := _label("即将返回大厅" if _series_over else "倒计时结束自动返回战局", 11, COLOR_TEXT_DESC)
-	hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	header.add_child(hint)
 	return header
 
 
@@ -449,8 +451,13 @@ func _make_column(parent: HBoxContainer, title: String, ratio: float) -> VBoxCon
 	margin.add_child(outer)
 
 	var head := _label(title, 15, COLOR_TEXT)
-	head.add_theme_color_override("font_color", COLOR_ACCENT)
 	outer.add_child(head)
+	# 右栏（下一局配装）标题下压一条琥珀线，一眼分得清"战绩"和"配装"
+	var rule := ColorRect.new()
+	rule.color = COLOR_ACCENT if title == "下一局配装" else COLOR_BORDER
+	rule.custom_minimum_size = Vector2(0, 1)
+	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outer.add_child(rule)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -501,7 +508,7 @@ func _build_left(parent: VBoxContainer) -> void:
 	parent.add_child(_section_label("表现排行"))
 	var rankings := _rankings()
 	if rankings.is_empty():
-		parent.add_child(_label("暂未收到排行数据", 12, COLOR_TEXT_DESC))
+		parent.add_child(_label("暂无排行", 12, COLOR_TEXT_DESC))
 		return
 
 	var table := GridContainer.new()
@@ -575,7 +582,6 @@ func _score_text() -> String:
 func _build_right(parent: VBoxContainer) -> void:
 	_status_label = _label("已沿用上一局 · 未做修改", 12, COLOR_TEXT_SUB)
 	parent.add_child(_status_label)
-	parent.add_child(_label("改动写入下一局配装，倒计时内可继续调整。", 11, COLOR_TEXT_DESC))
 
 	for key: String in SLOT_KEYS:
 		_add_weapon_block(parent, key)
@@ -747,42 +753,34 @@ func _add_medical(parent: VBoxContainer) -> void:
 		row.add_child(plus)
 		parent.add_child(row)
 	if shown == 0:
-		parent.add_child(_label("仓库里还没有可携带的医疗物资", 11, COLOR_TEXT_DESC))
+		parent.add_child(_label("暂无医疗物资", 11, COLOR_TEXT_DESC))
 
 
 func _add_support(parent: VBoxContainer) -> void:
 	parent.add_child(_section_label("支援标记弹"))
-	var available: Array[String] = []
-	for id: String in GameState.SUPPORT_MARKER_IDS:
-		if GameState.support_available(id):
-			available.append(id)
-	if available.is_empty():
-		parent.add_child(_label("暂无已解锁的支援标记（沿用仓库）", 11, COLOR_TEXT_DESC))
-	else:
-		var text := ""
-		for id: String in available:
-			if text != "":
-				text += " · "
-			text += String(GameState.support_name(id))
-		var desc := _label(text, 11, COLOR_TEXT_SUB)
-		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		parent.add_child(desc)
-
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
 	GameState.clamp_support_carry()
-	row.add_child(_row_label("本局携带", 150))
-	row.add_child(_label("%d / %d 枚" % [GameState.support_carry,
-		GameState.support_carry_limit()], 13, COLOR_TEXT))
-	var minus := _make_small_button("−")
-	minus.disabled = GameState.support_carry <= 0
-	minus.pressed.connect(_on_support_delta.bind(-1))
-	row.add_child(minus)
-	var plus := _make_small_button("+")
-	plus.disabled = GameState.support_carry >= GameState.support_carry_limit()
-	plus.pressed.connect(_on_support_delta.bind(1))
-	row.add_child(plus)
-	parent.add_child(row)
+	var limit := GameState.support_carry_limit()
+	var any := false
+	for id: String in GameState.SUPPORT_MARKER_IDS:
+		if not GameState.support_available(id):
+			continue
+		any = true
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		row.add_child(_row_label(GameState.support_name(id), 190))
+		var count := GameState.support_carry_count(id)
+		var minus := _make_small_button("−")
+		minus.disabled = count <= 0
+		minus.pressed.connect(_on_support_delta.bind(id, -1))
+		row.add_child(minus)
+		row.add_child(_label("%d / %d" % [count, limit], 13, COLOR_TEXT))
+		var plus := _make_small_button("+")
+		plus.disabled = GameState.support_carry_total() >= limit
+		plus.pressed.connect(_on_support_delta.bind(id, 1))
+		row.add_child(plus)
+		parent.add_child(row)
+	if not any:
+		parent.add_child(_label("暂无支援标记", 11, COLOR_TEXT_DESC))
 
 
 # ================================================================ 交互
@@ -849,8 +847,8 @@ func _on_medical_delta(id: String, delta: int) -> void:
 	_update_status()
 
 
-func _on_support_delta(delta: int) -> void:
-	GameState.set_support_carry(GameState.support_carry + delta)
+func _on_support_delta(id: String, delta: int) -> void:
+	GameState.bump_support_carry(id, delta)
 	_confirmed = true
 	call_deferred("_rebuild_loadout")
 	_update_status()
@@ -897,17 +895,16 @@ func _row_label(text: String, width := 64.0) -> Label:
 	return label
 
 
-func _section_label(text: String) -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
-	for i in 3:
-		var bar := ColorRect.new()
-		bar.color = Color(0.85, 0.72, 0.42)
-		bar.custom_minimum_size = Vector2(18, 2)
-		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(bar)
-	var label := _label(text, 13, Color(0.84, 0.86, 0.82))
+func _section_label(text: String) -> VBoxContainer:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	var label := _label(text, 13, COLOR_TEXT)
 	row.add_child(label)
+	var bar := ColorRect.new()
+	bar.color = COLOR_BORDER
+	bar.custom_minimum_size = Vector2(0, 1)
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(bar)
 	return row
 
 
@@ -917,7 +914,7 @@ func _make_option(min_size: Vector2) -> OptionButton:
 	opt.focus_mode = Control.FOCUS_NONE
 	opt.add_theme_font_size_override("font_size", 12)
 	opt.add_theme_color_override("font_color", COLOR_TEXT)
-	opt.add_theme_color_override("font_hover_color", COLOR_ACCENT)
+	opt.add_theme_color_override("font_hover_color", COLOR_TEXT)
 	return opt
 
 
@@ -927,21 +924,24 @@ func _make_small_button(text: String) -> Button:
 	button.custom_minimum_size = Vector2(30, 24)
 	button.focus_mode = Control.FOCUS_NONE
 	button.add_theme_font_size_override("font_size", 13)
-	button.add_theme_stylebox_override("normal", _make_style(COLOR_SURFACE, COLOR_BORDER, 4, 1))
-	button.add_theme_stylebox_override("hover", _make_style(COLOR_PANEL, COLOR_ACCENT, 4, 1))
-	button.add_theme_stylebox_override("pressed", _make_style(COLOR_BORDER, COLOR_ACCENT, 4, 1))
-	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE, COLOR_BORDER, 4, 1))
+	button.add_theme_stylebox_override("normal", _make_style(COLOR_PANEL, COLOR_BORDER_STRONG, 0, 1))
+	button.add_theme_stylebox_override("hover", _make_style(COLOR_ACCENT, COLOR_ACCENT, 0, 1))
+	button.add_theme_stylebox_override("pressed", _make_style(COLOR_ACCENT_HOVER, COLOR_ACCENT_HOVER, 0, 1))
+	button.add_theme_stylebox_override("disabled", _make_style(COLOR_PANEL, COLOR_BORDER, 0, 1))
 	button.add_theme_color_override("font_color", COLOR_TEXT)
+	button.add_theme_color_override("font_hover_color", Color(0.04, 0.05, 0.06))
+	button.add_theme_color_override("font_pressed_color", Color(0.04, 0.05, 0.06))
 	button.add_theme_color_override("font_disabled_color", COLOR_TEXT_DESC)
 	return button
 
 
-func _make_style(bg: Color, border: Color, radius: int, width: int) -> StyleBoxFlat:
+func _make_style(bg: Color, border: Color, _radius: int, width: int) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = bg
 	style.border_color = border
 	style.set_border_width_all(width)
-	style.set_corner_radius_all(radius)
+	style.set_corner_radius_all(0)
+	style.anti_aliasing = false
 	style.set_content_margin_all(6)
 	return style
 

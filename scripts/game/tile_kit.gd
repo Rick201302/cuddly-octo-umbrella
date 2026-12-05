@@ -122,6 +122,12 @@ const PARAPET_H := TileDefsScript.PARAPET_H
 const CORNICE := TileDefsScript.CORNICE_OUT
 const DOWNPIPE_D := TileDefsScript.DOWNPIPE_D
 
+## 相邻建筑遮挡：本地四个方向（0=-X, 1=+X, 2=-Z, 3=+Z）上有没有贴着的邻楼。
+## 联排楼在共墙处不挑檐口：屋面板、女儿墙、雨落管都收在墙皮上，
+## 挑出去会插进邻楼（探针量到 0.15 米檐口穿二层墙、0.08 米雨落管穿屋面）。
+## 由建图器按占格表算好传进来；没传就是四面都空，照旧挑檐。
+var _party := [false, false, false, false]
+
 ## 材质/贴图缓存做成 static：同一进程里建多张地图（map_shot 一次建 14 张）
 ## 也只保留一份材质，合批分组不会随地图数量线性膨胀。
 static var _tex_cache: Dictionary = {}
@@ -138,8 +144,15 @@ static var _sand_tex: ImageTexture
 ## 建一块瓦片。center 是格中心（地面 y=0），rot_y 是绕 Y 的弧度。
 ## 返回 {"node": 瓦片根节点, "cover": Array[Vector3], "building": Dictionary}。
 ## node 给编辑器/尺寸预览用：要移动或删除一块瓦片时直接操作它，不必反查场景树。
-func build(parent: Node3D, id: String, center: Vector3, rot_y: float, visual_only := false) -> Dictionary:
+func build(parent: Node3D, id: String, center: Vector3, rot_y: float, visual_only := false,
+		ctx: Dictionary = {}) -> Dictionary:
 	var meta := {"node": null, "cover": [], "building": {}}
+	# 贴着邻楼的方向：那边不挑檐口。
+	_party = [false, false, false, false]
+	var cp: Array = ctx.get("party", [])
+	if cp.size() == 4:
+		for i in 4:
+			_party[i] = bool(cp[i])
 	if not TileDefsScript.has_tile(id):
 		push_warning("TILE_KIT: 未知瓦片 %s" % id)
 		return meta
@@ -151,19 +164,22 @@ func build(parent: Node3D, id: String, center: Vector3, rot_y: float, visual_onl
 	meta["node"] = pivot
 
 	match id:
-		"ground_asphalt": _ground(pivot, mat_simple(Color(0.17, 0.17, 0.18), "asphalt", 0.18), 0.0, not visual_only)
-		"ground_concrete": _ground(pivot, mat_simple(Color(0.5, 0.49, 0.46), "concrete"), 0.0, not visual_only)
-		"ground_dirt": _ground(pivot, mat_simple(Color(0.34, 0.29, 0.22), "concrete", 0.4), 0.0, not visual_only)
-		"ground_sidewalk": _ground(pivot, mat_simple(Color(0.58, 0.57, 0.53), "concrete", 0.6), 0.12, not visual_only)
+		"ground_asphalt": _ground_asphalt(pivot, not visual_only)
+		"ground_concrete": _ground_concrete(pivot, not visual_only)
+		"ground_dirt": _ground_dirt(pivot, not visual_only)
+		"ground_sidewalk": _ground_sidewalk(pivot, not visual_only)
 		"ground_rubble": _ground_rubble(pivot, not visual_only)
 		"ground_cracked": _ground_cracked(pivot, not visual_only)
 		"ground_sand": _ground_sand(pivot, not visual_only)
 		"dune_slope": _dune_slope(pivot)
 		"dune_crest": _dune_crest(pivot)
+		"dune_crest_cap": _dune_crest(pivot, DUNE_H, true)
 		"dune_slope_low": _dune_slope(pivot, DUNE_LOW)
 		"dune_crest_low": _dune_crest(pivot, DUNE_LOW)
+		"dune_crest_cap_low": _dune_crest(pivot, DUNE_LOW, true)
 		"dune_slope_high": _dune_slope(pivot, DUNE_HIGH)
 		"dune_crest_high": _dune_crest(pivot, DUNE_HIGH)
+		"dune_crest_cap_high": _dune_crest(pivot, DUNE_HIGH, true)
 		"wall_brick": _wall_brick(pivot)
 		"wall_corrugated": _wall_corrugated(pivot)
 		"wall_concrete": _wall_concrete(pivot)
@@ -192,22 +208,123 @@ func build(parent: Node3D, id: String, center: Vector3, rot_y: float, visual_onl
 		_:
 			TilePropsScript.build(self, pivot, id)
 
-	if TileDefsScript.is_cover(id):
-		meta["cover"] = cover_points(center)
+	# 掩体点按真实碰撞外形生成（随旋转、随占格），不再四向撒点。
+	var shape: Dictionary = TileDefsScript.cover_shape(id)
+	if not shape.is_empty():
+		var pairs := cover_points_for(id, center, rot_y)
+		var pts: Array = []
+		var blocks: Array = []
+		for pr: Dictionary in pairs:
+			pts.append(pr["pos"])
+			blocks.append(pr["block"])
+		meta["cover"] = pts
+		meta["cover_blocks"] = blocks
+		meta["cover_height"] = float(shape.get("top", 1.2))
+		# 来源瓦片 id：建图后的自检/取证工具按它归类，不参与 AI 逻辑。
+		meta["cover_src"] = id
 	if TileDefsScript.is_building(id):
 		meta["building"] = building_meta(id, center, rot_y)
 	return meta
 
 
-## 四向 AI 掩体点（世界坐标）。
-func cover_points(center: Vector3) -> Array:
-	var d := TileDefsScript.CELL * 0.5 + 1.2
-	return [
-		center + Vector3(d, 0, 0),
-		center - Vector3(d, 0, 0),
-		center + Vector3(0, 0, d),
-		center - Vector3(0, 0, d),
-	]
+## 按真实碰撞外形生成 AI 掩体点（世界坐标，随 rot_y 旋转）。
+## 返回 [{"pos": 站位, "block": 站位正对着的依托点}, ...]：
+## block 落在物体表面上，建图后的自检就是从 pos 朝 block 打射线，判断面前有没有依托物。
+func cover_points_for(id: String, center: Vector3, rot_y: float) -> Array:
+	var shape: Dictionary = TileDefsScript.cover_shape(id)
+	var out: Array = []
+	if shape.is_empty():
+		return out
+	var stand := TileDefsScript.COVER_STANDOFF
+	var local: Array = []
+	# 沙丘坡的坡面下沿随世界坐标起伏，掩体点必须跟着真实坡面走：
+	# 写死的元数据要么让掩体点落进坡里（卡实体），要么离坡太远（面前没依托）。
+	if id.begins_with("dune_slope"):
+		return _dune_cover_points(id, center, rot_y)
+	if shape.has("points"):
+		var pts: Array = shape["points"]
+		var blocks: Array = shape.get("blocks", [])
+		for i in pts.size():
+			var p: Array = pts[i]
+			var b: Array = blocks[i] if i < blocks.size() else p
+			local.append([Vector3(float(p[0]), 0.0, float(p[1])),
+				Vector3(float(b[0]), 0.0, float(b[1]))])
+	else:
+		var hx := float(shape.get("hx", 0.0))
+		var hz := float(shape.get("hz", 0.0))
+		var sides := String(shape.get("sides", ""))
+		var side_off: Array = shape.get("along",
+			[-hx * 0.5, hx * 0.5] if int(shape.get("nx", 1)) >= 2 else [0.0])
+		var end_off: Array = shape.get("along_end",
+			[-hz * 0.5, hz * 0.5] if int(shape.get("nz", 1)) >= 2 else [0.0])
+		for ch in sides:
+			var sgn := -1.0 if ch == "x" or ch == "z" else 1.0
+			if ch == "x" or ch == "X":
+				for o in end_off:
+					local.append([Vector3(sgn * (hx + stand), 0.0, float(o)),
+						Vector3(sgn * hx, 0.0, float(o))])
+			else:
+				for o in side_off:
+					local.append([Vector3(float(o), 0.0, sgn * (hz + stand)),
+						Vector3(float(o), 0.0, sgn * hz)])
+	for pr: Array in local:
+		out.append({
+			"pos": center + (pr[0] as Vector3).rotated(Vector3.UP, rot_y),
+			"block": center + (pr[1] as Vector3).rotated(Vector3.UP, rot_y),
+		})
+	return out
+
+
+## 沙丘坡的掩体点：站位在坡脚前的平沙上，依托点落在陡坎下沿。
+## 坡面下沿（z0）按世界坐标起伏，这里用同一套噪声算，保证掩体点和几何一致。
+func _dune_cover_points(id: String, center: Vector3, rot_y: float) -> Array:
+	var height := DUNE_H
+	if id.ends_with("_low"):
+		height = DUNE_LOW
+	elif id.ends_with("_high"):
+		height = DUNE_HIGH
+	var half := TileDefsScript.CELL * 0.5
+	var sample := center + Vector3(0.0, 0.0, -half).rotated(Vector3.UP, rot_y)
+	var z0 := -half + _dune_run(sample, height)
+	var stand := TileDefsScript.COVER_STANDOFF
+	var p := Vector3(0.0, 0.0, z0 + stand)
+	var b := Vector3(0.0, 0.0, z0 + 0.05)
+	return [{
+		"pos": center + p.rotated(Vector3.UP, rot_y),
+		"block": center + b.rotated(Vector3.UP, rot_y),
+	}]
+
+
+## 细墙段（0.5 米精度）的掩体点：贴在墙的两个大面外侧 COVER_STANDOFF 米。
+## mode = solid 整段都能站；window 只站在窗洞两侧的实墙后；door 不给点（门洞两侧太窄）。
+func wall_cover_points(center: Vector3, length: float, along_x: bool, mode: String) -> Array:
+	var out: Array = []
+	if mode == "door" or length < 1.2:
+		return out
+	var offs: Array = []
+	if mode == "window":
+		var ww := minf(WIN_W, maxf(length - 0.24, 0.3))
+		var side := (length - ww) * 0.5
+		if side < 0.6:
+			return out
+		offs = [-(ww * 0.5 + side * 0.5), ww * 0.5 + side * 0.5]
+	elif length < 5.0:
+		offs = [0.0]
+	elif length < 10.0:
+		offs = [-length * 0.25, length * 0.25]
+	else:
+		offs = [-length / 3.0, 0.0, length / 3.0]
+	var face := WALL_T * 0.5
+	var stand := TileDefsScript.COVER_STANDOFF
+	for o in offs:
+		for sgn in [-1.0, 1.0]:
+			var along := Vector3(float(o), 0.0, 0.0) if along_x else Vector3(0.0, 0.0, float(o))
+			var normal := Vector3(0.0, 0.0, sgn) if along_x else Vector3(sgn, 0.0, 0.0)
+			out.append({
+				"pos": center + along + normal * (face + stand),
+				"block": center + along + normal * face,
+			})
+	return out
 
 
 func building_meta(id: String, center: Vector3, rot_y: float) -> Dictionary:
@@ -342,6 +459,191 @@ func add_box(parent: Node3D, pos: Vector3, size: Vector3, mat: Material, rot: Ve
 	return body
 
 
+## 只有碰撞、没有网格的盒子：道具接了 Blender 模型之后，碰撞外形仍按原来的程序化
+## 盒子摆（掩体点、导航、弹道都不变），只把视觉换成模型。
+func add_collider(parent: Node3D, pos: Vector3, size: Vector3, rot: Vector3 = Vector3.ZERO,
+		into: StaticBody3D = null) -> StaticBody3D:
+	var body := into
+	var local := into != null
+	if body == null:
+		body = StaticBody3D.new()
+		body.collision_layer = 1
+		body.collision_mask = 0
+		body.position = pos
+		body.rotation = rot
+		parent.add_child(body)
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	if local:
+		shape.position = pos
+		shape.rotation = rot
+	body.add_child(shape)
+	return body
+
+
+## 只有碰撞、没有网格的圆柱：道具接了 Blender 模型之后，油桶/轮胎的碰撞外形仍按
+## 原来的程序化圆柱摆（导航按圆柱体素化，换成方盒会多出四个角）。
+func add_collider_cyl(parent: Node3D, pos: Vector3, radius: float, height: float,
+		rot: Vector3 = Vector3.ZERO) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var shape := CollisionShape3D.new()
+	var cyl := CylinderShape3D.new()
+	cyl.radius = radius
+	cyl.height = height
+	shape.shape = cyl
+	body.add_child(shape)
+	body.position = pos
+	body.rotation = rot
+	parent.add_child(body)
+	return body
+
+
+## 载入 tools/blender 导出的道具模型（只有视觉网格）。
+## 三级回落：已导入资源 → 运行时解析 glb（不依赖导入器）→ 返回 false，由调用方走程序化。
+## 走运行时解析是为了不去碰 .godot/imported：另一个智能体的编辑器正在并发导入，
+## 本会话已经遇到过一次导入缓存被写坏导致的崩溃。
+##
+## 载入后立刻把整棵场景烘成一个多面 ArrayMesh（每个材质一个 surface）并缓存：
+## 一个集装箱在 Blender 里是 80 多个独立物体，直接 instantiate 会给每个道具实例
+## 加 80 多个节点；烘完每个实例只剩一个 MeshInstance3D。
+static var _model_cache: Dictionary = {}
+static var _model_mat_cache: Dictionary = {}
+
+## glb 材质名 → [颜色, 贴图前缀, 金属度]。模型导出时只有平色，烘成网格时按名字换成
+## 和地图其它部分同一套带贴图的三平面材质：模型不需要 UV，外观也和墙体/地面统一。
+## 表里没有的名字（玻璃、警示条这类本来就该是平色的）保留 glb 自带材质。
+const MODEL_MATS := {
+	"drum_blue": [Color(0.18, 0.26, 0.4), "metal", 0.0],
+	"drum_dark": [Color(0.2, 0.2, 0.22), "metal", 0.55],
+	"rubber": [Color(0.07, 0.07, 0.075), "metal", 0.0],
+	"rim": [Color(0.52, 0.53, 0.55), "metal", 0.0],
+	# 沙袋用 concrete 贴图：hq 的 fabric 是蓝色牛仔布（均值 0.36/0.55/0.75），
+	# 配土黄会变成深青色；concrete 是中性灰（0.72），配土黄才是麻袋色。
+	"sandbag": [Color(0.58, 0.51, 0.36), "concrete", 0.0],
+	"sandbag_dark": [Color(0.46, 0.4, 0.28), "concrete", 0.0],
+	"cont_body": [Color(0.5, 0.51, 0.53), "metal", 0.0],
+	"cont_frame": [Color(0.2, 0.2, 0.22), "metal", 0.55],
+	"cont_rust": [Color(0.42, 0.22, 0.11), "metal", 0.0],
+	"car_char": [Color(0.14, 0.13, 0.12), "metal", 0.0],
+	"car_rust": [Color(0.42, 0.22, 0.11), "metal", 0.0],
+	"car_rubber": [Color(0.07, 0.07, 0.075), "metal", 0.0],
+	"bus_char": [Color(0.13, 0.12, 0.11), "metal", 0.0],
+	"bus_rust": [Color(0.42, 0.22, 0.11), "metal", 0.0],
+	"bus_rubber": [Color(0.07, 0.07, 0.075), "metal", 0.0],
+	"crate_wood": [Color(0.44, 0.34, 0.24), "wood", 0.0],
+	"crate_dark": [Color(0.3, 0.23, 0.16), "wood", 0.0],
+	"crate_metal": [Color(0.2, 0.2, 0.22), "metal", 0.55],
+	"bar_conc": [Color(0.58, 0.57, 0.53), "concrete", 0.0],
+	"spool_wood": [Color(0.44, 0.34, 0.24), "wood", 0.0],
+	"spool_cable": [Color(0.1, 0.1, 0.1), "metal", 0.0],
+	"spool_metal": [Color(0.2, 0.2, 0.22), "metal", 0.55],
+	"gen_body": [Color(0.32, 0.33, 0.3), "metal", 0.0],
+	"gen_dark": [Color(0.2, 0.2, 0.22), "metal", 0.55],
+	"gen_rust": [Color(0.42, 0.22, 0.11), "metal", 0.0],
+}
+
+
+func _model_material(src: Material) -> Material:
+	if src == null:
+		return null
+	var nm := src.resource_name
+	if _model_mat_cache.has(nm):
+		return _model_mat_cache[nm]
+	var spec: Array = MODEL_MATS.get(nm, [])
+	if spec.is_empty():
+		_model_mat_cache[nm] = src
+		return src
+	# 复制一份再改金属度：_material 是按参数缓存的，直接改会波及共用同一份的其它材质。
+	var m := (_material(spec[0], spec[1], Vector3.ONE * 0.45, null, true) as StandardMaterial3D).duplicate()
+	m.metallic = spec[2]
+	_model_mat_cache[nm] = m
+	return m
+
+
+func add_model(parent: Node3D, id: String, pos := Vector3.ZERO, rot := Vector3.ZERO,
+		scale := 1.0) -> bool:
+	var mesh: ArrayMesh = null
+	if _model_cache.has(id):
+		mesh = _model_cache[id]
+	else:
+		mesh = _load_model_mesh(id)
+		_model_cache[id] = mesh
+	if mesh == null:
+		return false
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	if scale != 1.0:
+		mi.scale = Vector3.ONE * scale
+	parent.add_child(mi)
+	return true
+
+
+func _load_model_mesh(id: String) -> ArrayMesh:
+	var path := "res://assets/maps/models/%s.glb" % id
+	var root: Node = null
+	if ResourceLoader.exists(path):
+		var scene: PackedScene = load(path)
+		if scene != null:
+			root = scene.instantiate()
+	if root == null and FileAccess.file_exists(path):
+		var doc := GLTFDocument.new()
+		var state := GLTFState.new()
+		if doc.append_from_file(path, state) == OK:
+			root = doc.generate_scene(state)
+	if root == null:
+		return null
+	var mesh := _bake_model_mesh(root)
+	root.free()
+	return mesh
+
+
+## 把一棵模型场景的所有 MeshInstance3D 按材质合成一个 ArrayMesh（材质挂在 surface 上）。
+func _bake_model_mesh(root: Node) -> ArrayMesh:
+	var tools_by_mat: Dictionary = {}
+	var order: Array = []
+	var stack: Array = [[root, Transform3D.IDENTITY]]
+	while not stack.is_empty():
+		var item: Array = stack.pop_back()
+		var n: Node = item[0]
+		var xf: Transform3D = item[1]
+		for c in n.get_children():
+			var cxf := xf
+			if c is Node3D:
+				cxf = xf * (c as Node3D).transform
+			stack.append([c, cxf])
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for s in mi.mesh.get_surface_count():
+			var mat := _model_material(mi.mesh.surface_get_material(s))
+			if mat == null:
+				continue
+			if not tools_by_mat.has(mat):
+				var st := SurfaceTool.new()
+				st.begin(Mesh.PRIMITIVE_TRIANGLES)
+				tools_by_mat[mat] = st
+				order.append(mat)
+			var st2: SurfaceTool = tools_by_mat[mat]
+			# xf 已经是「父链 × 本节点」的变换，别再乘一次 mi.transform。
+			st2.append_from(mi.mesh, s, xf)
+	if order.is_empty():
+		return null
+	var out := ArrayMesh.new()
+	for mat: Material in order:
+		var st3: SurfaceTool = tools_by_mat[mat]
+		st3.commit(out)
+		out.surface_set_material(out.get_surface_count() - 1, mat)
+	return out
+
+
 ## 隐形斜坡：只有碰撞、没有网格，而且整段都埋在踏步实体里面。
 ## 用途只有一个：让 Recast 沿坡面烘出一条连续导航带——逐级台阶的踏面只有 0.28 米深，
 ## 被 agent_radius 0.5 腐蚀后宽度为负，整段楼梯在导航网格上一个面都没有，
@@ -452,17 +754,17 @@ func patch(parent: Node3D, pos: Vector3, size: Vector2, color: Color, rot: Vecto
 	var key := color.to_html()
 	var m: StandardMaterial3D = _patch_mat_cache.get(key, null)
 	if m == null:
-		m = StandardMaterial3D.new()
-		m.albedo_color = color
-		m.roughness = 0.85
+		m = _decal_mat(color)
 		_patch_mat_cache[key] = m
 	add_visual(parent, pos, Vector3(size.x, size.y, 0.02), m, rot)
 
 
 # ---------------------------------------------------------------- 材质
 
-func mat_simple(color: Color, prefix := "concrete", uv := 0.25) -> StandardMaterial3D:
-	return _material(color, prefix, Vector3.ONE * uv, null, true)
+## world_uv：贴图按世界坐标铺（三平面世界空间）。地面瓦片用它：纹理跨格连续，
+## 不会每 4 米一格把同一幅图案重播一遍——那正是「一格一个色块」的来源。
+func mat_simple(color: Color, prefix := "concrete", uv := 0.25, world_uv := false) -> StandardMaterial3D:
+	return _material(color, prefix, Vector3.ONE * uv, null, true, null, world_uv)
 
 
 func mat_metal() -> StandardMaterial3D:
@@ -601,9 +903,10 @@ func mat_brick() -> StandardMaterial3D:
 
 
 func _material(color: Color, prefix: String, uv_scale: Vector3, normal_tex: Texture2D,
-		triplanar: bool, albedo_override: Texture2D = null) -> StandardMaterial3D:
-	var key := "%s|%s|%s|%s|%s|%s" % [
-		color.to_html(), prefix, str(uv_scale), str(normal_tex), str(triplanar), str(albedo_override)]
+		triplanar: bool, albedo_override: Texture2D = null, world_uv := false) -> StandardMaterial3D:
+	var key := "%s|%s|%s|%s|%s|%s|%s" % [
+		color.to_html(), prefix, str(uv_scale), str(normal_tex), str(triplanar),
+		str(albedo_override), str(world_uv)]
 	if _mat_cache.has(key):
 		return _mat_cache[key]
 	var m := StandardMaterial3D.new()
@@ -615,6 +918,7 @@ func _material(color: Color, prefix: String, uv_scale: Vector3, normal_tex: Text
 	if albedo != null:
 		m.albedo_texture = albedo
 		m.uv1_triplanar = triplanar
+		m.uv1_world_triplanar = world_uv
 		m.uv1_scale = uv_scale
 	var nrm := normal_tex
 	if nrm == null and prefix != "brick":
@@ -702,6 +1006,10 @@ func _fence_albedo() -> ImageTexture:
 
 # ---------------------------------------------------------------- 地面
 
+## 地面瓦片的顶面高度（_ground 把瓦片顶面抬到 +0.02，lift 再往上加）。
+const GROUND_TOP := 0.02
+
+
 func _ground(p: Node3D, mat: Material, lift := 0.0, collide := true) -> void:
 	# 顶面抬到 +0.02：下方的大地面顶面在 -0.02，避免两层面片共面闪烁。
 	var center_y := 0.02 + lift - 0.1
@@ -713,8 +1021,126 @@ func _ground(p: Node3D, mat: Material, lift := 0.0, collide := true) -> void:
 		add_box(p, Vector3(0, 0.02 + lift - 0.01, 0), Vector3(TileDefsScript.CELL, 0.02, TileDefsScript.CELL), mat)
 
 
+## 地面贴花：平铺在地表上的薄片。patch() 生成的是竖直墙面板（厚 0.02 沿 Z），
+## 贴地要先绕 X 转 90°，再绕 Y 转 yaw。pos.y 传地表高度，lift 是离地间隙。
+func ground_patch(parent: Node3D, pos: Vector3, size: Vector2, color: Color,
+		yaw := 0.0, lift := 0.016) -> void:
+	patch(parent, Vector3(pos.x, pos.y + lift, pos.z), size, color, Vector3(PI * 0.5, yaw, 0.0))
+
+
+## 贴花材质：平色、零高光、全粗糙。
+##
+## 高光必须关掉：贴花是平色片，没有法线贴图打散反光，而地面材质有；
+## 逆光掠射角下菲涅尔项会把默认 0.5 高光的平色片整片照亮——
+## 实测水泥地上 0.13 的深色水渍反而比 0.36 的地面亮，读成一张浮在地上的纸。
+func _decal_mat(color: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = 1.0
+	m.metallic_specular = 0.0
+	return m
+
+
+## 地面圆斑：油渍、水渍、潮湿斑。矩形贴花铺在路面上会读成「木板」，
+## 圆斑才像洇开的一片。材质与 patch 共用同一份按颜色缓存的平色材质。
+func ground_disc(parent: Node3D, pos: Vector3, radius: float, color: Color, lift := 0.012) -> void:
+	var key := color.to_html()
+	var m: StandardMaterial3D = _patch_mat_cache.get(key, null)
+	if m == null:
+		m = _decal_mat(color)
+		_patch_mat_cache[key] = m
+	add_cylinder(parent, Vector3(pos.x, pos.y + lift, pos.z), radius, 0.012, m,
+		Vector3.ZERO, false)
+
+
+## 逐格亮度抖动：按格位置取哈希，量化成 levels 档。
+## 量化是必须的：材质按颜色缓存、合批按材质分组，每格一个新颜色会把合批打散。
+func _ground_tint(base: Color, pos: Vector3, salt: int, levels := 4, amount := 0.07) -> Color:
+	var h: int = house_variant(pos, salt) % levels
+	var k := 1.0 + amount * (float(h) / float(maxi(levels - 1, 1)) * 2.0 - 1.0)
+	return Color(clampf(base.r * k, 0.0, 1.0), clampf(base.g * k, 0.0, 1.0),
+		clampf(base.b * k, 0.0, 1.0))
+
+
+## 板缝：把一格切成若干块水泥板/铺砖。纯视觉，不进导航。
+func _ground_slab_joints(p: Node3D, top: float, step: float, color: Color) -> void:
+	var n := int(round(TileDefsScript.CELL / step))
+	for i in range(1, n):
+		var o := -TileDefsScript.CELL * 0.5 + step * float(i)
+		ground_patch(p, Vector3(o, top, 0.0), Vector2(0.05, TileDefsScript.CELL), color)
+		ground_patch(p, Vector3(0.0, top, o), Vector2(TileDefsScript.CELL, 0.05), color)
+
+
+## 沥青地面：逐格抖动 + 修补块 / 裂缝 / 井盖。
+##
+## 颜色按「有效反照率」定：材质是 albedo × 贴图，而 hq 的 asphalt_color.jpg 平均只有
+## 0.267 —— 原来 albedo 0.17 乘完只剩 0.045，路面在街区里几乎全黑。提到 0.75 之后
+## 有效值约 0.20，是能读出细节的深灰。贴花是平色（不乘贴图），所以要按有效值取色：
+## 比路面（0.20）深才是裂缝，略浅才是补路块。
+##
+## 地面不放水渍/油渍圆斑：平色圆斑没有法线和粗糙度贴图，在掠射角下要么翻亮成
+## 一张浮着的纸、要么读成一摊脏水，比没有更假。路面变化交给贴图、板缝和裂缝。
+func _ground_asphalt(p: Node3D, collide := true) -> void:
+	_ground(p, mat_simple(_ground_tint(Color(0.75, 0.75, 0.77), p.position, 3),
+		"asphalt", 0.18, true), 0.0, collide)
+	var v: int = house_variant(p.position, 11)
+	var top := GROUND_TOP
+	if v < 40:
+		# 修补块：比路面略浅的方块（真实补路就是方的，只差一档，别读成木板）
+		ground_patch(p, Vector3(0.5, top, -0.4), Vector2(1.3, 0.9), Color(0.25, 0.25, 0.26))
+	elif v < 62:
+		# 裂缝：三段折线，越细越像裂缝
+		var crack := Color(0.04, 0.04, 0.045)
+		ground_patch(p, Vector3(-0.5, top, 0.3), Vector2(1.5, 0.045), crack, 0.6)
+		ground_patch(p, Vector3(0.35, top, 0.05), Vector2(1.2, 0.04), crack, -0.35)
+		ground_patch(p, Vector3(0.9, top, -0.6), Vector2(1.0, 0.035), crack, 0.9)
+	elif v < 78:
+		add_cylinder(p, Vector3(0.3, top + 0.012, 0.2), 0.36, 0.02, mat_metal_dark(),
+			Vector3.ZERO, false)
+
+
+## 混凝土地面：2 米水泥板 + 板缝（不放水渍，见 _ground_asphalt 的说明）。
+func _ground_concrete(p: Node3D, collide := true) -> void:
+	_ground(p, mat_simple(_ground_tint(Color(0.5, 0.49, 0.46), p.position, 5),
+		"concrete", 0.25, true), 0.0, collide)
+	# 混凝土有效反照率 0.5×0.723≈0.36：板缝取 0.18（贴花不乘贴图）。
+	_ground_slab_joints(p, GROUND_TOP, 2.0, Color(0.18, 0.18, 0.17))
+
+
+## 人行道：抬高 0.12，1 米铺砖 + 砖缝（不放水渍，见 _ground_asphalt 的说明）。
+func _ground_sidewalk(p: Node3D, collide := true) -> void:
+	_ground(p, mat_simple(_ground_tint(Color(0.58, 0.57, 0.53), p.position, 7),
+		"concrete", 0.6, true), 0.12, collide)
+	var top := GROUND_TOP + 0.12
+	# 人行道有效反照率 0.58×0.723≈0.42：砖缝 0.22。
+	_ground_slab_joints(p, top, 1.0, Color(0.22, 0.22, 0.21))
+
+
+## 泥土地面：逐格抖动 + 碎石（不放潮湿深色斑，见 _ground_asphalt 的说明）。
+func _ground_dirt(p: Node3D, collide := true) -> void:
+	_ground(p, mat_simple(_ground_tint(Color(0.34, 0.29, 0.22), p.position, 9),
+		"concrete", 0.4, true), 0.0, collide)
+	var v: int = house_variant(p.position, 13)
+	if v < 40:
+		var m := mat_simple(Color(0.42, 0.4, 0.36), "concrete", 0.5)
+		for i in 3:
+			var s := 0.12 + 0.06 * float((v + i) % 3)
+			add_visual(p, Vector3(-1.2 + float((v + i * 3) % 7) * 0.4, GROUND_TOP + s * 0.3,
+				-1.3 + float((v + i * 5) % 7) * 0.4), Vector3(s * 1.4, s, s), m,
+				Vector3(0.0, float(i) * 0.7, 0.0))
+	elif v < 70:
+		# 碎石堆：替代原来的潮湿深色斑
+		var m2 := mat_simple(Color(0.38, 0.34, 0.28), "concrete", 0.5)
+		for i in 2:
+			var s2 := 0.13 + 0.05 * float((v + i * 2) % 3)
+			add_visual(p, Vector3(0.3 + float((v + i * 5) % 5) * 0.35, GROUND_TOP + s2 * 0.3,
+				-0.2 - float((v + i * 3) % 5) * 0.35), Vector3(s2 * 1.3, s2, s2), m2,
+				Vector3(0.0, float(i) * 0.9, 0.0))
+
+
 func _ground_rubble(p: Node3D, collide := true) -> void:
-	_ground(p, mat_simple(Color(0.3, 0.29, 0.27), "concrete", 0.35), 0.0, collide)
+	_ground(p, mat_simple(_ground_tint(Color(0.3, 0.29, 0.27), p.position, 21),
+		"concrete", 0.35, true), 0.0, collide)
 	var mat := mat_simple(Color(0.34, 0.33, 0.3), "concrete", 0.5)
 	var spots := [Vector3(-1.2, 0.12, -0.9), Vector3(0.8, 0.08, 0.4), Vector3(1.3, 0.1, -1.2), Vector3(-0.4, 0.06, 1.3)]
 	for i in spots.size():
@@ -722,10 +1148,18 @@ func _ground_rubble(p: Node3D, collide := true) -> void:
 		add_box(p, spots[i], Vector3(s, s * 0.7, s), mat)
 
 
+## 裂开路面：裂缝原来直接用 patch() 贴，而 patch 生成的是竖直墙面板——
+## 于是 0.16 米高的竖片插在路面上，看着像横在地上的木棍。改成平铺贴花。
 func _ground_cracked(p: Node3D, collide := true) -> void:
-	_ground(p, mat_simple(Color(0.2, 0.2, 0.21), "asphalt", 0.2), 0.0, collide)
-	patch(p, Vector3(-0.6, 0.006, 0.2), Vector2(3.2, 0.16), Color(0.03, 0.03, 0.03), Vector3(0, 0.5, 0))
-	patch(p, Vector3(0.9, 0.006, -0.8), Vector2(2.4, 0.12), Color(0.03, 0.03, 0.03), Vector3(0, -0.4, 0))
+	_ground(p, mat_simple(_ground_tint(Color(0.67, 0.67, 0.69), p.position, 23),
+		"asphalt", 0.2, true), 0.0, collide)
+	var crack := Color(0.04, 0.04, 0.045)
+	ground_patch(p, Vector3(-0.6, GROUND_TOP, 0.2), Vector2(1.9, 0.05), crack, 0.5)
+	ground_patch(p, Vector3(0.5, GROUND_TOP, -0.1), Vector2(1.4, 0.045), crack, -0.2)
+	ground_patch(p, Vector3(0.9, GROUND_TOP, -0.8), Vector2(1.6, 0.045), crack, -0.6)
+	var v: int = house_variant(p.position, 29)
+	if v < 50:
+		ground_patch(p, Vector3(0.2, GROUND_TOP, 0.9), Vector2(1.5, 0.04), crack, 1.3)
 
 
 # ---------------------------------------------------------------- 墙体
@@ -1187,8 +1621,11 @@ func house_variant(pos: Vector3, salt: int) -> int:
 ## door_sides / window_sides 是面号：0 北(-Z) 1 南(+Z) 2 西(-X) 3 东(+X)，
 ## 可以给多面（穿堂、双入口）。bases 是各层楼面高度，逐层开门窗：
 ## 原来一栋楼只开 1.0~2.2 米那一条窗带，两层楼以上的 2F/3F 全是实心墙。
+## door_offs 按面号给门洞偏移（米，沿该面墙方向的本地坐标，正值 = +X 或 +Z）：
+## 门洞偏开墙中心用，默认全部居中。house_2story 的南门就要靠它让开自家楼梯。
 func _house_shell(p: Node3D, w: float, d: float, h: float, door_sides: Array, window_sides: Array,
-		floors := 1, bases: Array = [], front_mode := "door", door_clear := DOOR_W) -> void:
+		floors := 1, bases: Array = [], front_mode := "door", door_clear := DOOR_W,
+		door_offs: Dictionary = {}) -> void:
 	var wall_color := house_wall_color(p.position)
 	var m := mat_simple(wall_color, "concrete")
 	# 墙中心线退半个外墙厚：buildings 里的 size 仍是"外墙外皮"，重叠检测与 AI 判定不变语义。
@@ -1225,8 +1662,9 @@ func _house_shell(p: Node3D, w: float, d: float, h: float, door_sides: Array, wi
 				mode = "window"
 			# 每层同一套窗（1.2×1.5，窗台 0.9）：真实住宅不会因为楼层高就把窗开小，
 			# 2F 以上少开的只是"门位"那一面（改成窗）。
+			var d_off := float(door_offs.get(side, 0.0)) if f == 0 else 0.0
 			wall_run(p, center, length, seg_h, along_x, m, mode, door_w,
-				0.0, SILL_H, WIN_W, WIN_H, body)
+				d_off, SILL_H, WIN_W, WIN_H, body)
 	# 地坪与顶板
 	add_box(p, Vector3(0, -0.08, 0), Vector3(w, 0.16, d),
 		mat_simple(wall_color.darkened(0.16), "concrete"))
@@ -1305,15 +1743,32 @@ func _house_roof_details(p: Node3D, w: float, d: float, h: float,
 
 func _house_4x4(p: Node3D) -> void:
 	_house_shell(p, 4.0, 4.0, FLOOR_H, [1], [0, 3])
+	# 室内家具：桌在北窗下（窗台 0.9 > 桌面 0.78，不挡窗）、椅在桌边、铁皮柜贴西墙。
+	# 全部靠墙摆，房间中部和南门（x -0.75..0.75）留空：导航按 agent_radius 0.5 腐蚀后，
+	# 室内仍是一整块连通的楼面，门洞照旧通。
+	_ts_prop(p, "table_ruined", Vector3(0.0, 0.0, -1.30))
+	_ts_prop(p, "chair_ruined", Vector3(1.05, 0.0, -1.25))
+	_ts_prop(p, "locker", Vector3(-1.51, 0.0, 0.0), PI * 0.5)
 
 
 func _house_8x4(p: Node3D) -> void:
 	# 南门 + 西门两入口，中间隔墙带门：一间平房也有两个进攻口。
 	_house_shell(p, 8.0, 4.0, FLOOR_H, [1, 2], [0, 3])
-	# 中间隔墙带门：内墙 0.12 厚、门洞按真实的 1.2×2.05；长度取室内净深 3.52
+	# 隔墙带门：内墙 0.12 厚、门洞 1.5×2.05；长度取室内净深 3.52
 	# （外墙内皮 ±1.76，原来 4.0 会穿进南北墙）。
-	wall_run(p, Vector3(0, 0, 0), 3.52, CLEAR_H, false,
+	# 隔墙原来在 x=0，正好把居中的南门（x -0.75..0.75）从正中劈成两个 0.75 米的
+	# 半洞，导航腐蚀后两侧净宽都是 0，两个房间都进不去。挪到 x=-1.5：南门进东间、
+	# 西门进西间，两间各有自己的入口再由隔墙门连通，没有死胡同。
+	wall_run(p, Vector3(-1.5, 0, 0), 3.52, CLEAR_H, false,
 		mat_simple(house_wall_color(p.position).darkened(0.08), "concrete"), "door", DOOR_W)
+	# 家具：西间只有 2.14 米宽、两头都是门，铁皮柜贴西墙北段，不占门洞走廊；
+	# 东间北墙一桌一椅、东北角冰箱、东墙南段床垫（床垫高 0.24，在东窗窗台 0.9 以下）。
+	# 东间东段因此整条被腐蚀掉，导航面全部落在西侧一大块，不会切出孤岛。
+	_ts_prop(p, "locker", Vector3(-3.51, 0.0, -1.25), PI * 0.5)
+	_ts_prop(p, "table_ruined", Vector3(1.40, 0.0, -1.30))
+	_ts_prop(p, "chair_ruined", Vector3(1.40, 0.0, -0.55), PI)
+	_ts_prop(p, "fridge", Vector3(3.26, 0.0, -1.41))
+	_ts_prop(p, "mattress", Vector3(3.06, 0.0, 0.70))
 
 
 func _house_8x8(p: Node3D) -> void:
@@ -1352,7 +1807,12 @@ const TWO_NAV_Z := 0.9
 func _house_2story(p: Node3D) -> void:
 	var h := FLOOR_H
 	# 两层墙体分开生成，2F 自己那一圈窗（同一套 1.2×1.5，窗台 0.9）。门洞 1.5 米结构。
-	_house_shell(p, 4.0, 4.0, h * 2.0, [1], [0, 3], 2, [0.0, TWO_SLAB_TOP])
+	# 南门偏东 0.85：梯段是实心踏步，x -1.70..-0.20 一直顶到南墙内皮（z 1.66），
+	# 居中门洞（x -0.75..0.75）被梯段挡掉西侧 0.55 米，只剩 0.95 米——
+	# 导航按 agent_radius 0.5 从洞口两侧各腐蚀 0.5 米，净宽归零，整间一楼成孤岛。
+	# 门挪到 x 0.10..1.60 之后正对东侧那 1.96 米宽的通长空地，AI 能进一楼。
+	_house_shell(p, 4.0, 4.0, h * 2.0, [1], [0, 3], 2, [0.0, TWO_SLAB_TOP], "door", DOOR_W,
+		{1: 0.85})
 	# 二层楼板：只铺东侧（x -0.2..1.76），整条梯井上方全开。
 	# 旧版给梯脚上方压了一条 0.9 米深的北向楼板，层高降到 3.0 之后楼板底只有
 	# 2.8 米：玩家爬到第 3~4 级（y≈0.95，头顶 2.85）正好顶死在楼板下沿，
@@ -1369,6 +1829,11 @@ func _house_2story(p: Node3D) -> void:
 	add_box(p, Vector3(-0.23, TWO_SLAB_TOP + 0.45, 0.0), Vector3(0.06, 0.9, 1.9), slab_mat)
 	# 一楼单独一盏：_house_shell 那盏挂在了二楼天花板，这盏按 1F 净高（2.8）再挂一盏。
 	_add_house_lamps(p, CLEAR_H, 4.0, 4.0)
+	# 家具只放二楼北端：一楼是楼梯间——梯段占满西侧（x -1.70..-0.20），东侧那 1.96 米是
+	# 南门到梯口的唯一通道，摆什么都会把门洞或梯口堵死。二楼家具离导航链接锚点
+	# (TWO_NAV_X, TWO_NAV_Z) 两米以上，不影响"楼上可达"。
+	_ts_prop(p, "locker", Vector3(1.31, TWO_SLAB_TOP, -1.51))
+	_ts_prop(p, "chair_ruined", Vector3(0.15, TWO_SLAB_TOP, -1.45))
 	# 导航链接：两端都落在"确定有导航面"的楼面中心（楼梯格本身烘不出面，见下）。
 	# 实测（dev/stair_walk_probe.gd）：Recast 用 agent_radius 0.5 / cell 0.25 烘图时，
 	# 梯段那一列在室内环境下不产面，端点悬在梯口会离最近导航面 1 米以上、
@@ -1482,7 +1947,10 @@ func _ts_skirting(p: Node3D, base: float, along_x: bool, line: float, a: float, 
 
 
 ## 带门洞的隔墙：洞顶补过梁、洞边加门套、墙脚加踢脚线。
-## 门洞是 1.2×2.05 的真通道（真实门洞尺寸），不是把墙封死。
+## 门洞净宽一律 ≥1.5 米（和 DOOR_W 一致）：导航按 agent_radius 0.5 从洞口两侧各腐蚀
+## 0.5 米，1.2 米的门洞腐蚀后净宽为 0，隔间在导航上成了孤岛——玩家走得进去、AI 寻路
+## 进不去，敌出生点也刷不进。1.5 米腐蚀后还剩 0.5 米，够一条导航带。
+## 家具别摆在门洞正前方 0.5 米内（同样会被腐蚀掉）。
 func _ts_partition(p: Node3D, into: StaticBody3D, base: float, along_x: bool, line: float,
 		a: float, b: float, gaps: Array, h: float, mat: Material, _frame: Material) -> void:
 	var case_m := mat_skirt()
@@ -1599,21 +2067,21 @@ func _house_3story(p: Node3D) -> void:
 		var h := CLEAR_H
 		if f == 0:
 			_ts_partition(p, body, base, false, -0.60, -in_x, in_x,
-				[[-1.10, 0.10], [1.60, 2.80]], h, inner, frame_mat)
+				[[-1.30, 0.20], [2.00, 3.50]], h, inner, frame_mat)
 			_ts_partition(p, body, base, true, 0.90, -in_x, -0.60,
-				[[-2.30, -1.10]], h, inner, frame_mat)
+				[[-2.45, -0.95]], h, inner, frame_mat)
 		elif f == 1:
 			_ts_partition(p, body, base, false, 0.30, -in_x, in_x,
-				[[-2.40, -1.20], [1.20, 2.40]], h, inner, frame_mat)
+				[[-2.60, -1.10], [1.10, 2.60]], h, inner, frame_mat)
 			_ts_partition(p, body, base, true, -0.60, -in_x, 0.30,
-				[[-1.40, -0.20]], h, inner, frame_mat)
+				[[-1.55, -0.05]], h, inner, frame_mat)
 		else:
 			_ts_partition(p, body, base, false, -1.20, -in_x, 1.60,
-				[[-2.40, -1.20]], h, inner, frame_mat)
+				[[-2.60, -1.10]], h, inner, frame_mat)
 			_ts_partition(p, body, base, true, 1.60, -in_x, -1.20,
-				[[-2.90, -1.70]], h, inner, frame_mat)
+				[[-3.05, -1.55]], h, inner, frame_mat)
 			_ts_partition(p, body, base, true, -0.40, -1.20, 2.30,
-				[[0.30, 1.50]], h, inner, frame_mat)
+				[[0.00, 1.50]], h, inner, frame_mat)
 	# ---- 三段直跑梯：同一列梯井，北半 / 南半 / 北半，全部朝 +Z（AI 直线爬坡用）----
 	add_stair_flight(p, TS_STAIR_X, TS_Z_N0, 1.0, float(TS_TOP[0]), TS_STEPS, TS_RISE, TS_RUN,
 		TS_STAIR_W, step_mat)
@@ -1685,10 +2153,10 @@ func _house_3story(p: Node3D) -> void:
 	_ts_prop(p, "mattress", Vector3(-2.20, 3.0, -2.10), PI * 0.5)
 	_ts_prop(p, "mattress", Vector3(-1.00, 3.0, 2.20))
 	_ts_prop(p, "locker", Vector3(-0.30, 3.0, -3.35), PI)
-	_ts_prop(p, "table_ruined", Vector3(-1.00, 3.0, 0.40))
+	_ts_prop(p, "table_ruined", Vector3(-2.70, 3.0, 0.60))
 	# 3F 阁楼/储物：木箱 + 托盘 + 弹药箱 + 油桶
-	_ts_prop(p, "crates", Vector3(-2.60, 6.0, -2.60))
-	_ts_prop(p, "pallet", Vector3(-2.40, 6.0, -0.30))
+	_ts_prop(p, "crates", Vector3(-2.60, 6.0, -0.40))
+	_ts_prop(p, "pallet", Vector3(-2.40, 6.0, -1.90))
 	_ts_prop(p, "ammo_crate", Vector3(0.10, 6.0, -3.30), PI * 0.25)
 	_ts_prop(p, "oil_drum", Vector3(1.95, 6.0, -0.90))
 	# ---- 导航链接：三段梯各一个，端点全放在每层楼面锚点上 ----
@@ -1778,6 +2246,12 @@ const DUNE_HIGH := 2.8
 ## 脊线在两侧坡顶之上再抬多少（米）。原来脊顶是一整块 4×4 米的平台，
 ## 从地面看就是一道土堤；抬一道 ~12° 的脊背之后才有沙丘的脊线。
 const DUNE_PEAK := 0.45
+## 脊线横向摆动多少（米）。脊顶不再是笔直的一条棱，而是左右摆的曲线，
+## 摆动量按世界坐标取，所以整条沙丘的脊线是连贯的。
+const DUNE_PEAK_SHIFT := 0.7
+## 收口件的收口长度（米）：土坎末端的脊背在这段距离里收平。
+## 不收口的话脊背在段末会悬出一堵竖墙（鳍），从侧面看就是一块黑板。
+const DUNE_TAPER_LEN := 1.6
 ## 沙丘曲面每格的网格段数（12 段 = 33 厘米一段）。8 段在低角度掠射时看得出折线。
 const DUNE_SEG := 12
 ## 坡脚收坡：侧面底边向外斜出多少米。垂直切面看着像刀切的土块，
@@ -1788,12 +2262,15 @@ const DUNE_LEAN := 0.7
 ## 沙地材质：仓库里没有沙子贴图（只有沥青/混凝土/金属/木/布/砖），
 ## 所以这里程序化生成一张 —— 低频色斑 + 细颗粒 + 风向纹路，
 ## 比纯色好得多，也避免和大面积沥青地面撞色。
-func mat_sand() -> StandardMaterial3D:
-	var cached = _mat_cache.get("sand_ground", null)
+## shade：0~2 三档亮度，逐格抖动用（量化成三份材质，不打散合批）。
+func mat_sand(shade := 0) -> StandardMaterial3D:
+	var key := "sand_ground_%d" % shade
+	var cached = _mat_cache.get(key, null)
 	if cached != null:
 		return cached
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.93, 0.88, 0.78)
+	var k := 1.0 - 0.045 * float(shade)
+	m.albedo_color = Color(0.93 * k, 0.88 * k, 0.78 * k)
 	m.albedo_texture = _sand_albedo()
 	m.uv1_triplanar = true
 	# 世界空间三平面：贴图跨格连续，不会每 4 米格子重新开始一遍同样的图案。
@@ -1801,7 +2278,7 @@ func mat_sand() -> StandardMaterial3D:
 	m.uv1_scale = Vector3.ONE * 0.45
 	m.roughness = 0.96
 	m.metallic = 0.0
-	_mat_cache["sand_ground"] = m
+	_mat_cache[key] = m
 	return m
 
 
@@ -1843,20 +2320,86 @@ func _sand_albedo() -> ImageTexture:
 	return _sand_tex
 
 
+## 沙土地面：风吹出来的深色斑 + 零星石子（纯视觉）。
+##
+## 刻意不做逐格亮度抖动：沙地贴图是世界空间连续的，逐格换色会把 4 米网格
+## 直接暴露成一张「方格拼布」（俯视尤其明显）。变化交给贴图自带的低频色斑和下面的圆斑。
+## 沙面有效亮度约 0.58（贴图基色 0.74/0.68/0.57 × albedo 0.93/0.88/0.78），
+## 所以圆斑要压到 0.45 以下才读得出「深色」。
 func _ground_sand(p: Node3D, collide := true) -> void:
-	_ground(p, mat_sand(), 0.0, collide)
+	_ground(p, mat_sand(0), 0.0, collide)
+	var v: int = house_variant(p.position, 37)
+	if v < 22:
+		ground_disc(p, Vector3(-0.5, GROUND_TOP, 0.4), 0.9, Color(0.52, 0.47, 0.38))
+	elif v < 60:
+		var m := mat_simple(Color(0.5, 0.46, 0.4), "concrete", 0.5)
+		for i in 2:
+			var s := 0.14 + 0.05 * float((v + i) % 3)
+			add_visual(p, Vector3(-1.0 + float((v + i * 3) % 7) * 0.35, GROUND_TOP + s * 0.3,
+				0.9 - float((v + i * 5) % 7) * 0.35), Vector3(s * 1.3, s, s), m,
+				Vector3(0.0, float(i), 0.0))
 
 
-## 沙丘的纵向剖面：t=0 坡脚、t=1 坡顶。前 DUNE_TOE 段贴地，剩下的一段陡起。
-## 陡起段的坡度必须 > 45°（CharacterBody 的 floor_max_angle / 导航的 agent_max_slope），
-## 否则玩家和 AI 都能走上去，土坡就变成了免费制高点。
-const DUNE_TOE := 0.60
-const DUNE_FACE := 1.0 - DUNE_TOE
+## 沙丘陡坎的水平跨度（米）。俯视时沙丘的边线全靠它起伏：
+## 跨度按世界坐标连续变化（1.0~1.4 米），相邻瓦片在公共边上取到同一个值，
+## 于是一整条沙丘带的边线是弯的，而不是一条直尺。
+const DUNE_RUN_MIN := 0.9
+const DUNE_RUN_VAR := 1.0
+## 陡坎跨度的绝对上限（米）：再长就成缓坡而不是土坎了。
+const DUNE_RUN_MAX := 1.9
+## 边线起伏的波长（米）：约两个瓦片一个起伏，幅度够大才看得出弯。
+const DUNE_WOBBLE_LEN := 9.0
+## 坡脚整体沉到地面以下 6 厘米：坡脚那一段本来就在地面瓦片（顶面 +0.02）底下，
+## 与地面贴得只差 2 厘米时导航烘焙会在同一层体素里烘出两套重合的面。
+## 沉下去之后地面是唯一的可行走面。
+const DUNE_SINK := 0.06
+## 起坡处的最小斜率（tan 49° ≈ 1.15）：三档高度都按它反推曲线系数。
+## 玩家 floor_max_angle 45°、导航 agent_max_slope 45°，49° 留了 4° 余量。
+const DUNE_MIN_SLOPE := 1.15
+
+var _dune_noise: FastNoiseLite
 
 
-func _dune_profile(t: float, height: float) -> float:
-	var x := clampf((t - DUNE_TOE) / DUNE_FACE, 0.0, 1.0)
-	return height * x * x * (3.0 - 2.0 * x)
+## 沙丘边线的起伏量（0~1）。按世界坐标取噪声：相邻瓦片在公共边上取到同一个值，
+## 所以整条沙丘带的边线是连续的，不会一格一格地跳。
+func _dune_wobble(w: Vector3) -> float:
+	if _dune_noise == null:
+		_dune_noise = FastNoiseLite.new()
+		_dune_noise.seed = 90210
+		_dune_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		_dune_noise.frequency = 1.0 / DUNE_WOBBLE_LEN
+		_dune_noise.fractal_octaves = 1
+	return clampf(_dune_noise.get_noise_2d(w.x, w.z) * 0.5 + 0.5, 0.0, 1.0)
+
+
+## 沙丘坡面在本地 (x, z) 处的高度。z=+half 是坡脚（沉在地面下），z=-half 是坡顶。
+## 陡坎从 -half+run 起、到 -half 抬到顶；run 随世界坐标起伏（1.0~1.4 米）。
+##
+## **坡度保证**：起坡处的斜率恒为 DUNE_MIN_SLOPE（run 越长曲线越接近直线），
+## 越往上越陡，所以整条陡坎处处 ≥ 49°——玩家走不上去（超过 floor_max_angle），
+## 导航也烘不上（agent_max_slope 45°），土坎只当掩体和挡视线用。
+## run 的上限还额外卡一道 rise/run ≥ DUNE_MIN_SLOPE：矮沙丘（1.2 米）本来就不该
+## 有长陡坎，否则会被压到 48° 以下。
+func _dune_height(p: Node3D, x: float, z: float, height: float) -> float:
+	var half := TileDefsScript.CELL * 0.5
+	var rise := height + DUNE_SINK
+	# 只沿坡的横向（本地 x）取噪声：竖向也取的话陡坎跨度会随 z 变化，
+	# 起坡斜率会被拉平到 48° 以下，坡就可能被踩上去。
+	var run := _dune_run(p.transform * Vector3(x, 0.0, -half), height)
+	var t := clampf((-half + run - z) / run, 0.0, 1.0)
+	var a := minf(1.0, DUNE_MIN_SLOPE * run / rise)
+	return -DUNE_SINK + rise * (a * t + (1.0 - a) * t * t)
+
+
+## 陡坎的水平跨度（米）。sample 是坡面横向上的取样点（世界坐标）：
+## 跨度按世界坐标起伏，相邻瓦片在公共边上取到同一个值，
+## 所以整条沙丘带的边线是连续的、弯的。
+## 上限卡两道：rise/run ≥ DUNE_MIN_SLOPE（否则坡度掉到 48° 以下），
+## 以及 DUNE_RUN_MAX（再长就不像土坎了）。
+func _dune_run(sample: Vector3, height: float) -> float:
+	var rise := height + DUNE_SINK
+	var run := DUNE_RUN_MIN + DUNE_RUN_VAR * _dune_wobble(sample)
+	return minf(minf(run, rise / DUNE_MIN_SLOPE), DUNE_RUN_MAX)
 
 
 ## 沙丘坡：局部 +Z 侧是坡脚、-Z 侧是坡顶，靠 rot90 摆到四个朝向。
@@ -1873,12 +2416,10 @@ func _dune_slope(p: Node3D, height := DUNE_H) -> void:
 	var verts: Array[Vector3] = []
 	var uvs: Array[Vector2] = []
 	for zi in seg + 1:
-		var t := float(zi) / float(seg)
-		var y := _dune_profile(t, height)
-		var z := half - TileDefsScript.CELL * t
+		var z := half - TileDefsScript.CELL * float(zi) / float(seg)
 		for xi in seg + 1:
 			var x := -half + TileDefsScript.CELL * float(xi) / float(seg)
-			verts.append(Vector3(x, y, z))
+			verts.append(Vector3(x, _dune_height(p, x, z, height), z))
 			uvs.append(Vector2(float(xi) / float(seg), float(zi) / float(seg)))
 	var row := seg + 1
 	var tris: Array[int] = []
@@ -1901,22 +2442,20 @@ func _dune_slope(p: Node3D, height := DUNE_H) -> void:
 	for xi in seg + 1:
 		ring.append(Vector3(-half + TileDefsScript.CELL * float(xi) / float(seg), 0.0, half))
 	for zi in range(1, seg + 1):
-		var t := float(zi) / float(seg)
-		ring.append(Vector3(half, _dune_profile(t, height),
-			half - TileDefsScript.CELL * t))
+		var z := half - TileDefsScript.CELL * float(zi) / float(seg)
+		ring.append(Vector3(half, _dune_height(p, half, z, height), z))
 	for xi in range(seg - 1, -1, -1):
 		ring.append(Vector3(-half + TileDefsScript.CELL * float(xi) / float(seg), height, -half))
 	for zi in range(seg - 1, 0, -1):
-		var t := float(zi) / float(seg)
-		ring.append(Vector3(-half, _dune_profile(t, height),
-			half - TileDefsScript.CELL * t))
+		var z := half - TileDefsScript.CELL * float(zi) / float(seg)
+		ring.append(Vector3(-half, _dune_height(p, -half, z, height), z))
 	_add_skirt(p, ring, 0.35)
 
 
 ## 沙丘脊：DUNE_H 高的实心台（碰撞 + 四壁）+ 顶上一条 ~12° 的脊背。
 ## 台子的四个侧面永远贴着坡件（生成器保证），所以看不见；
 ## 脊背是三角面。原来脊顶那三条浅色沙纹已删掉 —— 俯视时像跑道标线。
-func _dune_crest(p: Node3D, height := DUNE_H) -> void:
+func _dune_crest(p: Node3D, height := DUNE_H, taper := false) -> void:
 	var mat := mat_sand()
 	var cell := TileDefsScript.CELL
 	var body := StaticBody3D.new()
@@ -1925,38 +2464,97 @@ func _dune_crest(p: Node3D, height := DUNE_H) -> void:
 	p.add_child(body)
 	add_box(p, Vector3(0, height * 0.5 - 0.1, 0), Vector3(cell, height + 0.2, cell), mat,
 		Vector3.ZERO, body)
+	# 盒子内部在导航体素里是空心的（Recast 只给面建体素）：2.8 米的台子，盒内地面到
+	# 顶有 2.88 米净空，会被烘成一块走不到的孤岛——远郊长街「玩家走不到」里那几十格
+	# 就是它。盒内加一块实心板把净空压到 1 米，两层都不再可行走；板比四壁小一圈，
+	# 不与任何面共面，不会再引出 edge error。台面本身不受影响。
+	var lid := CollisionShape3D.new()
+	var lid_box := BoxShape3D.new()
+	lid_box.size = Vector3(cell - 0.5, 0.2, cell - 0.5)
+	lid.shape = lid_box
+	lid.position = Vector3(0.0, 1.1, 0.0)
+	body.add_child(lid)
 
-	# 脊背：闭合的三棱柱（脊线沿 X），盖在台面上。
+	# 脊背：一条随世界坐标蜿蜒的沙脊（脊线沿本地 X，横向按抛物线隆起）。
+	# 俯视时不再是"一格一条直棱"，而是一条连续的弯曲沙脊。
 	# 不用"顶面一张皮"：薄壳的开口端会被背面剔除，从某些角度看起来就是空心管/黑腔；
-	# 闭合体自带端面，任何角度都是实心的，也不用另外做封口。
-	var prism := PrismMesh.new()
-	prism.size = Vector3(cell, DUNE_PEAK, cell)
-	prism.left_to_right = 0.5
-	var xform := Transform3D(Basis(Vector3.UP, PI * 0.5),
-		Vector3(0.0, height + DUNE_PEAK * 0.5, 0.0))
-	var ridge := MeshInstance3D.new()
-	ridge.mesh = prism
-	ridge.material_override = mat
-	ridge.transform = xform
-	p.add_child(ridge)
-	# 脊背的碰撞：三棱柱的面转成 trimesh（导航烘 STATIC_COLLIDERS，脊顶要能走）。
-	# 取不到面时退回一个扁盒，至少不漏碰撞。
-	var faces := PackedVector3Array()
-	for v in prism.get_faces():
-		faces.append(xform * v)
-	if faces.is_empty():
-		var fallback := BoxShape3D.new()
-		fallback.size = Vector3(cell, DUNE_PEAK, cell)
-		var fb := CollisionShape3D.new()
-		fb.shape = fallback
-		fb.position = Vector3(0.0, height + DUNE_PEAK * 0.5, 0.0)
-		body.add_child(fb)
+	# 两端各补一片三角封口，碰撞用同一批三角形。
+	var rn := 8   # 沿脊线方向的分段
+	var rm := 6   # 横跨脊线的分段
+	var rhalf := cell * 0.5
+	var tverts: Array[Vector3] = []
+	var tuvs: Array[Vector2] = []
+	var ttris: Array[int] = []
+	for zi in rm + 1:
+		var z := rhalf - cell * float(zi) / float(rm)
+		for xi in rn + 1:
+			var x := -rhalf + cell * float(xi) / float(rn)
+			var w := p.transform * Vector3(x, 0.0, 0.0)
+			# 峰高和峰线位置各用一份错开的噪声：峰高决定脊有多鼓，
+			# 峰线偏移决定脊往哪边弯；两者都按世界坐标取，相邻瓦片接得上。
+			# 段末收口件：脊背在本地 -X 边收平。不收口的话脊背会在土坎末端
+			# 悬出一堵竖墙（鳍），从侧面看就是一块黑板。
+			var amp := 1.0
+			if taper:
+				amp = clampf((x + rhalf) / DUNE_TAPER_LEN, 0.0, 1.0)
+				amp = amp * amp * (3.0 - 2.0 * amp)
+			var peak_h := DUNE_PEAK * (0.5 + _dune_wobble(w + Vector3(37.0, 0.0, 11.0))) * amp
+			var peak_z := DUNE_PEAK_SHIFT * (
+				_dune_wobble(w + Vector3(-19.0, 0.0, 53.0)) * 2.0 - 1.0)
+			var u := (z - peak_z) / (rhalf - peak_z) if z >= peak_z \
+				else (peak_z - z) / (rhalf + peak_z)
+			tverts.append(Vector3(x, height + peak_h * (1.0 - u * u), z))
+			tuvs.append(Vector2(float(xi) / float(rn), float(zi) / float(rm)))
+	var rrow := rn + 1
+	for zi in rm:
+		for xi in rn:
+			var i0 := zi * rrow + xi
+			var i1 := i0 + 1
+			var i2 := i0 + rrow
+			var i3 := i2 + 1
+			# 和坡件同一套绕序：从上往下看是逆时针，法线朝上。
+			for idx in [i0, i2, i1, i1, i2, i3]:
+				ttris.append(idx)
+	_add_dune_surface(p, tverts, tuvs, ttris, mat)
+	# 两端封口：脊是闭合体，从斜侧面看过去不会看到空心管。
+	var cv: Array[Vector3] = []
+	var cuv: Array[Vector2] = []
+	var ct: Array[int] = []
+	for xi: int in [0, rn]:
+		var want := Vector3(-1.0, 0.0, 0.0) if xi == 0 else Vector3(1.0, 0.0, 0.0)
+		var c0 := tverts[xi]
+		for j in range(1, rm):
+			_push_tri(cv, ct, c0, tverts[j * rrow + xi], tverts[(j + 1) * rrow + xi], want)
+	if cv.size() > 0:
+		_add_dune_surface(p, cv, cuv, ct, mat)
+	# 碰撞：脊面 + 两端封口（导航烘 STATIC_COLLIDERS，脊顶要能站）。
+	# 底面不生成：底面和台子顶面完全共面，两套可行走面叠在同一层体素里，
+	# 导航同步会报 edge error。
+	var allv: Array[Vector3] = tverts.duplicate()
+	allv.append_array(cv)
+	var allt: Array[int] = ttris.duplicate()
+	for i in ct.size():
+		allt.append(ct[i] + tverts.size())
+	_add_dune_body(p, allv, allt, body)
+
+
+## 追加一个三角形，并保证它的正面朝向 want。
+## Godot 的正面绕序是顺时针：右手定则法线取反才是朝外的那一面，
+## 所以法线和 want 同向时要把后两个顶点对调。
+func _push_tri(verts: Array[Vector3], tris: Array[int], a: Vector3, b: Vector3,
+		c: Vector3, want: Vector3) -> void:
+	var idx := verts.size()
+	verts.append(a)
+	verts.append(b)
+	verts.append(c)
+	if (b - a).cross(c - a).dot(want) > 0.0:
+		tris.append(idx)
+		tris.append(idx + 2)
+		tris.append(idx + 1)
 	else:
-		var shape := CollisionShape3D.new()
-		var concave := ConcavePolygonShape3D.new()
-		concave.set_faces(faces)
-		shape.shape = concave
-		body.add_child(shape)
+		tris.append(idx)
+		tris.append(idx + 1)
+		tris.append(idx + 2)
 
 
 ## 沙丘曲面网格：一个 SurfaceTool 面，法线由 generate_normals 平滑生成。

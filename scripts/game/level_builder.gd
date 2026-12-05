@@ -123,9 +123,14 @@ const COLOR_SIDEWALK := Color(0.64, 0.63, 0.6)
 # ≥0 时用于复现；<0 时每次 build() 用随机种子。
 static var forced_seed := -1
 
+## 建图后的掩体点自检完成：before/after 是剔除前后的点数，dropped 是各类原因计数。
+signal cover_points_validated(before: int, after: int, dropped: Dictionary)
+
 var player_spawn := Vector3(0, 0.1, 137)
 var enemy_spawns: Array[Vector3] = []
 var cover_points: Array[Dictionary] = []
+## 掩体点自检是否已经跑过（建图后 0.2 秒）。自检工具读 cover_points 前先等这个。
+var cover_validation_done := false
 # 高于 1.1m 的室内家具单独登记，不混入 cover_points，避免改变 AI 的掩体选择平衡。
 var furniture_obstacles: Array[Dictionary] = []
 # 建筑列表给截图脚本和调试面板用：中心、占地、层数、总高、类型（house/shop/warehouse/apartment）。
@@ -1613,10 +1618,10 @@ func _add_balconies(local_size: Vector2, kind: String, rng: RandomNumberGenerato
 			_register_prop(Vector3(wc.x, 0.0, wc.z), Vector3(ext.x, 0.0, ext.y))
 
 
-func _add_mesh_box(pos: Vector3, size: Vector3, color: Color, tex: Texture2D = null, normal_tex: Texture2D = null, rough_tex: Texture2D = null, rough_override := -1.0) -> void:
+func _add_mesh_box(pos: Vector3, size: Vector3, color: Color, tex: Texture2D = null, normal_tex: Texture2D = null, rough_tex: Texture2D = null, rough_override := -1.0, force_surface := false) -> void:
 	var box_mesh := BoxMesh.new()
 	box_mesh.size = size
-	var mat := _material_for(color, tex, normal_tex, rough_tex, 0.0, size, rough_override)
+	var mat := _material_for(color, tex, normal_tex, rough_tex, 0.0, size, rough_override, force_surface)
 	_queue_merge(box_mesh, Transform3D(Basis(), pos), mat)
 
 
@@ -2339,16 +2344,30 @@ func _merge_static_tree(root: Node3D) -> void:
 		if mi.is_in_group("street_light_heads") or mi.get_script() != null \
 				or _inside_breakable_glass(mi):
 			continue
-		if mi.mesh == null or mi.material_override == null:
+		if mi.mesh == null:
 			continue
-		if mi.mesh.get_surface_count() != 1:
-			continue
-		var mat := mi.material_override
 		var rel := root.global_transform.affine_inverse() * mi.global_transform
-		if not groups.has(mat):
-			groups[mat] = []
-		groups[mat].append([mi.mesh, rel])
-		originals.append(mi)
+		if mi.material_override != null:
+			if mi.mesh.get_surface_count() != 1:
+				continue
+			if not groups.has(mi.material_override):
+				groups[mi.material_override] = []
+			groups[mi.material_override].append([mi.mesh, 0, rel])
+			originals.append(mi)
+			continue
+		# 道具模型（glb）的材质挂在 surface 上、没有 material_override：按每个 surface
+		# 的材质分组，照样合批，否则一个集装箱就是 80 多个 draw call。
+		var first := true
+		for s in mi.mesh.get_surface_count():
+			var smat := mi.mesh.surface_get_material(s)
+			if smat == null:
+				continue
+			if not groups.has(smat):
+				groups[smat] = []
+			groups[smat].append([mi.mesh, s, rel])
+			if first:
+				originals.append(mi)
+				first = false
 	if originals.is_empty():
 		return
 	for mat: Material in groups:
@@ -2358,7 +2377,7 @@ func _merge_static_tree(root: Node3D) -> void:
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		for entry: Array in entries:
-			st.append_from(entry[0], 0, entry[1])
+			st.append_from(entry[0], entry[1], entry[2])
 		var merged: ArrayMesh = st.commit()
 		if merged == null:
 			continue
@@ -2395,7 +2414,7 @@ func _to_world(v: Vector3) -> Vector3:
 	return _group.transform * v
 
 
-func _add_box(pos: Vector3, size: Vector3, color: Color, texture_scale := 0.0, tex: Texture2D = null, normal_tex: Texture2D = null, rough_tex: Texture2D = null, rough_override := -1.0) -> void:
+func _add_box(pos: Vector3, size: Vector3, color: Color, texture_scale := 0.0, tex: Texture2D = null, normal_tex: Texture2D = null, rough_tex: Texture2D = null, rough_override := -1.0, force_surface := false) -> void:
 	_box_bodies += 1
 	var body := StaticBody3D.new()
 	body.position = pos
@@ -2419,7 +2438,7 @@ func _add_box(pos: Vector3, size: Vector3, color: Color, texture_scale := 0.0, t
 	# "看得见的墙"和"挡人的墙"是同一个面。
 	box_mesh.size = size + Vector3(0.02, 0.02, 0.02)
 	# 同色同贴图的方块共用材质，避免几百个 StandardMaterial3D 各自占一份渲染资源。
-	var mat := _material_for(color, tex, normal_tex, rough_tex, texture_scale, size, rough_override)
+	var mat := _material_for(color, tex, normal_tex, rough_tex, texture_scale, size, rough_override, force_surface)
 	_queue_merge(box_mesh, Transform3D(Basis(), pos), mat)
 	_parent().add_child(body)
 
@@ -2468,6 +2487,10 @@ const SURFACE_SHADER := preload("res://scripts/game/shaders/surface_triplanar.gd
 ## 用贴图文件名判断"这是地面"：升级/新增地面瓦片时只要名字里带这些词就自动走污渍 shader。
 const GROUND_TEX_HINTS := ["asphalt", "concrete", "dirt", "sidewalk", "rubble",
 	"cracked", "sand", "ground"]
+## 地面判定的长宽比门槛：水平短边至少是厚度的这么多倍才算"竖面可以忽略"的大平面。
+## 12 这个数是按实测尺寸定的：270×340 米的大地面板厚 1 米（比值 270）继续走地面材质，
+## 而 5 米见方、1.7 米高的塌方堆底座（比值 2.9）必须走三平面，否则竖面会被拉成竖条。
+const GROUND_ASPECT := 12.0
 ## 粗糙度分层：不同类型的表面反射行为差很多，全给 0.9 会让金属像塑料、水泥像瓷砖。
 const ROUGH_CONCRETE := 0.85
 ## 外墙三种饰面：抹灰比清水混凝土更哑光，砖墙最糙（砖缝不反光）。
@@ -2500,11 +2523,12 @@ func _is_ground_texture(tex: Texture2D) -> bool:
 ## 这一步是竖纹的根因所在：以前只按贴图名字判断（concrete_color.jpg 里带 "concrete"），
 ## 于是**所有水泥墙**都被当成地面丢给 grunge_ground.gdshader，而它只用世界坐标的 xz
 ## 采样贴图——竖直的墙面在 y 方向根本没有纹理变化，贴图里横向的一条细节就被拉成
-## 贯穿全高的竖条。现在再加一道几何条件：厚度明显小于水平尺寸才算地面。
+## 贯穿全高的竖条。现在再加一道几何条件：只有"薄板"（≤0.6 米）或"长宽比 ≥12:1 的大平面"
+## 才算地面。塌方堆底座（1.7 米高、5 米短边）、台阶、碎石这类矮而厚的块走三平面材质。
 func _is_ground_material(tex: Texture2D, size: Vector3) -> bool:
 	if not _is_ground_texture(tex):
 		return false
-	return size.y <= maxf(0.6, minf(size.x, size.z) * 0.5)
+	return size.y <= 0.6 or minf(size.x, size.z) >= size.y * GROUND_ASPECT
 
 
 ## 按材质类型给粗糙度基准值（贴图文件名即材质类型，和 _is_ground_texture 同一套约定）。
@@ -2578,7 +2602,10 @@ func _make_grunge_material(color: Color, tex: Texture2D,
 	mat.set_shader_parameter("grunge_tex", _get_grunge_texture())
 	mat.set_shader_parameter("albedo_tint", color)
 	mat.set_shader_parameter("uv_scale", 0.25)
-	mat.set_shader_parameter("grunge_strength", 0.55)
+	# 污渍强度 0：水泥地不要水渍/油渍。大片暗斑在俯视时读成一张张浮在地上的纸，
+	# 边缘还带着程序化噪声的锯齿，比干净的水泥更假。
+	# 地面变化交给贴图本身、板缝和裂缝。
+	mat.set_shader_parameter("grunge_strength", 0.0)
 	mat.set_shader_parameter("grunge_contrast", 1.9)
 	return mat
 
@@ -2612,7 +2639,7 @@ func _make_surface_material(color: Color, tex: Texture2D, normal_tex: Texture2D,
 ##   1) 水平大平面 → 地面污渍 shader（xz 投影 + 污渍，最省）
 ##   2) 有贴图的立体表面 → 三平面材质（墙、箱体、车辆、家具）
 ##   3) 纯色 → 标准材质（玻璃、灯罩、纯色道具），粗糙度按类型分层
-func _material_for(color: Color, tex: Texture2D, normal_tex: Texture2D, rough_tex: Texture2D, texture_scale: float, size: Vector3, rough_override := -1.0) -> Material:
+func _material_for(color: Color, tex: Texture2D, normal_tex: Texture2D, rough_tex: Texture2D, texture_scale: float, size: Vector3, rough_override := -1.0, force_surface := false) -> Material:
 	var base_rough := rough_override if rough_override >= 0.0 else _roughness_for(tex)
 	var tex_key := "none"
 	if tex != null:
@@ -2622,7 +2649,9 @@ func _material_for(color: Color, tex: Texture2D, normal_tex: Texture2D, rough_te
 	var normal_key: String = normal_tex.resource_path if normal_tex != null else "none"
 	var rough_key: String = rough_tex.resource_path if rough_tex != null else "none"
 
-	if _is_ground_material(tex, size):
+	# force_surface：调用方明确知道这是"矮而厚"的立体块（塌方堆台阶、碎石），
+	# 即使厚度不到 0.6 米也不能走只做 xz 投影的地面 shader。
+	if not force_surface and _is_ground_material(tex, size):
 		var gkey := "grunge|%s|%s|%s|%s" % [tex_key, normal_key, rough_key, color.to_html()]
 		var cached_g: Variant = _mat_cache.get(gkey)
 		if cached_g != null:
@@ -2961,3 +2990,93 @@ func _bake() -> void:
 	bake_navigation_mesh(false)
 	print("LEVEL: bake %d ms polys=%d verts=%d" % [
 		Time.get_ticks_msec() - t0, nav.get_polygon_count(), nav.vertices.size()])
+	_schedule_validation()
+
+
+## 建图后自检：静态体要等下一个物理帧才进物理空间，导航面也要等服务器同步，
+## 所以延后 0.2 秒再查。查完发 cover_points_validated，自检工具等这个信号。
+func _schedule_validation() -> void:
+	if not is_inside_tree():
+		return
+	get_tree().create_timer(0.2).timeout.connect(_validate_after_build)
+
+
+func _validate_after_build() -> void:
+	var before := cover_points.size()
+	var dropped := _drop_invalid_cover_points()
+	_drop_unreachable_enemy_spawns()
+	cover_validation_done = true
+	cover_points_validated.emit(before, cover_points.size(), dropped)
+
+
+## 剔除三类无效掩体点：
+##   ① 卡实体：站位胸口（0.9 米）处半径 0.3 米的小球和实体相交——AI 根本站不进去；
+##   ② 无依托：朝依托点方向 0.9 米与 0.45 米两条射线都打不到东西——面前是空的；
+##   ③ 离导航面超过 1 米：烘不出导航面，AI 走不到（导航还没同步时跳过这一条）。
+## 旧版卡在集装箱里的点会因为"被遮挡"加 100 分被 AI 优先选中，走过去就卡死。
+func _drop_invalid_cover_points() -> Dictionary:
+	var dropped := {"inside": 0, "no_blocker": 0, "off_nav": 0}
+	if is_inside_tree() and not cover_points.is_empty():
+		var space := get_world_3d().direct_space_state
+		var sphere := SphereShape3D.new()
+		sphere.radius = 0.3
+		var sq := PhysicsShapeQueryParameters3D.new()
+		sq.shape = sphere
+		sq.collision_mask = 1
+		var nav_map := get_world_3d().navigation_map
+		# 导航没同步时最近点会返回原点：这时不能按导航剔点，否则整张图会被清空。
+		var nav_ready := NavigationServer3D.map_get_closest_point(nav_map, player_spawn) \
+			.distance_to(player_spawn) < 2.5
+		var kept: Array[Dictionary] = []
+		for cp in cover_points:
+			var p: Vector3 = cp["pos"]
+			var block: Vector3 = cp.get("block_center", p)
+			sq.transform = Transform3D(Basis(), p + Vector3(0.0, 0.9, 0.0))
+			if not space.intersect_shape(sq, 1).is_empty():
+				dropped["inside"] += 1
+				continue
+			var dir := block - p
+			dir.y = 0.0
+			var dist := dir.length()
+			var has_blocker := false
+			if dist > 0.05:
+				var reach := minf(dist + 1.5, 4.0)
+				var n := dir / dist
+				for h: float in [0.9, 0.45]:
+					var q := PhysicsRayQueryParameters3D.create(
+						p + Vector3(0.0, h, 0.0), p + n * reach + Vector3(0.0, h, 0.0), 1)
+					if not space.intersect_ray(q).is_empty():
+						has_blocker = true
+						break
+			if not has_blocker:
+				dropped["no_blocker"] += 1
+				continue
+			if nav_ready:
+				var near := NavigationServer3D.map_get_closest_point(nav_map, p)
+				if near.distance_to(p) > 1.0:
+					dropped["off_nav"] += 1
+					continue
+			kept.append(cp)
+		cover_points = kept
+	return dropped
+
+
+## 敌人出生点必须在玩家走得到的导航面上：烘不出导航面、或者被围死在院子里的点
+## 刷出来的敌人永远碰不到玩家，等于白送。导航还没同步时整条跳过，不误删。
+func _drop_unreachable_enemy_spawns() -> void:
+	if not is_inside_tree() or enemy_spawns.is_empty():
+		return
+	var nav_map := get_world_3d().navigation_map
+	var start := NavigationServer3D.map_get_closest_point(nav_map, player_spawn)
+	if start.distance_to(player_spawn) > 2.5:
+		return
+	var kept: Array[Vector3] = []
+	for p in enemy_spawns:
+		var q := NavigationServer3D.map_get_closest_point(nav_map, p)
+		if q.distance_to(p) > 2.0:
+			continue
+		var path := NavigationServer3D.map_get_path(nav_map, start, q, true)
+		if path.is_empty() or path[path.size() - 1].distance_to(q) > 2.0:
+			continue
+		kept.append(p)
+	enemy_spawns = kept

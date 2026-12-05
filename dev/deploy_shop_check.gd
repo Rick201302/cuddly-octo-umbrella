@@ -112,17 +112,22 @@ func _ready() -> void:
 			unowned_disabled = false
 	_check("装备页设备未解锁不可点", unowned_disabled, "%d 个按钮" % dev_buttons.size())
 
-	# 支援标记弹同理
+	# 支援标记弹同理：每种一行，行首是名称按钮（禁用），后面是携带量 −/+。
 	var sup := VBoxContainer.new()
 	ds.call("_build_support_marker_section", sup)
-	# 标记弹按钮在第一个 GridContainer 里；后面的 -/+ 是携带量。
-	var sup_grid: Node = sup.get_child(1)
-	var sup_buttons := _buttons_in(sup_grid)
-	var sup_locked := sup_buttons.size() == 5
-	for b in sup_buttons:
-		if not b.disabled:
+	var marker_rows := 0
+	var sup_locked := true
+	for child in sup.get_children():
+		if not (child is HBoxContainer):
+			continue
+		var name_button: Variant = child.get_child(0)
+		if not (name_button is Button):
+			continue
+		marker_rows += 1
+		if not (name_button as Button).disabled:
 			sup_locked = false
-	_check("装备页标记弹不可直购", sup_locked, "%d 个" % sup_buttons.size())
+	sup_locked = sup_locked and marker_rows == GameState.SUPPORT_PRICES.size()
+	_check("装备页标记弹不可直购", sup_locked, "%d 行" % marker_rows)
 
 	# 确认弹窗：未确认前不扣钱
 	GameState.profile.unlocked.append("sup_ir")

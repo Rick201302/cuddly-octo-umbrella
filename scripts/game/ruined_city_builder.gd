@@ -53,6 +53,45 @@ var pvp_spawns: Array[Vector3] = []
 # 街道道具/坡道走廊的占地。敌人出生点、随机道具和后续坡道都要避开。
 var _prop_blocked: Array[Rect2] = []
 
+# ---------------------------------------------------------------- 视线打断
+# 楼是散的，街和巷都是笔直的长走廊：站在主街上能一眼望穿 180 米。
+# 这里按"错位走廊"补遮挡：沿两条轴各切若干排，相邻两排的通行口左右交替，
+# 任何一条直线最多穿过一个通行口就被下一排挡住。街道上堆塌方堆（现实里
+# 就是塌下来的楼），街巷里立残墙（院墙/隔墙的遗留段）。
+const SIGHT_ROW_STEP := 22.0
+const SIGHT_ROW_JITTER := 1.5
+## 通行口净宽：导航 agent 半径 0.5，2.4 米能过人也留出余量。
+const SIGHT_PASS := 2.0
+## 窄区间（巷子）只砌一段墙：墙太短挡不住视线，所以下限取 1.2 米。
+const SIGHT_WALL_MIN := 1.2
+const SIGHT_WALL_MAX := 13.0
+## 宽区间上通行口的间距。相邻两排错开一半，任何直线穿不过两排。
+const SIGHT_LATTICE := 18.4
+const SIGHT_WALL_T := 0.5
+## 残墙最低也要过 2 米：视线采样在 1.5 米，矮了就挡不住。
+const SIGHT_WALL_H_MIN := 2.3
+const SIGHT_WALL_H_MAX := 3.2
+const SIGHT_SOLID_PAD := 0.4
+## 塌方堆底座高度。必须低于 2 米：导航烘焙按 agent_height 2.0 过滤净空，
+## 实心盒内部地面净空超过 2 米就会留下一圈走不到的孤岛。
+const SIGHT_MOUND_BASE_H := 1.7
+## 调试用：关掉视线遮挡可以在同一进程里对比改造前后的视距（自检工具用）。
+static var sight_breakers_enabled := true
+
+var _plaza_rect := Rect2()
+## 已经占住的位置：楼体 + 上一排摆下去的遮挡，后面几排据此让开。
+var _sight_solids: Array[Rect2] = []
+## 已经摆下去的残墙。后一排的墙要顶到它的立面上（留 0 间隙），
+## 否则两排墙之间会留出一条顺着墙走的通道，视线正好从那里穿过去。
+var _sight_wall_rects: Array[Rect2] = []
+## 残墙上的通行口：后一排的墙不能压过去，压过去就把通道堵死了。
+var _sight_passages: Array[Rect2] = []
+## 摆遮挡之前的 _prop_blocked 快照（坡道/梯子走廊、广场道具）。
+## 残墙自己登记的占位不参与这里的让位计算。
+var _keep_clear: Array[Rect2] = []
+var _sight_mounds := 0
+var _sight_walls := 0
+
 
 func build() -> void:
 	cover_points.clear()
@@ -61,6 +100,13 @@ func build() -> void:
 	buildings.clear()
 	_street_blocked.clear()
 	_prop_blocked.clear()
+	_plaza_rect = Rect2()
+	_sight_solids.clear()
+	_sight_wall_rects.clear()
+	_sight_passages.clear()
+	_keep_clear.clear()
+	_sight_mounds = 0
+	_sight_walls = 0
 	pvp_spawns.clear()
 	_box_bodies = 0
 	_merge_buffer.clear()
@@ -81,6 +127,7 @@ func build() -> void:
 	_add_street()
 	_add_sidewalks()
 	_add_buildings(rng)
+	_add_sight_breakers(rng)
 	_add_street_props(rng)
 	_add_forest(rng)
 	_set_enemy_spawns(rng)
@@ -353,6 +400,7 @@ func _shuffle_rects(arr: Array[Rect2], rng: RandomNumberGenerator) -> void:
 
 
 func _add_small_plaza(cell: Rect2, rng: RandomNumberGenerator) -> void:
+	_plaza_rect = cell
 	var c := cell.get_center()
 	var w := cell.size.x - 2.0
 	var d := cell.size.y - 2.0
@@ -722,10 +770,366 @@ func _add_ramp_x(center: Vector3, size: Vector3, tilt: float) -> void:
 	_box_bodies += 1
 
 
+## ---------------------------------------------------------------- 视线打断
+func _add_sight_breakers(rng: RandomNumberGenerator) -> void:
+	if not sight_breakers_enabled:
+		return
+	_sight_solids.clear()
+	_sight_wall_rects.clear()
+	_sight_passages.clear()
+	_keep_clear.clear()
+	for r in _prop_blocked:
+		_keep_clear.append(r)
+	for b in buildings:
+		_sight_solids.append(_building_rect(b))
+	_add_street_chicanes(rng)
+	_add_alley_walls(rng)
+	print("RUINED: 视线遮挡 塌方堆=%d 残墙=%d" % [_sight_mounds, _sight_walls])
+
+
+## 遮挡排/列的位置：从路口外沿向两侧对称排，间距 SIGHT_ROW_STEP。
+## 从中心往外排而不是从地图一端累加：后者会被抖动推过循环上界，
+## 把地图两端整段漏掉（南侧只排到 z=55、东侧只排到 x=38 就是这么来的）。
+func _sight_rows(half_clear: float, limit: float, rng: RandomNumberGenerator) -> Array[float]:
+	var out: Array[float] = []
+	var i := 0
+	while true:
+		var v := half_clear + SIGHT_ROW_STEP * float(i)
+		if v > limit:
+			break
+		out.append(-v + rng.randf_range(-SIGHT_ROW_JITTER, SIGHT_ROW_JITTER))
+		out.append(v + rng.randf_range(-SIGHT_ROW_JITTER, SIGHT_ROW_JITTER))
+		i += 1
+	out.sort()
+	return out
+
+
+## 街道塌方堆：主街/横街每隔一段从一侧堆一座，另一侧留 7 米多通道，左右交替。
+## 路口本身不堆（四个方向的交火点不能被碎石糊掉），所以第一排从路口外沿起算。
+func _add_street_chicanes(rng: RandomNumberGenerator) -> void:
+	var side := 1.0 if rng.randf() < 0.5 else -1.0
+	for z: float in _sight_rows(CROSS_HALF + WALK_W + 4.0, PLAY_HALF_Z - 20.0, rng):
+		if _place_mound(z, rng.randf_range(7.0, 9.0), rng.randf_range(10.5, 12.0),
+				STREET_HALF + WALK_W - 0.3, true, side, rng):
+			side = -side
+
+	side = 1.0 if rng.randf() < 0.5 else -1.0
+	for x: float in _sight_rows(STREET_HALF + WALK_W + 4.0, PLAY_HALF_X - 8.0, rng):
+		if _place_mound(x, rng.randf_range(6.5, 8.0), rng.randf_range(9.0, 10.5),
+				CROSS_HALF + WALK_W - 0.4, false, side, rng):
+			side = -side
+
+
+## 在 along 处摆一座塌方堆：先试首选一侧，位置被占就前后挪 3 米，再不行换另一侧。
+## 一排没有堆就等于这条街在这一段敞开 40 多米，所以宁可挪位置也不能空着。
+## edge 是堆的外沿（收进人行道 0.3 米，避开贴在楼面上的梯子走廊）。
+func _place_mound(along: float, depth: float, across: float, edge: float,
+		on_main: bool, side: float, rng: RandomNumberGenerator) -> bool:
+	for s: float in [side, -side]:
+		for shift: float in [0.0, 3.0, -3.0, 6.0, -6.0]:
+			var a := along + shift
+			var c := s * (edge - across * 0.5)
+			var rect := Rect2(c - across * 0.5, a - depth * 0.5, across, depth) if on_main \
+				else Rect2(a - depth * 0.5, c - across * 0.5, depth, across)
+			if not _sight_site_free(rect):
+				continue
+			var h := rng.randf_range(2.3, 2.9)
+			if on_main:
+				_add_collapse_mound(Vector3(c, 0.05, a), Vector3(across, h, depth), rng)
+			else:
+				_add_collapse_mound(Vector3(a, 0.05, c), Vector3(depth, h, across), rng)
+			return true
+	return false
+
+
+## 街巷残墙：沿 Z 和沿 X 各切若干排，把每排上没被占住的区间用残墙填满，
+## 只在交替的一端留通行口。
+func _add_alley_walls(rng: RandomNumberGenerator) -> void:
+	var row := 0
+	for z: float in _sight_rows(CROSS_HALF + WALK_W + 4.0, PLAY_HALF_Z - 6.0, rng):
+		for span in _free_spans(z, true):
+			_fill_span_with_walls(span, z, true, row % 2 == 1, rng)
+		row += 1
+
+	row = 0
+	# 东西向的排从人行道外 10 米起算：南北两端的出生清空区有 32 米宽（±16），
+	# 排得太靠里会被清空区整列吞掉，中间留下 70 多米的通廊。
+	for x: float in _sight_rows(STREET_HALF + WALK_W + 10.0, PLAY_HALF_X - 1.0, rng):
+		for span in _free_spans(x, false):
+			_fill_span_with_walls(span, x, false, row % 2 == 1, rng)
+		row += 1
+
+
+## 在 at 处横切一刀，返回这一刀上没被楼体/道路/已有遮挡占住的区间。
+func _free_spans(at: float, along_x: bool) -> Array[Vector2]:
+	var lo := play_bounds.position.x if along_x else play_bounds.position.y
+	var hi := play_bounds.end.x if along_x else play_bounds.end.y
+	var taken: Array[Vector2] = []
+	for r in _sight_solids:
+		_collect_span(taken, r, at, along_x, SIGHT_SOLID_PAD, lo, hi)
+	for r in _sight_wall_rects:
+		_collect_span(taken, r, at, along_x, 0.0, lo, hi)
+	for r in _sight_no_go():
+		_collect_span(taken, r, at, along_x, 0.0, lo, hi)
+	taken.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.x < b.x)
+	var out: Array[Vector2] = []
+	var cursor := lo
+	for t in taken:
+		if t.x > cursor + 0.01:
+			out.append(Vector2(cursor, t.x))
+		cursor = maxf(cursor, t.y)
+	if cursor < hi - 0.01:
+		out.append(Vector2(cursor, hi))
+	return out
+
+
+func _collect_span(out: Array[Vector2], r: Rect2, at: float, along_x: bool,
+		pad: float, lo: float, hi: float) -> void:
+	var a := (r.position.y if along_x else r.position.x) - pad
+	var b := (r.end.y if along_x else r.end.x) + pad
+	if at < a or at > b:
+		return
+	var s0 := (r.position.x if along_x else r.position.y) - pad
+	var s1 := (r.end.x if along_x else r.end.y) + pad
+	if s1 <= lo or s0 >= hi:
+		return
+	out.append(Vector2(maxf(s0, lo), minf(s1, hi)))
+
+
+## 残墙不能压进去的地方：两条街（有塌方堆管）、小广场、出生清空区、
+## 已经登记的坡道/梯子走廊（留 1.2 米，梯子上的人下来要有地方站）。
+func _sight_no_go() -> Array[Rect2]:
+	var out: Array[Rect2] = []
+	out.append(_road_rects()[0].grow(1.0))
+	out.append(_road_rects()[1].grow(1.0))
+	if _plaza_rect.size.x > 0.5:
+		out.append(_plaza_rect.grow(1.0))
+	for r in _spawn_reserves():
+		out.append(r.grow(1.0))
+	for r in _keep_clear:
+		out.append(r.grow(1.2))
+	for r in _sight_passages:
+		out.append(r.grow(0.2))
+	return out
+
+
+func _sight_site_free(rect: Rect2) -> bool:
+	if not play_bounds.grow(-0.5).encloses(rect):
+		return false
+	if _plaza_rect.size.x > 0.5 and rect.grow(0.8).intersects(_plaza_rect):
+		return false
+	for r in _spawn_reserves():
+		if rect.grow(1.0).intersects(r):
+			return false
+	for r in _prop_blocked:
+		if rect.grow(0.3).intersects(r):
+			return false
+	for r in _sight_solids:
+		if rect.grow(0.4).intersects(r):
+			return false
+	return true
+
+
+## 把一个区间用残墙填满，只留通行口：
+##   窄区间（巷子）——一段墙 + 一个通行口，通行口在左端还是右端由 odd 决定；
+##   宽区间（空地）——通行口落在全局晶格上，奇偶排错开半个周期，
+##     这样任何一条直线穿过这排的通行口就会被下一排的墙挡住。
+func _fill_span_with_walls(span: Vector2, at: float, along_x: bool,
+		odd: bool, rng: RandomNumberGenerator) -> void:
+	var width := span.y - span.x
+	if width < SIGHT_WALL_MIN + SIGHT_PASS:
+		# 贴地图边界的窄缝直接封死：那是楼和边界之间的 1 米夹缝，
+		# 留着就是一条贯穿全图的瞄准线；封死只会多出两个走不进去的死角。
+		var lo_edge := play_bounds.position.x if along_x else play_bounds.position.y
+		var hi_edge := play_bounds.end.x if along_x else play_bounds.end.y
+		if width >= 0.5 and (span.x <= lo_edge + 0.05 or span.y >= hi_edge - 0.05):
+			_add_ruin_wall(span.x, span.y, at, along_x, rng)
+		return
+	var cuts: Array[float] = []
+	if width <= SIGHT_WALL_MAX + SIGHT_PASS:
+		cuts.append(span.y - SIGHT_PASS * 0.5 if odd else span.x + SIGHT_PASS * 0.5)
+	else:
+		var offset := SIGHT_LATTICE * 0.5 if odd else 0.0
+		var first: float = ceilf((span.x + SIGHT_PASS * 0.5 + 0.3 - offset) / SIGHT_LATTICE)
+		var pos: float = offset + first * SIGHT_LATTICE
+		while pos <= span.y - SIGHT_PASS * 0.5 - 0.3:
+			cuts.append(pos)
+			pos += SIGHT_LATTICE
+		if cuts.is_empty():
+			cuts.append((span.x + span.y) * 0.5)
+	var cursor := span.x
+	for c in cuts:
+		if c - SIGHT_PASS * 0.5 - cursor >= SIGHT_WALL_MIN:
+			_add_ruin_wall(cursor, c - SIGHT_PASS * 0.5, at, along_x, rng)
+		# 记下通行口：另一方向的墙不能压过来。
+		if along_x:
+			_sight_passages.append(Rect2(c - SIGHT_PASS * 0.5, at - SIGHT_WALL_T * 0.5,
+				SIGHT_PASS, SIGHT_WALL_T))
+		else:
+			_sight_passages.append(Rect2(at - SIGHT_WALL_T * 0.5, c - SIGHT_PASS * 0.5,
+				SIGHT_WALL_T, SIGHT_PASS))
+		cursor = c + SIGHT_PASS * 0.5
+	if span.y - cursor >= SIGHT_WALL_MIN:
+		_add_ruin_wall(cursor, span.y, at, along_x, rng)
+
+
+## 残墙：整段一个刚体，顶线按 2~4 米一段错落（全部过 2 米，挡得住 1.5 米视线），
+## 墙脚撒碎石。看得见的和挡得住的是同一组盒子。
+func _add_ruin_wall(a: float, b: float, at: float, along_x: bool, rng: RandomNumberGenerator) -> void:
+	var length := b - a
+	if length < 1.5:
+		return
+	_sight_walls += 1
+	var body := StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	_parent().add_child(body)
+	_box_bodies += 1
+	var base_h := rng.randf_range(SIGHT_WALL_H_MIN, SIGHT_WALL_H_MAX)
+	var tint := rng.randf_range(-0.03, 0.03)
+	var col := Color(0.50 + tint, 0.48 + tint, 0.44 + tint)
+	var mat := _material_for(col, _get_concrete(), _get_concrete_normal(),
+		_get_concrete_rough(), 0.0, Vector3(4.0, base_h, SIGHT_WALL_T))
+	var cursor := a
+	while cursor < b - 0.01:
+		var seg := minf(rng.randf_range(2.2, 4.2), b - cursor)
+		if b - cursor - seg < 1.0:
+			seg = b - cursor
+		var h := maxf(2.05, base_h + rng.randf_range(-0.45, 0.5))
+		var c := cursor + seg * 0.5
+		var p := Vector3(c, h * 0.5 + 0.05, at) if along_x else Vector3(at, h * 0.5 + 0.05, c)
+		var s := Vector3(seg, h, SIGHT_WALL_T) if along_x else Vector3(SIGHT_WALL_T, h, seg)
+		var shape := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = s + Vector3(0.02, 0.02, 0.02)
+		shape.shape = box
+		shape.position = p
+		body.add_child(shape)
+		var mesh := BoxMesh.new()
+		mesh.size = s + Vector3(0.02, 0.02, 0.02)
+		_queue_merge(mesh, Transform3D(Basis(), p), mat)
+		cursor += seg
+	# 墙脚碎石只做视觉：碎到膝盖高，挡不住人也不挡视线。
+	for i in 4:
+		var t := rng.randf_range(0.0, 1.0)
+		var side := 1.0 if rng.randf() < 0.5 else -1.0
+		var off := side * (SIGHT_WALL_T * 0.5 + rng.randf_range(0.2, 0.7))
+		var size := Vector3(rng.randf_range(0.25, 0.7), rng.randf_range(0.15, 0.4),
+			rng.randf_range(0.25, 0.7))
+		var rp := Vector3(lerpf(a, b, t), 0.05 + size.y * 0.5, at + off) if along_x \
+			else Vector3(at + off, 0.05 + size.y * 0.5, lerpf(a, b, t))
+		_add_mesh_box(rp, size, Color(0.34, 0.32, 0.29), _get_concrete(),
+			_get_concrete_normal(), _get_concrete_rough(), -1.0, true)
+	var mid := (a + b) * 0.5
+	var center := Vector3(mid, 0.05, at) if along_x else Vector3(at, 0.05, mid)
+	var foot := Vector3(length, 0.0, SIGHT_WALL_T) if along_x else Vector3(SIGHT_WALL_T, 0.0, length)
+	var rect := Rect2(center.x - foot.x * 0.5, center.z - foot.z * 0.5, foot.x, foot.z)
+	# 多登记一圈 1.1 米：后来摆的道具要离墙 1.9 米，否则它的掩体点会落在墙里。
+	_prop_blocked.append(rect.grow(1.1))
+	_sight_wall_rects.append(rect)
+	# 掩体点只给两个立面（墙端那两个点面前是空的，AI 站过去等于送死）。
+	var offs: Array[float] = [0.0]
+	if length >= 8.0:
+		offs = [-length * 0.28, length * 0.28]
+	for along in offs:
+		for sgn: float in [-1.0, 1.0]:
+			var d := sgn * (SIGHT_WALL_T * 0.5 + 1.1)
+			var cp := Vector3(mid + along, 0.05, at + d) if along_x \
+				else Vector3(at + d, 0.05, mid + along)
+			if not play_bounds.has_point(Vector2(cp.x, cp.z)):
+				continue
+			cover_points.append({"pos": cp, "block_center": center, "height": base_h})
+
+
+## 塌方堆：三层台阶 + 两块斜插的楼板 + 周边碎石，全部带碰撞（碎石只做视觉）。
+## 底座固定 1.7 米：高于 1.5 米的视线采样，低于 2 米的导航净空过滤线——
+## 再高的话烘焙会在盒子内部地面留下一圈走不到的孤岛。
+func _add_collapse_mound(center: Vector3, size: Vector3, rng: RandomNumberGenerator) -> void:
+	var base_y := 0.05
+	var base_h := SIGHT_MOUND_BASE_H
+	var base := Vector3(size.x, base_h, size.z)
+	_add_box(Vector3(center.x, base_y + base_h * 0.5, center.z), base, Color(0.47, 0.45, 0.42),
+		0.0, _get_concrete(), _get_concrete_normal(), _get_concrete_rough(), -1.0, true)
+	# 中层：比底座小一圈，往一侧偏；顶层再小一圈。
+	var mid_h := rng.randf_range(0.35, 0.5)
+	var mid := Vector3(size.x * rng.randf_range(0.62, 0.75), mid_h, size.z * rng.randf_range(0.62, 0.75))
+	var mid_pos := Vector3(center.x + rng.randf_range(-0.1, 0.1) * size.x,
+		base_y + base_h + mid_h * 0.5, center.z + rng.randf_range(-0.1, 0.1) * size.z)
+	_add_box(mid_pos, mid, Color(0.43, 0.41, 0.38), 0.0, _get_concrete(),
+		_get_concrete_normal(), _get_concrete_rough(), -1.0, true)
+	var top_h := maxf(0.25, size.y - base_h - mid_h)
+	var top := Vector3(size.x * rng.randf_range(0.34, 0.5), top_h, size.z * rng.randf_range(0.34, 0.5))
+	var top_pos := Vector3(mid_pos.x + rng.randf_range(-0.08, 0.08) * size.x,
+		base_y + base_h + mid_h + top_h * 0.5, mid_pos.z + rng.randf_range(-0.08, 0.08) * size.z)
+	_add_box(top_pos, top, Color(0.40, 0.38, 0.35), 0.0, _get_concrete(),
+		_get_concrete_normal(), _get_concrete_rough(), -1.0, true)
+	# 两块斜插的楼板：一块顺长边搭在堆顶，一块横着戳在侧面。
+	for i in 2:
+		var along_long := i == 0
+		var slab := Vector3(size.x * rng.randf_range(0.42, 0.55), 0.24,
+			size.z * rng.randf_range(0.5, 0.62)) if along_long else \
+			Vector3(size.x * rng.randf_range(0.5, 0.62), 0.24, size.z * rng.randf_range(0.42, 0.55))
+		var tilt := rng.randf_range(0.32, 0.5) * (1.0 if rng.randf() < 0.5 else -1.0)
+		var slab_rot := Vector3(tilt, 0.0, rng.randf_range(-0.12, 0.12)) if along_long \
+			else Vector3(rng.randf_range(-0.12, 0.12), 0.0, tilt)
+		var slab_y := base_y + base_h + mid_h + 0.15 if along_long else base_y + base_h * 0.75
+		_add_tilted_slab(Vector3(center.x + rng.randf_range(-0.12, 0.12) * size.x, slab_y,
+			center.z + rng.randf_range(-0.12, 0.12) * size.z), slab, slab_rot,
+			Color(0.44, 0.42, 0.39))
+	# 周边碎石：压在底座外沿 0.6 米以内，把方盒子的轮廓打碎。
+	for i in 16:
+		var edge := rng.randi_range(0, 3)
+		var t := rng.randf_range(-0.5, 0.5)
+		var out := rng.randf_range(-0.25, 0.6)
+		var off := Vector3.ZERO
+		match edge:
+			0:
+				off = Vector3(t * size.x, 0.0, size.z * 0.5 + out)
+			1:
+				off = Vector3(t * size.x, 0.0, -size.z * 0.5 - out)
+			2:
+				off = Vector3(size.x * 0.5 + out, 0.0, t * size.z)
+			_:
+				off = Vector3(-size.x * 0.5 - out, 0.0, t * size.z)
+		var s := Vector3(rng.randf_range(0.3, 1.0), rng.randf_range(0.18, 0.5),
+			rng.randf_range(0.3, 1.0))
+		_add_mesh_box(Vector3(center.x + off.x, base_y + s.y * 0.5, center.z + off.z), s,
+			Color(0.38, 0.36, 0.33), _get_concrete(), _get_concrete_normal(), _get_concrete_rough(),
+			-1.0, true)
+	_sight_mounds += 1
+	_register_cover(Vector3(center.x, base_y, center.z), size)
+	var rect := Rect2(center.x - size.x * 0.5, center.z - size.z * 0.5, size.x, size.z)
+	_prop_blocked.append(rect.grow(1.1))
+	_sight_solids.append(rect)
+
+
+## 带任意朝向的实心板（塌方堆上斜插的楼板用）。视觉件照样进合批。
+func _add_tilted_slab(pos: Vector3, size: Vector3, rot: Vector3, color: Color) -> void:
+	var body := StaticBody3D.new()
+	body.position = pos
+	body.rotation = rot
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	body.add_child(shape)
+	_parent().add_child(body)
+	_box_bodies += 1
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	_queue_merge(mesh, Transform3D(Basis.from_euler(rot), pos),
+		_material_for(color, _get_concrete(), _get_concrete_normal(), _get_concrete_rough(), 0.0, size, -1.0, true))
+
+
 func _add_street_props(rng: RandomNumberGenerator) -> void:
-	# 烧毁公交车作为主街地标，位置随机落在中段。
-	var bus_z := rng.randf_range(-45.0, 50.0)
-	_add_bus_ruin(Vector3(3.7, 0.05, bus_z))
+	# 烧毁公交车作为主街地标，位置随机落在中段；塌方堆摆好之后要挑空位。
+	for attempt in 24:
+		var bus_z := rng.randf_range(-45.0, 50.0)
+		if _prop_site_free(Rect2(3.7 - 1.3, bus_z - 5.8, 2.6, 11.6)):
+			_add_bus_ruin(Vector3(3.7, 0.05, bus_z))
+			break
 
 	# 10 辆烧毁车辆：主街和横街各占一部分，不再固定四个坐标。
 	var cars := 0

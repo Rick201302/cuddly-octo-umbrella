@@ -5,12 +5,27 @@ extends CanvasLayer
 
 ## 任务目标类型图标（程序化生成，HUD 与场景徽标同一套）。
 const MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
+const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+## 手持道具 HUD 面板与放置预览：用 preload 而不是 class_name，
+## 这样不依赖脚本类名缓存，headless 自检也能直接跑。
+const GearPanelScript := preload("res://scripts/ui/gear_panel.gd")
+const DeployPreview3DScript := preload("res://scripts/ui/deploy_preview_3d.gd")
+const GearCameraMonitorScript := preload("res://scripts/ui/gear_camera_monitor.gd")
+
+## 血条三档：健康绿、半血黄、濒死红。只有血条恢复功能色，其余 HUD 仍走黑白。
+const HEALTH_COLOR_OK := Color(0.30, 0.78, 0.42, 1.0)
+const HEALTH_COLOR_WARN := Color(0.93, 0.76, 0.20, 1.0)
+const HEALTH_COLOR_BAD := Color(0.88, 0.24, 0.22, 1.0)
 
 var player: Player
 var squad: Squad
 
 var _health_bar: ProgressBar
 var _health_label: Label
+## 血条上方的伤情标识：骨折 / 流血 / 疼痛 / 手脚伤 / 体力见底。
+var _status_icons: StatusIconRow
+## 血条当前档位（0 绿 / 1 黄 / 2 红），只在跨档时重建 StyleBox，避免每帧新建资源。
+var _health_tier := -1
 var _ammo_label: Label
 var _weapon_label: Label
 var _throwable_label: Label
@@ -60,6 +75,17 @@ var _scope_mask: ColorRect
 # 低体力暗角、失血脉动、治疗进度条都画在这张覆盖层上。
 var _effects: EffectsCanvas
 var _minimap: MinimapCanvas
+
+# ---- 手持道具 / 部署物 ----
+## 左下角的手持道具面板：盾牌耐久与裂纹、剪切进度、测距读数与失败原因、
+## 部署物库存与上限。位置避开血条卡（左下）与武器卡（右下）。
+var _gear_panel: Control
+## 右上角的监控摄像头小窗：投影视野画面。
+var _gear_monitor: Control
+## 世界空间里的放置预览幽灵（半透明，可放白 / 不可放红）。
+var _deploy_preview: Node3D
+## 上一次已经报给玩家的测距结果，用来判断"是不是又测了一次"。
+var _last_measure_shown: Dictionary = {}
 
 var _flash := 0.0
 # 夜视/热成像开启时临时提高色调映射曝光；这是色调映射前的抬亮，能救回暗部细节。
@@ -165,7 +191,7 @@ const OPTIC_LABELS := {
 	"nvg_standard": "夜视 · 标准 Gen2",
 	"nvg_mono": "夜视 · PVS-14 单筒",
 	"nvg_highgain": "夜视 · 高拾光 Gen3",
-	"nvg_wide": "夜视 · 大范围",
+	"nvg_wide": "夜视 · Gen2K",
 	"thermal": "热成像 · 白热",
 }
 
@@ -238,6 +264,8 @@ func bind(player_ref: Player, squad_ref: Squad) -> void:
 		_bound = true
 	if _effects:
 		_effects.player = player
+	# 放置预览挂在场景里：绑定时建一次，场景重建后 _update_gear_ui 会补建。
+	_ensure_deploy_preview()
 
 
 func _build() -> void:
@@ -271,6 +299,9 @@ func _build() -> void:
 	_build_reticle(root)
 	_build_status(root)
 	_build_minimap(root)
+	# 手持道具面板与监控小窗：读 player.equipment / player.deployer 的状态，
+	# 后端只给数据，失败原因在这里翻成中文。
+	_build_gear_panels(root)
 
 	# 昼夜切换黑幕：压在准星和状态文字之上，但公告仍显示在它上面。
 	_time_curtain = ColorRect.new()
@@ -282,15 +313,21 @@ func _build() -> void:
 
 	# 受击全屏红闪已按用户要求去掉："去掉受击的红圈"。
 
+	# 横幅：顶部一条"通知"，不是屏幕正中一行大字。
+	# 34px 白字压在准星正上方会挡住交战视野，而且长句（部署花费/余额/下一步）
+	# 会横穿整个画面；改成上方 18px + 黑色描边，不铺底也能在天空/墙面下读出来。
 	_banner = Label.new()
-	_banner.add_theme_font_size_override("font_size", 34)
-	_banner.add_theme_color_override("font_color", Color(0.95, 0.9, 0.8))
+	_banner.add_theme_font_size_override("font_size", 18)
+	_banner.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
+	_banner.add_theme_constant_override("outline_size", 6)
+	_banner.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
 	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_banner.set_anchors_preset(Control.PRESET_CENTER)
-	_banner.offset_left = -420
-	_banner.offset_right = 420
-	_banner.offset_top = -60
-	_banner.offset_bottom = 20
+	_banner.offset_left = -560
+	_banner.offset_right = 560
+	_banner.offset_top = -290
+	_banner.offset_bottom = -250
 	_banner.visible = false
 	root.add_child(_banner)
 
@@ -448,9 +485,12 @@ func _build_status(root: Control) -> void:
 	root.add_child(_enemy_label)
 
 	# 资金放右上角，和左上/中上的战斗信息分开，扫一眼就能读。
+	# 资金读数：右上角一行小字。原来 20px 金色，是整套黑白 HUD 里唯一的彩色元素。
 	_credits_label = Label.new()
-	_credits_label.add_theme_font_size_override("font_size", 20)
-	_credits_label.add_theme_color_override("font_color", Color(0.92, 0.82, 0.45))
+	_credits_label.add_theme_font_size_override("font_size", 16)
+	_credits_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
+	_credits_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	_credits_label.add_theme_constant_override("outline_size", 4)
 	_credits_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_credits_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	_credits_label.offset_left = -260
@@ -497,13 +537,15 @@ func _build_status(root: Control) -> void:
 
 	_mission_title = Label.new()
 	_mission_title.add_theme_font_size_override("font_size", 17)
-	_mission_title.add_theme_color_override("font_color", Color(0.92, 0.82, 0.45))
+	_mission_title.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
+	_mission_title.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	_mission_title.add_theme_constant_override("outline_size", 4)
 	_mission_panel.add_child(_mission_title)
 
 	# 按住 F 交互提示：准星下方，不遮血条与弹药。
 	_mission_hint = Label.new()
 	_mission_hint.add_theme_font_size_override("font_size", 18)
-	_mission_hint.add_theme_color_override("font_color", Color(0.86, 0.9, 0.95))
+	_mission_hint.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	_mission_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_mission_hint.set_anchors_preset(Control.PRESET_CENTER)
 	_mission_hint.offset_left = -320
@@ -516,7 +558,7 @@ func _build_status(root: Control) -> void:
 	# 撤离倒计时：中上方，和顶部敌人计数分开一行。
 	_mission_timer = Label.new()
 	_mission_timer.add_theme_font_size_override("font_size", 17)
-	_mission_timer.add_theme_color_override("font_color", Color(0.95, 0.85, 0.5))
+	_mission_timer.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	_mission_timer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_mission_timer.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_mission_timer.offset_left = -200
@@ -526,17 +568,42 @@ func _build_status(root: Control) -> void:
 	_mission_timer.visible = false
 	root.add_child(_mission_timer)
 
+	# 左下状态底卡（血量）
+	var vitals_card := PanelContainer.new()
+	vitals_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	TacticalUIScript.style_hud_card(vitals_card, 0, 0)
+	vitals_card.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	vitals_card.offset_left = 18
+	vitals_card.offset_top = -128
+	vitals_card.offset_right = 280
+	vitals_card.offset_bottom = -28
+	root.add_child(vitals_card)
+
 	# HP 仍然显示；隐藏的是"血容量"（cc），只靠画面去饱和表现。
 	_health_bar = ProgressBar.new()
 	_health_bar.max_value = 100.0
 	_health_bar.value = 100.0
 	_health_bar.show_percentage = false
+	_health_bar.add_theme_stylebox_override("background",
+		TacticalUIScript.make_box(Color(0, 0, 0, 0.9), TacticalUIScript.BORDER_SUBTLE, 0, 1, 0, 0))
+	_health_bar.add_theme_stylebox_override("fill",
+		TacticalUIScript.make_box(HEALTH_COLOR_OK, HEALTH_COLOR_OK, 0, 0, 0, 0))
 	_health_bar.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_health_bar.offset_left = 28
 	_health_bar.offset_top = -64
 	_health_bar.offset_right = 268
 	_health_bar.offset_bottom = -40
 	root.add_child(_health_bar)
+
+	# 伤情图标压着血条上方：没有图标就是健康，出图标说明该吃药了。
+	_status_icons = StatusIconRow.new()
+	_status_icons.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_status_icons.offset_left = 28
+	_status_icons.offset_top = -120
+	_status_icons.offset_right = 268
+	_status_icons.offset_bottom = -96
+	_status_icons.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_status_icons)
 
 	_health_label = Label.new()
 	_health_label.add_theme_font_size_override("font_size", 16)
@@ -564,7 +631,7 @@ func _build_status(root: Control) -> void:
 
 	_note_label = Label.new()
 	_note_label.add_theme_font_size_override("font_size", 16)
-	_note_label.add_theme_color_override("font_color", Color(0.86, 0.9, 0.78))
+	_note_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
 	_note_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_note_label.offset_left = 32
 	_note_label.offset_top = -114
@@ -572,6 +639,17 @@ func _build_status(root: Control) -> void:
 	_note_label.offset_bottom = -92
 	_note_label.visible = false
 	root.add_child(_note_label)
+
+	# 右下武器/弹药/投掷底卡
+	var weapon_card := PanelContainer.new()
+	weapon_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	TacticalUIScript.style_hud_card(weapon_card, 0, 0)
+	weapon_card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	weapon_card.offset_left = -392
+	weapon_card.offset_top = -182
+	weapon_card.offset_right = -18
+	weapon_card.offset_bottom = -26
+	root.add_child(weapon_card)
 
 	_ammo_label = Label.new()
 	_ammo_label.add_theme_font_size_override("font_size", 26)
@@ -889,13 +967,13 @@ func _toggle_device() -> void:
 			if device == "" and GameState.device_owned("thermal"):
 				device = "thermal"
 		if device == "":
-			_note("没有佩戴光学设备，去部署台购买并佩戴")
+			_note("未佩戴光学设备")
 			return
 		# 只在"本局还没戴任何设备"时补戴一次；之后绝不自动换。
 		GameState.equipped_device = device
 	# 只允许开关佩戴的这件：夜视或热成像，二选一。
 	if not (device.begins_with("nvg_") or device == "thermal"):
-		_note("佩戴的设备无效，去部署台重新选择")
+		_note("光学设备无效")
 		return
 	if _is_deathmatch_mode():
 		if device.begins_with("nvg_") and not GameState.dm_nvg_unlocked:
@@ -954,6 +1032,139 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_N:
 			_toggle_device()
 			get_viewport().set_input_as_handled()
+
+
+# ================================================================ 手持道具 / 部署物
+
+## 建两块面板：左下角的道具状态面板、右上角的监控小窗。
+func _build_gear_panels(root: Control) -> void:
+	_gear_panel = GearPanelScript.new()
+	_gear_panel.name = "GearPanel"
+	_gear_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_gear_panel.offset_left = 18
+	# 只在建造模式显示；压到血条卡上方，别和血量/伤情图标叠在一起。
+	_gear_panel.offset_top = -300
+	_gear_panel.offset_right = 296
+	_gear_panel.offset_bottom = -118
+	root.add_child(_gear_panel)
+
+	_gear_monitor = GearCameraMonitorScript.new()
+	_gear_monitor.name = "GearCameraMonitor"
+	_gear_monitor.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	# 紧贴小地图下沿：右上角资金 → 小地图 → 监控画面，视线不用横跨半屏。
+	_gear_monitor.offset_left = -272
+	# 两个监控窗口竖着叠：单窗约 140 高，留到 600 不至于压到底部弹药卡。
+	_gear_monitor.offset_top = 308
+	_gear_monitor.offset_right = -32
+	_gear_monitor.offset_bottom = 600
+	root.add_child(_gear_monitor)
+
+
+## 放置预览幽灵挂在场景里（不是 HUD 里）：它要跟着世界走。
+## 上一局留下的同名节点先收掉，避免出现两个幽灵。
+func _ensure_deploy_preview() -> void:
+	if _deploy_preview != null and is_instance_valid(_deploy_preview):
+		return
+	_deploy_preview = null
+	var scene := get_tree().current_scene
+	if scene == null:
+		return
+	for child in scene.get_children():
+		if child.name == "DeployPreview" and is_instance_valid(child):
+			child.queue_free()
+	var preview := DeployPreview3DScript.new()
+	preview.name = "DeployPreview"
+	preview.setup(player)
+	scene.add_child(preview)
+	_deploy_preview = preview
+
+
+## 每帧刷新手持道具面板与监控小窗。
+## 放在 _process 的早期 return 之前：玩家还没拿到武器时，
+## 道具面板（盾牌、部署物）照样要显示。
+func _update_gear_ui() -> void:
+	if _gear_panel == null:
+		return
+	if player == null or not is_instance_valid(player):
+		_gear_panel.clear()
+		if _gear_monitor != null:
+			_gear_monitor.visible = false
+		return
+	_ensure_deploy_preview()
+
+	var equip_state: Dictionary = {}
+	if player.equipment != null:
+		equip_state = player.equipment.state()
+	# 玩家那边先测到、后端把结果存下来了，这里补一条提示（面板上也有常驻读数）。
+	_track_measure(equip_state)
+
+	var check: Dictionary = {}
+	if _deploy_preview != null and is_instance_valid(_deploy_preview):
+		check = _deploy_preview.poll()
+	_gear_panel.refresh(equip_state, _collect_deploy_state(check))
+	if _gear_monitor != null:
+		_gear_monitor.refresh()
+
+
+## 部署侧读数：选中什么、还能放几个、本局已经放了几个、总共能放几个。
+func _collect_deploy_state(check: Dictionary) -> Dictionary:
+	var data := {
+		"build_mode": false,
+		"selected": "",
+		"name": "",
+		"available": [],
+		"check": check,
+		"stock": 0,
+		"per_round": 0,
+		"placed": 0,
+		"limit": GameState.max_deployables(),
+		"placing": false,
+		"progress": 0.0,
+	}
+	if player == null or not is_instance_valid(player):
+		return data
+	var deployer = player.deployer
+	if deployer == null:
+		return data
+	data["build_mode"] = deployer.build_mode
+	data["placing"] = deployer.is_placing()
+	data["progress"] = deployer.place_progress()
+	var selected: String = deployer.selected_id
+	# 建造模式没选中时，预览用的是"借用"的第一种可部署物，
+	# 面板要显示的也是它，玩家才不会以为界面没反应。
+	if selected == "" and _deploy_preview != null and is_instance_valid(_deploy_preview):
+		selected = _deploy_preview.preview_id
+	data["selected"] = selected
+	data["available"] = deployer.available_ids()
+	if selected != "":
+		data["name"] = GearDefs.display_name(selected)
+		data["stock"] = GameState.deployable_left(selected)
+		data["per_round"] = GearDefs.max_per_round(selected)
+		# 交接文档里写的是 GameState.deployable_in_use(id, 队伍)，
+		# 但仓库里没有这个函数；已放数量走 DeployField.count_of(id, 队伍)。
+		data["placed"] = DeployField.count_of(selected, "player")
+		# 每局只带一种部署物：上限就是这一种的上限，不是三种之和。
+		data["limit"] = GearDefs.max_per_round(selected)
+	return data
+
+
+## 报一次测距结果：成功只记状态（读数显示在测距镜里），失败给一条中文原因。
+func _show_measure(measure: Dictionary) -> void:
+	_last_measure_shown = measure.duplicate(true)
+	if bool(measure.get("ok", false)):
+		return
+	_note("测距失败：%s" % GearPanelScript.measure_reason(
+			String(measure.get("reason", ""))), 2.6)
+
+
+## 轮询后端存下来的测距结果：玩家那边先测到时，这里补一条提示。
+func _track_measure(equip_state: Dictionary) -> void:
+	var measure: Dictionary = equip_state.get("last_measure", {})
+	if measure.is_empty():
+		return
+	if measure == _last_measure_shown:
+		return
+	_show_measure(measure)
 
 
 ## 每帧同步设备层的显隐、夜视参数和热成像的 ADS 抑制。
@@ -1350,6 +1561,8 @@ func _process(delta: float) -> void:
 	# 设备层要在早期 return 之前更新：即使武器还没就绪，夜视/热成像也该立刻生效。
 	_update_optics()
 	_update_smoke_overlay()
+	# 手持道具面板同理：没有武器时道具状态照样要显示。
+	_update_gear_ui()
 	_thermal_flash = maxf(0.0, _thermal_flash - delta)
 
 	# 资金在武器就绪前也要显示，所以放在 early return 之前。
@@ -1369,6 +1582,8 @@ func _process(delta: float) -> void:
 	var w := player.weapon
 	_health_bar.value = player.health
 	_health_label.text = "HP %d" % int(round(player.health))
+	_update_health_visual(player.health)
+	_update_status_icons(player)
 	# 隐藏血容量（cc）：不显示数字，只在低于满值时把屏幕往黑白推。
 	if _desat_material != null:
 		var blood_ratio := clampf(player.blood / Player.MAX_BLOOD, 0.0, 1.0)
@@ -1382,10 +1597,24 @@ func _process(delta: float) -> void:
 	_weapon_label.text = "%d · %s · %s" % [
 		w.index + 1, WeaponDefs.slot_label(w.def.slot), w.def.display_name]
 	var throw_slot: int = clampi(player.throw_slot, 0, Player.THROW_IDS.size() - 1)
-	_throwable_label.text = "%s ×%d" % [
-		String(Player.THROW_LABELS[throw_slot]),
-		GameState.item_count(String(Player.THROW_IDS[throw_slot])),
-	]
+	# 手持道具时这一行换成道具名（按 4 切进/切出），否则按模式显示手雷或支援标记弹。
+	var gear: Variant = player.get("equipment")
+	if gear != null and bool(gear.call("is_holding")):
+		var gear_id := String(gear.get("current_id"))
+		var gear_text := GearDefs.display_name(gear_id) if gear_id != "" else "道具"
+		_throwable_label.text = gear_text
+	elif player.throw_mode == Player.ThrowMode.SUPPORT_MARKER:
+		var marker := String(player.support_marker)
+		if marker == "":
+			_throwable_label.text = "—"
+		else:
+			_throwable_label.text = "%s ×%d" % [
+				GameState.support_name(marker), player.support_left_for(marker)]
+	else:
+		_throwable_label.text = "%s ×%d" % [
+			String(Player.THROW_LABELS[throw_slot]),
+			GameState.item_count(String(Player.THROW_IDS[throw_slot])),
+		]
 	_refresh_support_label()
 	if _fire_mode_icon != null:
 		_fire_mode_icon.visible = true
@@ -1458,7 +1687,10 @@ func _update_reticle(w: WeaponController) -> void:
 	# 镜片在屏幕上的直径（像素）：分划与刻度都要按它收放，所以提到分支外声明。
 	var lens_px := 120.0
 	if aiming and not Optics.is_iron(optic):
-		style = Optics.reticle_of(optic)
+		# 组合瞄具的每一档准星不同（3 倍档无分划、叠装切红点/密位），取当前档。
+		style = w.effective_reticle()
+		# 分划亮度按瞄具分档：微型红点最弱、筒式中、全息最强。
+		_reticle.modulate.a = w.effective_reticle_brightness()
 		# 所有光学分划（含热成像棱镜）都画在镜片的真实投影位置上：枪身因后坐/摆动
 		# 偏移时，分划跟着镜片一起动，不会出现"准星留在屏幕中心、镜片跑到一边"。
 		if is_scope:
@@ -1471,6 +1703,9 @@ func _update_reticle(w: WeaponController) -> void:
 			lens_px = lens_uv * screen_h * 2.0
 			lens_scale = clampf(lens_px / 120.0, 0.22, 1.30)
 		else:
+			# 1× 档没有画中画：准星画在当前档镜片的光轴投影上，枪身后坐/摆动时跟着镜片一起动。
+			# 组合瞄具的投影已经在 optic_screen_center() 里加上了该档的 sight_dy / dz，
+			# 所以翻盖全息、叠装红点都能直接用，不再需要写死屏幕中心。
 			center = w.optic_screen_center()
 	# 镜口半径要单独参与重绘判定：lens_scale 有 1.3 的上限，1.5 倍和 8 倍的
 	# lens_scale 都是 1.3，只看 lens_scale 的话换倍镜后密位长度不会更新，会溢出镜片。
@@ -1507,6 +1742,136 @@ func _set_scope_fill(on: bool) -> void:
 
 ## 射击模式图标：单发画 1 个子弹，连发画 3 个。
 ## 每个子弹是一个长方形弹壳加一个三角形弹头，不依赖贴图。
+## 血条三档变色：绿 → 黄 → 红。只在跨档时重建 StyleBox，避免每帧新建资源。
+func _update_health_visual(health: float) -> void:
+	var ratio := clampf(health / Player.MAX_HEALTH, 0.0, 1.0)
+	var tier := 0
+	if ratio < 0.3:
+		tier = 2
+	elif ratio < 0.6:
+		tier = 1
+	if tier == _health_tier:
+		return
+	_health_tier = tier
+	var color := HEALTH_COLOR_OK
+	if tier == 1:
+		color = HEALTH_COLOR_WARN
+	elif tier == 2:
+		color = HEALTH_COLOR_BAD
+	_health_bar.add_theme_stylebox_override("fill",
+		TacticalUIScript.make_box(color, color, 0, 0, 0, 0))
+	_health_label.add_theme_color_override("font_color",
+		color if tier > 0 else Color(1, 1, 1, 1))
+
+
+## 伤情图标：骨折 / 流血 / 疼痛 / 手脚伤 / 体力见底，各自一个自绘小图形。
+func _update_status_icons(p: Player) -> void:
+	if _status_icons == null:
+		return
+	var limb := maxf(p.limb_severity(p.limb_arm), p.limb_severity(p.limb_leg))
+	_status_icons.set_status(
+		p.fracture, p.bleeding, p.pain > 50.0, limb > 0.35, p.stamina < 30.0)
+
+
+## 血条上方的伤情图标行：纯 _draw 画，不依赖字体与贴图，没有状态就不占位。
+class StatusIconRow extends Control:
+	const ICON := 20.0
+	const GAP := 6.0
+	const BONE := Color(0.92, 0.92, 0.92, 0.95)
+	const BLOOD := Color(0.88, 0.24, 0.22, 0.95)
+	const PAIN := Color(0.93, 0.76, 0.20, 0.95)
+	const BAND := Color(0.90, 0.90, 0.90, 0.95)
+	const STAMINA := Color(0.62, 0.62, 0.62, 0.95)
+	const SHADOW := Color(0, 0, 0, 0.6)
+
+	var fracture := false
+	var bleeding := false
+	var pain := false
+	var limb_hurt := false
+	var tired := false
+
+	func set_status(f: bool, b: bool, p: bool, l: bool, t: bool) -> void:
+		if f == fracture and b == bleeding and p == pain \
+				and l == limb_hurt and t == tired:
+			return
+		fracture = f
+		bleeding = b
+		pain = p
+		limb_hurt = l
+		tired = t
+		queue_redraw()
+
+	func _draw() -> void:
+		var x := 0.0
+		var y := (size.y - ICON) * 0.5
+		if fracture:
+			_draw_fracture(Vector2(x, y))
+			x += ICON + GAP
+		if bleeding:
+			_draw_bleeding(Vector2(x, y))
+			x += ICON + GAP
+		if pain:
+			_draw_pain(Vector2(x, y))
+			x += ICON + GAP
+		if limb_hurt:
+			_draw_band(Vector2(x, y))
+			x += ICON + GAP
+		if tired:
+			_draw_tired(Vector2(x, y))
+
+	## 断骨：两截骨头水平错开，断口一眼能看出是断的。
+	func _draw_fracture(o: Vector2) -> void:
+		for pass_index in 2:
+			var off := Vector2(1.0, 1.0) if pass_index == 0 else Vector2.ZERO
+			var ink := SHADOW if pass_index == 0 else BONE
+			draw_line(o + Vector2(2.0, 7.0) + off, o + Vector2(9.0, 7.0) + off, ink, 3.6)
+			draw_circle(o + Vector2(2.0, 7.0) + off, 2.4, ink)
+			draw_circle(o + Vector2(9.0, 7.0) + off, 2.4, ink)
+			draw_line(o + Vector2(11.0, 14.0) + off, o + Vector2(18.0, 14.0) + off, ink, 3.6)
+			draw_circle(o + Vector2(11.0, 14.0) + off, 2.4, ink)
+			draw_circle(o + Vector2(18.0, 14.0) + off, 2.4, ink)
+
+	## 流血：血滴，圆头加尖顶。
+	func _draw_bleeding(o: Vector2) -> void:
+		for pass_index in 2:
+			var off := Vector2(1.0, 1.0) if pass_index == 0 else Vector2.ZERO
+			var ink := SHADOW if pass_index == 0 else BLOOD
+			var c := o + Vector2(10.0, 12.0) + off
+			draw_circle(c, 5.0, ink)
+			draw_colored_polygon(PackedVector2Array([
+				c + Vector2(-4.4, -2.6), c + Vector2(0.0, -11.0),
+				c + Vector2(4.4, -2.6)]), ink)
+
+	## 疼痛：闪电。
+	func _draw_pain(o: Vector2) -> void:
+		for pass_index in 2:
+			var off := Vector2(1.0, 1.0) if pass_index == 0 else Vector2.ZERO
+			var ink := SHADOW if pass_index == 0 else PAIN
+			draw_colored_polygon(PackedVector2Array([
+				o + Vector2(12.0, 0.0) + off, o + Vector2(4.0, 10.5) + off,
+				o + Vector2(9.0, 10.5) + off, o + Vector2(6.0, 20.0) + off,
+				o + Vector2(16.0, 8.5) + off, o + Vector2(10.5, 8.5) + off]), ink)
+
+	## 手脚伤：绷带十字。
+	func _draw_band(o: Vector2) -> void:
+		for pass_index in 2:
+			var off := Vector2(1.0, 1.0) if pass_index == 0 else Vector2.ZERO
+			var ink := SHADOW if pass_index == 0 else BAND
+			draw_line(o + Vector2(10.0, 3.0) + off, o + Vector2(10.0, 17.0) + off, ink, 5.0)
+			draw_line(o + Vector2(3.0, 10.0) + off, o + Vector2(17.0, 10.0) + off, ink, 5.0)
+
+	## 体力见底：三条递减的横杠，最短的一条带斜杠。
+	func _draw_tired(o: Vector2) -> void:
+		for pass_index in 2:
+			var off := Vector2(1.0, 1.0) if pass_index == 0 else Vector2.ZERO
+			var ink := SHADOW if pass_index == 0 else STAMINA
+			for i in 3:
+				var w := 18.0 - float(i) * 4.0
+				draw_line(o + Vector2(1.0, 4.0 + float(i) * 6.0) + off,
+					o + Vector2(1.0 + w, 4.0 + float(i) * 6.0) + off, ink, 3.0)
+			draw_line(o + Vector2(2.0, 17.0) + off, o + Vector2(18.0, 3.0) + off, ink, 2.0)
+
+
 class FireModeIcon extends Control:
 	var auto_mode := false
 
@@ -1801,12 +2166,18 @@ class ReticleCanvas extends Control:
 				draw_line(c - Vector2(16.0, 0.0), c + Vector2(16.0, 0.0), RED, 3.0, true)
 				draw_line(c - Vector2(0.0, 16.0), c + Vector2(0.0, 16.0), RED, 3.0, true)
 			"chevron_dots":
-				# ACOG 式分划：顶点即瞄点，两臂向下外张成 ▲；下方三个等距点做 BDC 落点。
-				# 光纤/氚点亮的准星是唯一亮点，所以整组只用一个红色，不加深色底衬。
+				# 2 倍棱镜：红 V 瞄点 + 下面三条横杠，按真实密位排（每 10 mil 一道），
+				# 纯红无黑描边（用户要求去掉黑线），靠亮度分档保证亮天空下仍然可见。
 				draw_line(c, c + Vector2(-11.0, 13.0), RED, 3.0, true)
 				draw_line(c, c + Vector2(11.0, 13.0), RED, 3.0, true)
+				var step_px: float = 10.0 * mil_scale if mil_scale > 0.0 else 14.0
+				var f: Font = ThemeDB.fallback_font
 				for k in 3:
-					draw_circle(c + Vector2(0.0, 26.0 + 13.0 * float(k)), 2.3, RED)
+					var y: float = c.y + 22.0 + step_px * float(k)
+					draw_line(Vector2(c.x - 5.5, y), Vector2(c.x + 5.5, y), RED, 2.0, true)
+					# 右侧小小的红色序号（1/2/3），不描边，跟着分划亮度一起走。
+					draw_string(f, Vector2(c.x + 8.5, y + 3.0), str(k + 1),
+						HORIZONTAL_ALIGNMENT_LEFT, -1, 9, RED)
 			"hot_cross":
 				# 热成像棱镜：白热画面从纯黑到过曝都有，单色分划总有一段看不见，
 				# 所以用「黑底 + 白线」双层描边；四段线在中心留出 8px 缺口形成空十，
@@ -1864,32 +2235,28 @@ class ReticleCanvas extends Control:
 				# 竖直轴：每 mil 一根横杠，5 mil 整数倍加长并在右侧标数字 ——
 				# 竖直方向读数用来算落点/弹道下坠与对移动目标的提前量。
 				var marks: Array = []
-				var dots: Array = []
+				var hmarks: Array = []
 				var k: float = first
 				while k <= span_mil:
 					var off: float = k * mil
 					var major: bool = int(round(k)) % 5 == 0
-					var half: float = 7.0 if major else 3.2
+					var half: float = 7.0 if major else 3.0
+					# 竖直轴：横杠，用来读高低（弹道下坠 / 目标高度）。
 					segs.append([c + Vector2(-half, off), c + Vector2(half, off)])
 					segs.append([c + Vector2(-half, -off), c + Vector2(half, -off)])
+					# 水平轴：逐 mil 竖杠，和竖直轴同一间距，风偏才能照着刻度读。
+					# 旧版只画 5 mil 的长杠、其余是点，左右各只有两根杠，量不了提前量。
+					segs.append([c + Vector2(off, -half), c + Vector2(off, half)])
+					segs.append([c + Vector2(-off, -half), c + Vector2(-off, half)])
 					if major:
-						# 水平轴 5 mil 用竖杠，其余用点：一排 15 根短竖线会糊成梳子。
-						segs.append([c + Vector2(off, -half), c + Vector2(off, half)])
-						segs.append([c + Vector2(-off, -half), c + Vector2(-off, half)])
 						marks.append([off, int(round(k))])
-					else:
-						dots.append(c + Vector2(off, 0.0))
-						dots.append(c + Vector2(-off, 0.0))
+						hmarks.append([off, int(round(k))])
 					k += step
 				var halo := Color(0.86, 0.88, 0.83, 0.42)
 				for s: Array in segs:
-					draw_line(s[0] as Vector2, s[1] as Vector2, halo, 2.6, true)
+					draw_line(s[0] as Vector2, s[1] as Vector2, halo, 3.0, true)
 				for s: Array in segs:
-					draw_line(s[0] as Vector2, s[1] as Vector2, INK, 1.1, true)
-				for dot: Vector2 in dots:
-					draw_circle(dot, 1.9, halo)
-				for dot: Vector2 in dots:
-					draw_circle(dot, 1.1, INK)
+					draw_line(s[0] as Vector2, s[1] as Vector2, INK, 1.4, true)
 				# 5 mil 整数倍标数字：白字 + 右下 1px 黑影，亮天空与暗墙前都能读。
 				var font: Font = ThemeDB.fallback_font
 				for m: Array in marks:
@@ -1897,6 +2264,16 @@ class ReticleCanvas extends Control:
 					var label := str(m[1])
 					for sign_y: float in [-1.0, 1.0]:
 						var at: Vector2 = c + Vector2(9.5, off * sign_y + 4.0)
+						draw_string(font, at + Vector2(1.0, 1.0), label,
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, INK)
+						draw_string(font, at, label,
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.94, 0.95, 0.90, 0.95))
+				# 水平轴数字放在横线下方，左右各标一次：风偏往哪边偏、偏几格都能直接读。
+				for m: Array in hmarks:
+					var off: float = float(m[0])
+					var label := str(m[1])
+					for sign_x: float in [-1.0, 1.0]:
+						var at: Vector2 = c + Vector2(off * sign_x - 3.2, 14.0)
 						draw_string(font, at + Vector2(1.0, 1.0), label,
 							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, INK)
 						draw_string(font, at, label,
@@ -2154,44 +2531,31 @@ class EffectsCanvas extends Control:
 				Color(color.r, color.g, color.b, alpha), false, band)
 
 
-## 投掷一行：当前模式 + 种类 + 余量 + 冷却/前摇。
-## 优先级：前摇倒计时 > 冷却倒计时 > 余量；支援池空就明说"未拥有标记弹"。
+## 投掷一行：只写模式与状态，不写解释句。
 func _refresh_support_label() -> void:
 	if _support_label == null or player == null:
 		return
-	# V 键切换的两套投掷池：文案带上当前模式，玩家一眼知道手里是哪一套。
 	var support_mode: bool = player.throw_mode == Player.ThrowMode.SUPPORT_MARKER
 	var kind := String(player.support_marker)
 	if not support_mode:
-		var slot: int = clampi(player.throw_slot, 0, Player.THROW_IDS.size() - 1)
-		_support_label.text = "手雷模式 · %s" % String(Player.THROW_LABELS[slot])
+		_support_label.text = "手雷"
 		_support_label.add_theme_color_override("font_color", Color(0.72, 0.70, 0.58))
 		return
 	if kind == "":
-		_support_label.text = "支援模式 · 未拥有标记弹"
+		_support_label.text = "支援"
 		_support_label.add_theme_color_override("font_color", Color(0.55, 0.56, 0.52))
 		return
-	var title := GameState.support_name(kind)
-	var left := player.support_left()
-	var support_kind := Support.kind_of_marker(kind)
-	var lead := Support.lead_left(support_kind)
+	var lead := Support.lead_left(Support.kind_of_marker(kind))
 	var cd := player.support_cooldown_left()
-	# 本局呼叫次数（每小局限次）：标记弹余量和支援次数是两回事，一起显示玩家才看得懂。
-	var round_left: int = Support.uses_left(support_kind)
-	var round_max: int = Support.uses_max(support_kind)
+	# 带上弹种名与剩余枚数：只写"支援"的话，投掷行看不出手里是哪一型标记弹。
+	var name := String(GameState.support_name(kind))
+	var left := player.support_left_for(kind)
 	if lead > 0.05:
-		_support_label.text = "支援模式 · %s · 引导中 %.1fs" % [title, lead]
+		_support_label.text = "支援 %s · 引导 %.1fs" % [name, lead]
 		_support_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.35))
-	elif left <= 0:
-		_support_label.text = "支援模式 · %s · 标记弹已用尽" % title
-		_support_label.add_theme_color_override("font_color", Color(0.60, 0.45, 0.42))
-	elif round_left <= 0:
-		# 弹还有、次数没了：扔出去也只会响一声被拒，先在这里说清楚。
-		_support_label.text = "支援模式 · %s ×%d · 本局已用完 %d/%d" % [title, left, round_max, round_max]
-		_support_label.add_theme_color_override("font_color", Color(0.60, 0.45, 0.42))
 	elif cd > 0.05:
-		_support_label.text = "支援模式 · %s ×%d · 本局 %d/%d · 冷却 %.0fs" % [title, left, round_left, round_max, cd]
+		_support_label.text = "支援 %s ×%d · 冷却 %.0fs" % [name, left, cd]
 		_support_label.add_theme_color_override("font_color", Color(0.72, 0.70, 0.58))
 	else:
-		_support_label.text = "支援模式 · %s ×%d · 本局 %d/%d · 可用" % [title, left, round_left, round_max]
+		_support_label.text = "支援 %s ×%d" % [name, left]
 		_support_label.add_theme_color_override("font_color", Color(0.90, 0.78, 0.52))

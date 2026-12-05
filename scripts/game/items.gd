@@ -63,14 +63,18 @@ const ATTACHMENTS := [
 		"desc": "制式镜筒红点，光点清晰，适合作战距离内的快速瞄准。"},
 	{"id": "holo_sq", "name": "EOTech EXPS3 全息", "slot": "optic", "price": 620,
 		"desc": "方形全息分划，镜体较重但据枪更稳。"},
-	{"id": "prism2x", "name": "Trijicon ACOG 1.5x 棱镜", "slot": "optic", "price": 760,
-		"desc": "1.5 倍定倍棱镜，中近距离索敌与精度兼顾。"},
+	{"id": "prism2x", "name": "Trijicon ACOG 2x 棱镜", "slot": "optic", "price": 760,
+		"desc": "2 倍定倍棱镜，中近距离索敌与精度兼顾。"},
 	{"id": "scope4x", "name": "Trijicon ACOG TA31 4x", "slot": "optic", "price": 980,
 		"desc": "四倍战术镜，中远距离射击专用，近战视野很窄。"},
 	{"id": "prism_thermal", "name": "FLIR 热成像棱镜", "slot": "optic", "price": 1480,
 		"desc": "白热画中画棱镜，隔着烟雾和暗处也能把热源挑出来。"},
 	{"id": "scope6x", "name": "Vortex Razor HD Gen III 8x", "slot": "optic", "price": 1480,
 		"desc": "八倍密位分划镜，大图远段（150 米外）专用，举镜最慢。"},
+	{"id": "flip_1_3", "name": "Sig Sauer ROMEO8T + Juliet3 3×", "slot": "optic", "price": 1580,
+		"desc": "全息 + 3 倍翻转：开镜滚轮翻起/放倒放大镜，3 倍档不叠准星。"},
+	{"id": "stack_1_6", "name": "Aimpoint COMPM4 + 4× 叠装", "slot": "optic", "price": 1980,
+		"desc": "上面筒状红点、下面 4 倍镜；开镜滚轮切换两套光路。"},
 
 	# ---- 握把（削弱幅度调小：握把只做锦上添花，不再一装就质变） ----
 	{"id": "none", "name": "无", "slot": "grip", "price": 0,
@@ -722,13 +726,18 @@ static func is_mask(id: String) -> bool:
 
 ## 胸挂：决定能带几个弹匣。旧 rig_light / rig_heavy 的 id 继续沿用。
 ## weight 计入总负重：满载弹匣袋的重型胸挂会拖慢移动和体力回复。
+## ergo_penalty：胸挂越厚越挡抬手，直接扣人机功效（见 Loadout.ergo_penalty）。
+## max_medical 按「占位格」算：无胸挂 8 / 轻型 16 / 重型 28，够塞下两三样常用的医疗物资。
 const RIGS := [
-	{"id": "rig_none", "name": "无胸挂", "max_magazines": 2, "max_throwables": 2, "weight": 0.3, "price": 0,
-		"desc": "只带两个弹匣、两枚投掷物。"},
-	{"id": "rig_light", "name": "轻型胸挂", "max_magazines": 4, "max_throwables": 4, "weight": 0.9, "price": 500,
-		"desc": "四个弹匣位、四枚投掷物，机动性好。"},
-	{"id": "rig_heavy", "name": "重型胸挂", "max_magazines": 8, "max_throwables": 8, "weight": 2.0, "price": 1100,
-		"desc": "八个弹匣位、八枚投掷物，能长时间作战。"},
+	{"id": "rig_none", "name": "无胸挂", "max_magazines": 2, "max_throwables": 2, "max_medical": 8, "weight": 0.3, "price": 0,
+		"ergo_penalty": 0.0,
+		"desc": "两个弹匣位、两枚投掷物，医疗格位只有 8 格。"},
+	{"id": "rig_light", "name": "轻型胸挂", "max_magazines": 4, "max_throwables": 4, "max_medical": 16, "weight": 0.9, "price": 500,
+		"ergo_penalty": 0.03,
+		"desc": "四个弹匣位、四枚投掷物、16 格医疗位，机动性好。"},
+	{"id": "rig_heavy", "name": "重型胸挂", "max_magazines": 8, "max_throwables": 8, "max_medical": 28, "weight": 2.0, "price": 1100,
+		"ergo_penalty": 0.10,
+		"desc": "八个弹匣位、八枚投掷物、28 格医疗位，能长时间作战，代价是抬手更钝。"},
 ]
 
 
@@ -967,50 +976,54 @@ static func helmet_legacy_level(id: String) -> int:
 # ---------------------------------------------------------------- 消耗品
 
 const CONSUMABLES := [
-	{"id": "medkit", "name": "IFAK 单兵急救包", "price": 350, "stack_max": 6,
+	{"id": "medkit", "name": "IFAK 单兵急救包", "price": 350, "stack_max": 6, "carry_size": 3, "weight": 0.35,
 		"heal": 50, "stop_bleed": true, "fix_fracture": true, "stop_pain": true,
 		"limb_heal": true,
 		"use_time": 4.0,
 		"desc": "回复 50 点生命，同时止血、止痛、固定骨折，手腿肢体血直接回满。"},
-	{"id": "bandage", "name": "压缩绷带", "price": 120, "stack_max": 8,
+	{"id": "bandage", "name": "压缩绷带", "price": 120, "stack_max": 8, "carry_size": 1, "weight": 0.12,
 		"heal": 15, "stop_bleed": true, "bleed_stop_ratio": 0.35,
 		"limb_heal_amount": 20.0,
 		"use_time": 2.0,
 		"desc": "压住伤口、回复 15 点生命，手和腿的肢体血各回 20；一次只能压住少量失血。"},
-	{"id": "hemostatic", "name": "止血粉", "price": 180, "stack_max": 6,
+	{"id": "hemostatic", "name": "止血粉", "price": 180, "stack_max": 6, "carry_size": 1, "weight": 0.10,
 		"stop_bleed": true, "bleed_stop_ratio": 1.0,
 		"use_time": 2.8,
 		"desc": "彻底止住流血，不回血；需要撒满伤口，耗时比绷带长。"},
-	{"id": "tourniquet", "name": "止血带", "price": 140, "stack_max": 4,
+	{"id": "tourniquet", "name": "止血带", "price": 140, "stack_max": 4, "carry_size": 1, "weight": 0.10,
 		"stop_bleed": true, "bleed_stop_ratio": 1.0,
 		"limb_lock": 4.0,
 		"use_time": 5.2,
 		"desc": "扎紧后彻底止血，但止血带会锁住肢体 4 秒：这段时间不能开火、不能冲刺，移速略降。"},
-	{"id": "morphine", "name": "吗啡", "price": 260, "stack_max": 4,
+	{"id": "morphine", "name": "吗啡", "price": 260, "stack_max": 4, "carry_size": 1, "weight": 0.12,
 		"pain_block": 7.0, "morphine": true,
 		"use_time": 2.0,
 		"desc": "7 秒内完全不觉疼痛、不再吃疼痛抖动。40 分钟内打到第 3 支会心动过速，随后直接倒地。"},
-	{"id": "bloodbag", "name": "血袋", "price": 420, "stack_max": 2,
+	{"id": "bloodbag", "name": "血袋", "price": 420, "stack_max": 2, "carry_size": 4, "weight": 1.20,
 		"blood": 1600,
 		"use_time": 8.0,
 		"desc": "静脉回输 1600cc 血容量，不回 HP；输血要挂满 8 秒，中途移动或中弹会中断。"},
-	{"id": "painkiller", "name": "止痛药", "price": 90, "stack_max": 6,
+	{"id": "painkiller", "name": "止痛药", "price": 90, "stack_max": 6, "carry_size": 1, "weight": 0.08,
 		"heal": 5, "stop_pain": true,
 		"use_time": 1.0,
 		"desc": "压住疼痛带来的抖动和喘息，不治伤。"},
-	{"id": "splint", "name": "夹板", "price": 150, "stack_max": 4,
+	{"id": "splint", "name": "夹板", "price": 150, "stack_max": 4, "carry_size": 2, "weight": 0.30,
 		"fix_fracture": true, "splint_recovery": 7.0,
 		"use_time": 5.0,
 		"desc": "固定骨折的腿部，恢复正常的移动和脚步；刚绑好还有 7 秒腿发麻，移速略降且不能冲刺。"},
-	{"id": "adrenaline", "name": "肾上腺素", "price": 220, "stack_max": 4,
+	{"id": "adrenaline", "name": "肾上腺素", "price": 220, "stack_max": 4, "carry_size": 1, "weight": 0.10,
 		"adrenaline": true,
 		"use_time": 1.5,
 		"desc": "15 秒内小幅提升移动速度且不消耗体力；药效结束后体力立刻清零。"},
-	{"id": "grenade", "name": "M67 破片手雷", "price": 250, "stack_max": 4,
-		"desc": "延时破片手雷。"},
-	{"id": "smoke", "name": "M18 烟雾弹", "price": 180, "stack_max": 4,
-		"desc": "投掷后生成遮蔽烟幕。"},
-	{"id": "defibrillator", "name": "心脏起搏器", "price": 900, "stack_max": 1,
+	{"id": "grenade", "name": "M67 破片手雷", "price": 250, "stack_max": 4, "weight": 0.40,
+		"desc": "延时破片手雷。金属弹体压手，带满四颗明显变沉。"},
+	{"id": "smoke", "name": "M18 烟雾弹", "price": 180, "stack_max": 4, "weight": 0.50,
+		"desc": "投掷后生成遮蔽烟幕。弹体比手雷更长更重。"},
+	{"id": "flash", "name": "M84 闪光弹", "price": 200, "stack_max": 4, "weight": 0.23,
+		"desc": "爆炸瞬间致盲近距离目标，不致命，适合破门后先扔一颗。"},
+	{"id": "impact", "name": "M68 碰炸手雷", "price": 300, "stack_max": 4, "weight": 0.44,
+		"desc": "撞地即炸，几乎没有反应时间；扔进掩体比延时雷更稳妥。"},
+	{"id": "defibrillator", "name": "心脏起搏器", "price": 900, "stack_max": 1, "carry_size": 3, "weight": 0.90,
 		"revive": true,
 		"desc": "只能在倒地时用：给心脏送一次电把自己拉回来。六十秒冷却，每局三次。"},
 ]
@@ -1385,4 +1398,9 @@ static func item(id: String) -> Dictionary:
 	var mi := mission_item(id)
 	if not mi.is_empty():
 		return mi
+	# 手持道具与部署物（盾牌/断线钳/测距仪、地雷/铁丝网/摄像头）走 GearDefs，
+	# 让背包、丢弃物、商店共用同一套查询，不用到处加 if。
+	var computed := GearDefs.def(id)
+	if not computed.is_empty():
+		return computed
 	return {}

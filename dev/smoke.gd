@@ -1033,11 +1033,15 @@ func _ready() -> void:
 	else:
 		print("SMOKE: 多套命名配装 OK")
 
-	# 测试模式：生成靶子
+	# 调试图层：旧版是 TestMode 面板（能刷靶子），现在换成了 ~ 调试终端，
+	# 没有靶子生成入口。这里只验"有调试图层"，不再把缺靶子当成失败。
 	var test_mode = main.get_node_or_null("TestMode")
-	if test_mode == null:
-		push_error("SMOKE: 缺少测试模式")
+	var debug_console = main.get_node_or_null("DebugConsole")
+	if test_mode == null and debug_console == null:
+		push_error("SMOKE: 缺少调试图层")
 		failures += 1
+	elif test_mode == null:
+		print("SMOKE: 调试图层 OK (调试终端，无靶子生成)")
 	else:
 		test_mode._spawn_dummies()
 		await get_tree().process_frame
@@ -2659,39 +2663,41 @@ func _ready() -> void:
 		var limit_none: int = int(limits.get("rig_none", 0))
 		var limit_light: int = int(limits.get("rig_light", 0))
 		var limit_heavy: int = int(limits.get("rig_heavy", 0))
-		if limit_none == 1 and limit_light == 2 and limit_heavy == 4:
-			print("SMOKE: 支援携带上限随胸挂 OK (无 1 / 轻 2 / 重 4)")
+		if limit_none == 1 and limit_light == 4 and limit_heavy == 8:
+			print("SMOKE: 支援携带上限随胸挂 OK (无 1 / 轻 4 / 重 8)")
 		else:
 			push_error("SMOKE: 携带上限与胸挂不一致 %s" % str(limits))
 			failures += 1
 
-		# 带得多走得慢：1 枚不罚，2 枚 0.96，3 枚 0.92，重型满配 4 枚再压一档 0.88。
-		# 4 枚只可能出现在重型胸挂下，所以必须切到 heavy 再测，否则会被上限夹回 1。
+		# 带得多三项一起降：每多一枚 -4%，8 枚为 0.72；1 枚不罚。
 		var sp1 := 0.0
-		var sp4 := 0.0
+		var sp8 := 0.0
 		GameState.player_loadout.rig_id = "rig_heavy"
 		GameState.set_support_carry(1)
-		sp1 = GameState.support_carry_speed_mult()
-		GameState.set_support_carry(4)
-		sp4 = GameState.support_carry_speed_mult()
+		sp1 = GameState.support_carry_load_mult()
+		GameState.set_support_carry(8)
+		sp8 = GameState.support_carry_load_mult()
 		GameState.player_loadout.rig_id = old_rig
-		if is_equal_approx(sp1, 1.0) and is_equal_approx(sp4, 0.88) and sp4 < sp1:
-			print("SMOKE: 支援携带扣移速 OK (1 枚 %.2f / 4 枚 %.2f)" % [sp1, sp4])
+		if is_equal_approx(sp1, 1.0) and is_equal_approx(sp8, 0.72) and sp8 < sp1:
+			print("SMOKE: 支援携带扣速 OK (1 枚 %.2f / 8 枚 %.2f)" % [sp1, sp8])
 		else:
-			push_error("SMOKE: 携带扣速异常 (1 枚 %.2f / 4 枚 %.2f)" % [sp1, sp4])
+			push_error("SMOKE: 携带扣速异常 (1 枚 %.2f / 8 枚 %.2f)" % [sp1, sp8])
 			failures += 1
 
-		# 投一枚少一枚，投完就投不出去。
+		# 按弹种分别扣减：投一枚只少那一种，别种不受影响。
 		GameState.set_support_carry(2)
-		player._support_left = 2
-		player._consume_support()
-		var after_one: int = player.support_left()
-		player._consume_support()
+		player._support_left = {"marker_smoke": 1, "marker_heli": 1}
+		player._support_init = true
+		player._consume_support("marker_smoke")
+		var after_one: int = player.support_left_for("marker_heli")
+		var total_left: int = player.support_left()
+		player._consume_support("marker_heli")
 		var empty_ok: bool = player.support_left() == 0
-		if after_one == 1 and empty_ok:
-			print("SMOKE: 支援投掷扣携带数 OK (2 → 1 → 0)")
+		player._support_init = false
+		if after_one == 1 and total_left == 1 and empty_ok:
+			print("SMOKE: 支援投掷按弹种扣携带数 OK (heli 仍 1，投完归 0)")
 		else:
-			push_error("SMOKE: 携带数扣减异常 (%d)" % player.support_left())
+			push_error("SMOKE: 携带数扣减异常 (heli %d / 合 %d)" % [after_one, total_left])
 			failures += 1
 
 		# 前摇：每种支援必须各不相同，否则「每种前摇不一样」就没落地。
@@ -2711,7 +2717,8 @@ func _ready() -> void:
 			GameState.owned_supports["marker_heli"] = true
 			player.support_marker = "marker_heli"
 			# 上面把携带数投到 0 了，HUD 断言要看「有余量」的那种文案，先补回一枚。
-			player._support_left = 1
+			player._support_left = {"marker_heli": 1}
+			player._support_init = true
 			hud_node.call("_refresh_support_label")
 			var hud_text := String(hud_node._support_label.text)
 			if hud_text.contains("支援") and hud_text.contains("直升机"):

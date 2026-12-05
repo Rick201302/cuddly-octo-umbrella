@@ -1,0 +1,165 @@
+Godot Engine v4.7.2.stable.steam.ed1daf0bf - https://godotengine.org
+
+RUINED: seed=-3953112120260730098
+LEVEL: 窗扇 282 扇（1 个 MultiMesh）
+LEVEL: bake 663 ms polys=7785 verts=6341
+RUINED: seed=-3953112120260730098 buildings=24 static_boxes=1644 cover=192 enemy_spawns=36 pvp_spawns=6
+SMOKE: 手电/激光输入动作 OK（heal 已移除）
+SMOKE: 导航多边形=7785 顶点=6341 掩体点=192
+SMOKE: 地图尺寸 130×180 OK
+SMOKE: 敌人出生最近 46.8 米 OK
+SMOKE: 敌人=8 存活=8
+SMOKE: 兵种={ "commander": 1, "rifleman": 4, "rusher": 1, "sniper": 1, "grenadier": 1 }
+SMOKE: 玩家位置=(0.0, 0.10205, 80.0)
+SMOKE: 路缘自动登步 OK (y=0.25)
+SMOKE: 武器=3 当前=M4A1
+SMOKE: 合成音效=43 实录音效组=29
+SMOKE: 真实喘气/子弹掠空音效 OK
+SMOKE: PVP 躯干/头部护甲判定 OK
+SMOKE: 插板耐久归零 OK
+SMOKE: 面罩挡弹与 2 级裂痕 OK
+SMOKE: 护甲挡弹 OK (普通 50% / 穿甲 25%)
+SMOKE: 弹药倍率 OK (达姆 1.4x)
+SMOKE: 霰弹枪逐发装填 OK (按一次 +1 发)
+SMOKE: 霰弹备弹丢弃/拾回 OK (28 发)
+SMOKE: 霰弹不额外带散装弹 OK (步枪上限 160 发)
+SMOKE: 弹匣换弹与装卸 OK
+SMOKE: 弹匣存档往返 OK
+SMOKE: 读档恢复弹匣 OK
+SMOKE: 部署清理散装弹 OK
+SMOKE: 射击模式切换 OK
+SMOKE: AW50 12.99mm / 175 伤害、12.99标准弹、MK14 20 发 OK
+SMOKE: 口径基础伤害 OK (5.56=45 / 12.99=175)
+SMOKE: M14 可连发 / 射速表 OK
+SMOKE: M14 抬枪 3.60° / 价格 ¥6200 OK
+SMOKE: FN FAL 数值 OK (伤害 120 / 抬枪 3.81° / 20 发 / ¥6600)
+SMOKE: FN FAL 模型 OK
+SMOKE: 弹匣容量 OK (M4A1 30/20/35/45/60, MK14 20/10/25/30/40)
+SMOKE: 配件枪型兼容 OK (霰弹枪无 mag / 栓动无扩容)
+SMOKE: 霰弹枪 8 挡备弹 OK (56 发)
+SMOKE: 部署费显示口径 OK (M4A1 ¥330 / M14 ¥620)
+SMOKE: 枪管配件购买与装备 OK
+SMOKE: GOAP 规划 OK (seek_cover -> attack)
+SMOKE: 部位伤害 OK (头部 25)
+SMOKE: 腿部伤害扣掣肢血 OK (46.5)
+SMOKE: 医疗走条后结算 OK (hp 60 -> 75)
+SMOKE: 受击打断治疗 OK
+SMOKE: H 医疗菜单已移除 OK
+SMOKE: 背包打开不暂停 OK
+SMOKE: 背包点击医疗物品 OK
+SMOKE: 医疗品打断保留 / 完成扣除 OK
+SMOKE: 医疗物资部署计费 OK (急救包 ¥350/个)
+SMOKE: 止血粉 OK (2.8 秒全止 / 绷带部分止血)
+SMOKE: 隐藏血容量失血 OK (110 cc/秒)
+SMOKE: 肾上腺素 OK (15 秒加速 / 免体力 / 结束清空)
+SMOKE: 玩家压制 OK
+SMOKE: AI 压制撤退 OK
+SMOKE: 走路不消耗体力 OK
+SMOKE: 冲刺消耗体力 OK (60.0 -> 42.0)
+SMOKE: 冲刺可消耗到 0 OK
+SMOKE: 站定回复体力 OK (60.0 -> 69.9)
+SMOKE: 烟幕遮断 OK (density=1.00)
+SMOKE: 部署扣费 OK (花费 2080)
+SMOKE: 资金不足无法部署 OK
+SMOKE: 闪光致盲 OK
+SMOKE: AI 手雷规避 OK
+SMOKE: 中弹即脱离巡逻 OK (state=1)
+SMOKE: 人机换弹与掩护 OK (弹匣 30)
+SMOKE: 设备购买 OK (热成像 ¥9000)
+SMOKE: 配装保存读取 OK
+SMOKE: 多套命名配装 OK
+SMOKE: 测试模式 OK (靶子 5)
+SMOKE: 暂停菜单 OK
+SMOKE: 手雷投掷 OK
+SMOKE: 碰炸雷与投掷物显示 OK
+SMOKE: 碰炸引信 OK
+SMOKE: 鼠标视角 OK (-0.2200)
+SMOKE: 有位置的敌人=8
+SMOKE: 指挥命令 OK (8 人)
+SMOKE: 指挥链断开 OK
+SMOKE: 战后敌人 see=false action=investigate state=1
+SMOKE: 战后敌人仍可交战 OK (action=investigate)
+SMOKE: 上楼轨迹 y=1.91 pos=(-49.6,65.3) vy=-1.6 floor=false lift=(-53.6735, 3.010205, 61.33554) ; y=1.87 pos=(-49.6,65.3) vy=-1.9 floor=false lift=(-53.6735, 3.010205, 61.33554) ; y=1.79 pos=(-49.2,65.3) vy=2.6 floor=false lift=(-45.22304, 3.6, 65.93491) ; y=1.69 pos=(-49.6,65.3) vy=-3.5 floor=false lift=(-45.22304, 3.6, 65.93491) ; y=1.86 pos=(-49.1,65.3) vy=2.2 floor=false lift=(-53.6735, 3.010205, 61.33554) | action=attack_open state=2
+SMOKE: 上楼轨迹 y=2.80 pos=(-46.1,-84.8) vy=2.5 floor=false lift=(-51.84563, 3.010205, -81.68089) ; y=3.04 pos=(-49.5,-82.8) vy=-1.2 floor=false lift=(-51.84563, 3.040041, -81.68089) ; y=3.09 pos=(-51.0,-81.7) vy=0.3 floor=false lift=(-51.84563, 3.09, -81.68089) ; y=3.02 pos=(-51.0,-81.7) vy=-1.5 floor=false lift=(-51.84563, 3.015, -81.68089) ; y=3.09 pos=(-51.0,-81.7) vy=0.3 floor=false lift=(-51.84563, 3.090316, -81.68089) | action=attack_open state=2
+SMOKE: AI 上楼 OK (y=3.1)
+SMOKE: 上楼导航连通 19/24 栋
+SMOKE: 导航可通二楼 OK
+SMOKE: 楼梯可上二楼 OK
+SMOKE: 空投首箱低档 OK（至少 1 枪 1 镜 / 两口径各 60 发 / 无夜视无进阶弹）
+SMOKE: 空投后期解锁 OK（夜视仪 1 件 / 贵枪 6600）
+SMOKE: 空投落地散落 OK (新增 9 件 / 清单 9 条)
+SMOKE: 掉落背心拾取 OK (插板 4)
+SMOKE: 敌人掉落枪弹 OK (akm + 60 发)
+SMOKE: 满配捡枪替换 OK (槽位 1)
+SMOKE: 头盔遮挡分布 OK (钢盔仅上下 / 高切 0.04 / 低切 0.16 / 全罩 0.28)
+SMOKE: 空投时间档递进 OK (60 / 90 / 120 发)
+SMOKE: 空投物资价值封顶 OK（高 7000 / 低 4800）
+SMOKE: 无限资金 OK
+SMOKE: HUD 重复绑定 OK
+SMOKE: HP 显示 / 隐藏血容量 OK (5000 cc)
+SMOKE: 阵亡爆装备 OK (5 -> 21 件)
+SMOKE: 激光并入配件 OK
+SMOKE: 夜视闪光规则 OK (热像免疫 / PVS-14 1 秒 / 其他夜视加倍)
+SMOKE: 夜间路灯 OK (18 盏)
+SMOKE: 失血死亡只结算一次 OK
+SMOKE: 弹药表每种只有一种 OK (37 种)
+SMOKE: 死亡竞赛掉率/空投进阶散装弹 OK
+SMOKE: 弹药 id 归一化 OK
+SMOKE: 捡枪槽位 OK (大枪不占手枪位)
+SMOKE: 背包溢出扩行 OK (6 → 15 行)
+SMOKE: AI 同层进楼 OK
+SMOKE: 后坐不回正 OK (pitch=0.105)
+SMOKE: 任务时段三态/冻结/倒计时/过渡 OK (间隔 600 秒)
+SMOKE: 肢体血量/绷带 20/急救包回满/夹板禁冲刺 OK
+SMOKE: 敌人掣肢血/折算/踩行倍率 OK
+SMOKE: 任务目标类型表 OK (12 种 / Phase B 12 种，含营救与两种破坏)
+SMOKE: 任务道具负重 OK（情报箱 8kg → 移速 ×0.82）
+MISSION: 计划 2 必做 + 1 可选
+SMOKE: 任务行动启动与目标落地 OK (3 目标 / 6 标记)
+SMOKE: 遭遇导演订阅任务信号 OK
+SMOKE: 小地图绑定关卡 OK
+SMOKE: hold 目标清场判定 OK（18 米内有活敌即禁止交互）
+SMOKE: 遭遇导演按目标补增援 OK (10 -> 11)
+SMOKE: 撤离闭环 OK (13 秒驻留)
+SMOKE: 任务中止复位遭遇导演 OK
+SMOKE: Boss 兵种/派系参数 OK (血量 420 / 单发 14 / 编制 ["boss", "rifleman", "rifleman", "rusher"])
+SMOKE: Boss 二阶段召唤 OK (敌人 13 -> 15, 支援 2)
+SMOKE: Boss 护甲覆盖 OK（胸/背/上臂/身侧/大腿）
+SMOKE: Boss 电台/鞭状天线/弹链 OK
+SMOKE: Boss 死亡清支援 OK
+SMOKE: 人形骨骼绑定 OK (11 个角色 / 7 根骨)
+SMOKE: 蹲姿真屈膝 OK (大腿 49° / 小腿 -98° / 鞋底离地 0.000 米)
+SMOKE: 替身上骨后躯干高度 OK (y=1.15)
+SMOKE: 黄烟标记呼叫迫击炮 OK
+SMOKE: 红外标记呼叫导弹 OK
+SMOKE: 支援呼叫冷却 OK (45 秒)
+SMOKE: 绿烟标记呼叫物资增援 OK
+SMOKE: 蓝烟标记呼叫直升机扫射 OK
+SMOKE: 红外侦察标记呼叫频闪器 OK
+SMOKE: 支援落点不生成光柱 OK (六发呼叫都没有 SupportBeam)
+SMOKE: 迫击炮落点起烟 OK (6 团烟 / 散布 12 米 / 伤害结算 1)
+SMOKE: 无人机侦察标敌 OK (2 个亮标 / 累计打标 2)
+SMOKE: 无人机 3 秒宽限 OK (出圈 1.2 秒仍挂 / 3.7 秒已摘)
+SMOKE: 无人机收队清标 OK (窗口 10 秒 / 回圈重挂=true)
+SMOKE: 直升机扫射开火 OK (100 发 / 上限 20 秒)
+SMOKE: 直升机无 AoE OK (落弹 100 发 / 近弹处旁观者 500 → 500)
+SMOKE: 物资增援掉箱 OK (1 箱)
+SMOKE: 支援全程无光柱 OK (前摇结束后仍无 SupportBeam)
+SMOKE: 导弹友伤 OK (6 米内替身掉 127 血)
+SMOKE: Boss 阵亡发信号 OK
+SMOKE: 支援携带上限随胸挂 OK (无 1 / 轻 2 / 重 4)
+SMOKE: 支援携带扣移速 OK (1 枚 1.00 / 4 枚 0.88)
+SMOKE: 支援投掷扣携带数 OK (2 → 1 → 0)
+SMOKE: 7 种支援前摇各不相同 OK ({ "mortar": 4.5, "missile": 3.0, "supply": 5.5, "heli": 3.5, "drone": 2.0, "jammer": 3.2, "chaff": 4.0 })
+SMOKE: HUD 显示当前支援弹 OK (支援模式 · 直升机标记弹（蓝烟） ×1 · 可用)
+SMOKE: 迫击炮 3 发烟雾弹急袭 OK (散布 12 米 / 伤害结算 0)
+SMOKE: 导弹模型与尾烟 OK
+SMOKE: 导弹落点引爆 OK
+SMOKE: 导弹冲击波压低音量 OK (duck 0.39)
+SMOKE: 冲击波音量恢复 OK (duck 0.90)
+SMOKE: 补给箱配弹与平分守恒 OK (弹种 ["ammo_762x39_m43"] / 120 发)
+SMOKE: V 键支援弹切换 OK (7 种已拥有)
+SMOKE: 旧标记弹 id 无残留 OK (marker_drone 已从 3 个文件清除)
+SMOKE: V 模式两套投掷池来回切 OK (手雷 grenade / 支援 marker_smoke / 已拥有 7 种)
+SMOKE: 用时 86.6 秒 / 帧 4937
+SMOKE: 失败=0

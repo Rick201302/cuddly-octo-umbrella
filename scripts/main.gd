@@ -121,9 +121,10 @@ func _ready() -> void:
 	_player_vs_player = _pvp or _deathmatch
 	# PVP 默认纯玩家对抗（0 敌人），死亡竞赛默认少量敌人；在第一次建图前就定好，
 	# 避免部署台确认时因为 -1 -> 0/4 的默认值多做一次全图重建。
-	if _pvp and GameState.enemy_count_override < 0:
+	# PVP 一律钉死 0：敌人数是死亡竞赛/清剿的参数，不能被上一局的选择带进对抗局。
+	if _pvp:
 		GameState.enemy_count_override = 0
-	if _deathmatch and GameState.enemy_count_override < 0:
+	elif _deathmatch and GameState.enemy_count_override < 0:
 		GameState.enemy_count_override = 4
 	_has_enemies = GameState.enemy_count_override != 0 and not _training
 	# PVP/死亡竞赛/训练场资金无限；联机设置由主机广播，单机恢复普通经济。
@@ -175,6 +176,9 @@ func _ready() -> void:
 		SaveSystem.ensure_slot()
 		SaveSystem.load()
 	GameState.begin_mission()
+	# 新一局开始先把上一局的部署物清干净：地雷/铁丝网/摄像头都不跨局保留，
+	# 否则重开任务会带着上一张图的雷和新图重叠。
+	DeployField.clear_all()
 
 	_setup_environment()
 
@@ -264,10 +268,10 @@ func _ready() -> void:
 	deploy.deployed.connect(_on_deployed)
 	deploy.setup(player)
 
-	var test_mode := TestMode.new()
-	test_mode.name = "TestMode"
-	add_child(test_mode)
-	test_mode.setup(player, squad)
+	var console := DebugConsole.new()
+	console.name = "DebugConsole"
+	add_child(console)
+	console.setup(player, squad)
 
 	# 导航烘焙完成后 AI 才能寻路，这里等一帧再启动。
 	await get_tree().process_frame
@@ -682,6 +686,9 @@ func _start_campaign_tutorial() -> void:
 ## 配置台关闭后收费。钱不够时不扣款，只提示，避免部署流程被旧界面卡住。
 func _on_deployed() -> void:
 	_deploy_done = true
+	var console := get_node_or_null("DebugConsole")
+	if console != null:
+		console.reset_round()
 	# 部署刚把医疗库存覆盖成这一趟的携带量：起搏器充能跟着刷新。
 	# 顺序必须在 DeployScreen._deploy() 的 set_item_count 之后，这里正是那一刻。
 	if player != null and player.has_method("refresh_defib"):
@@ -837,7 +844,12 @@ func _make_level() -> LevelBuilder:
 		factory_grid.configure(Ind04GenScript.new().build(GameState.map_size))
 		return factory_grid
 	if GameState.map_id == "longstreet":
-		var longstreet := MapStoreScript.load_named(LONGSTREET_PRESET)
+		# 远郊长街：三档只改长度（32×48 / 32×64 / 32×96 格 = 128×192 / 128×256 /
+		# 128×384 米），布局由同一份 tools/gen_presets.py 的 build_longstreet(rows)
+		# 生成，所以除了长短之外完全一样。
+		var longstreet := MapStoreScript.load_named("远郊长街_%s" % GameState.map_size)
+		if longstreet.is_empty():
+			longstreet = MapStoreScript.load_named(LONGSTREET_PRESET)
 		if not longstreet.is_empty():
 			var long_grid := GridMapBuilderScript.new()
 			long_grid.configure(longstreet)
@@ -865,7 +877,7 @@ func _district_fingerprint() -> String:
 	if GameState.map_id == "district":
 		return GameState.map_size
 	if GameState.map_id == "longstreet":
-		return "longstreet"
+		return "longstreet:" + GameState.map_size
 	if GameState.map_id == "ind04":
 		return "ind04:" + GameState.map_size
 	return "ruined"
@@ -903,9 +915,9 @@ func _rebuild_world() -> void:
 	var boundary := get_node_or_null("BoundaryGuard")
 	if boundary != null:
 		boundary.setup(player, level, hud)
-	var test_mode := get_node_or_null("TestMode")
-	if test_mode != null:
-		test_mode.squad = squad
+	var console := get_node_or_null("DebugConsole")
+	if console != null:
+		console.squad = squad
 	# 联机重建后重新编敌人下标/冻结客户端 AI，并让空投继续使用新关卡。
 	if Net.online():
 		_setup_net()
@@ -1251,6 +1263,9 @@ func _drop_death_inventory() -> void:
 	GameState.dm_thermal_unlocked = false
 	GameState.optic_device = ""
 	GameState.equipped_device = ""
+	# 道具/部署物随背包一起爆掉，装备槽也要清，否则复活后 HUD 仍显示"已带"。
+	GameState.equipped_equipment = ""
+	GameState.equipped_deployable = ""
 	Net.broadcast_death_loot(pos, items)
 
 
@@ -1290,6 +1305,8 @@ func _item_display_name(id: String) -> String:
 	var weapon = WeaponDefs.by_id(id)
 	if weapon != null:
 		return weapon.display_name
+	if GearDefs.is_equipment(id) or GearDefs.is_deployable(id):
+		return GearDefs.display_name(id)
 	for table: Dictionary in [Items.helmet_def(id), Items.mask_def(id),
 			Items.headset_def(id), Items.armor_carrier(id), Items.rig(id),
 			Items.attachment(id), Items.consumable(id), Items.ammo(id)]:
@@ -1675,7 +1692,9 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
-func _unhandled_input(event: InputEvent) -> void:
+func _input(event: InputEvent) -> void:
+	# 放在 _input 而不是 _unhandled_input：GUI 阶段只要有控件拿着焦点就会把 R 吃掉，
+	# 阵亡后按 R 什么都没发生就是这么来的。
 	if not event.is_action_pressed("reload"):
 		return
 	# PVP/死亡竞赛死亡后走复活计时，按 R 不能把整局重置；只有清剿模式允许重开。

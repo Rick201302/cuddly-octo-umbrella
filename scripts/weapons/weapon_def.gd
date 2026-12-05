@@ -32,7 +32,9 @@ extends Resource
 @export var shell_reload := false   # 霰弹枪逐发装填
 # 人机功效：1.0 为基准；越高切枪与举镜越快，重型机枪/反器材枪明显更低。
 @export var ergonomics := 1.0
-@export var optic := "iron_ar"      # 瞄具 id，见 Optics 数据库
+@export var optic := "iron_ar"
+## 组合瞄具当前档位（0 = 第一档）。只建当前档，避免大镜挡在小镜后面。
+@export var optic_mode := 0      # 瞄具 id，见 Optics 数据库
 @export var model_style := "rifle"  # rifle / smg / shotgun / sniper / pistol / lmg
 # 同一套 style 模型按型号微调枪身长度：只缩放 z 轴，准星/枪管/枪口会一起跟着变。
 @export var model_len := 1.0

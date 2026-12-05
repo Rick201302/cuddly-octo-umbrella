@@ -63,8 +63,15 @@ func _build_field() -> void:
 
 
 func _ridge(gz: int, gx0: int, gx1: int, with_ends := true) -> void:
+	# 段末用收口件（脊背收平），和 gen_presets._dune_segment 一致：
+	# 不收口的话脊背在段末会悬出一堵竖墙（鳍）。
 	for gx in range(gx0, gx1 + 1):
-		kit.build(self, "dune_crest", _world(gx, gz), 0.0)
+		if gx == gx0:
+			kit.build(self, "dune_crest_cap", _world(gx, gz), 0.0)   # 西端收口
+		elif gx == gx1:
+			kit.build(self, "dune_crest_cap", _world(gx, gz), PI)    # 东端收口（rot 2）
+		else:
+			kit.build(self, "dune_crest", _world(gx, gz), 0.0)
 		kit.build(self, "dune_slope", _world(gx, gz - 1), PI)       # 脊北侧：坡脚朝北、往南抬
 		kit.build(self, "dune_slope", _world(gx, gz + 1), 0.0)      # 脊南侧：坡脚朝南、往北抬
 	if with_ends:

@@ -135,6 +135,16 @@ var equipped_attachments: Array[String] = []
 var carried_optics: Array[String] = []
 const CARRIED_OPTIC_LIMIT := 3
 const CARRIED_OPTIC_WEIGHT := 0.35
+# 本局携带的手持道具与部署物：手持道具只能带 1 件；部署物按种类各带
+# GearDefs.max_per_round 件（地雷 1 / 铁丝网 3 / 摄像头 2）。
+# 空串 / carry_deployables=false 表示这一类不带。
+var equipped_equipment := ""
+var equipped_deployable := ""
+# 部署物是否随局携带。部署台可以选"不带"，选不带时进局不写任何部署物库存。
+var carry_deployables := true
+# 本局实际要带的部署物种类（空 = 一件都不带）。部署台里逐类点选，
+# 带上哪种就按 GearDefs.max_per_round 给多少件，没点的种类进局是 0 件。
+var carried_deployables: Array = []
 # 当前胸挂。真正的数据存在 player_loadout.rig_id（Loadout 新字段），
 # 这里做成别名，旧存档 / 旧部署台 / 背包界面继续读写 GameState.rig_id 也不会脱节。
 var rig_id: String:
@@ -992,9 +1002,25 @@ func weapon_deploy_fee(weapon_id: String) -> int:
 
 ## 本次部署费 = 武器/防弹衣/插板/头盔的整备费 + 弹药 + 投掷物 + 医疗。
 ## 装备类逐件取整后再相加，和部署台每个按钮显示的整备费完全对得上。
+## 内部直接走 deployment_cost_breakdown()，保证总额与分项永远是同一套算法。
 func deployment_cost() -> int:
 	if campaign_active():
 		return 0
+	var parts := deployment_cost_breakdown()
+	var total := 0
+	for raw_key in parts:
+		total += int(parts[raw_key])
+	return total
+
+
+## 部署费分项明细：键是界面上的分类，值是这一类本次要收的钱。
+## 部署台右侧总览用它逐类列出，让玩家看得见"钱花在哪"，
+## 而不是一个笼统的总数。deployment_cost() 求和的就是这份表。
+func deployment_cost_breakdown() -> Dictionary:
+	if campaign_active():
+		return {"weapons": 0, "ammo": 0, "armor": 0, "gear": 0,
+			"throwables": 0, "medical": 0, "support": 0, "optics": 0,
+			"deployables": 0, "equipment": 0}
 	sync_armor_from_legacy()
 	var lo := player_loadout
 	var carrier_fee := gear_deploy_fee(
@@ -1025,14 +1051,32 @@ func deployment_cost() -> int:
 	var medical_price := 0
 	for id in MEDICAL_IDS:
 		medical_price += int(deployed_medical.get(id, 0)) * medical_price_of(String(id))
-	var gear_fee := carrier_fee + plate_fee * lo.plate_parts.size() \
-		+ helmet_fee + mask_fee + headset_fee
+	# 护甲归一类、防弹衣之外的装具（头盔/面罩/耳机）归另一类，
+	# 总览里分别显示，玩家才分得清"板子贵"还是"头盔贵"。
+	var armor_fee := carrier_fee + plate_fee * lo.plate_parts.size()
+	var gear_fee := helmet_fee + mask_fee + headset_fee
 	# 支援标记弹按枚收固定携带费；备用瞄具按标价一成整备。
 	# 这两项以前完全不计价，等于白带——现在带得越多部署越贵。
-	var support_fee := support_carry_deploy_fee()
-	var optic_fee := carried_optic_deploy_fee()
-	return gear_fee + weapon_fee + ammo_price + throwable_price + medical_price \
-		+ support_fee + optic_fee
+	# 手持道具与部署物按标价整备：盾牌/断线钳/测距仪和地雷/铁丝网/摄像头都是
+	# 每局消耗品，不带就是 0，带一件扣一件的钱。
+	var deployable_fee := 0
+	for item_id in GearDefs.deployable_ids():
+		deployable_fee += item_count(String(item_id)) * GearDefs.price(String(item_id))
+	var equipment_fee := 0
+	for item_id in GearDefs.equipment_ids():
+		equipment_fee += item_count(String(item_id)) * GearDefs.price(String(item_id))
+	return {
+		"weapons": weapon_fee,
+		"ammo": ammo_price,
+		"armor": armor_fee,
+		"gear": gear_fee,
+		"throwables": throwable_price,
+		"medical": medical_price,
+		"support": support_carry_deploy_fee(),
+		"optics": carried_optic_deploy_fee(),
+		"deployables": deployable_fee,
+		"equipment": equipment_fee,
+	}
 
 
 ## 投掷物单价。
@@ -1051,10 +1095,170 @@ func medical_stack_max(id: String) -> int:
 	return stack if stack > 0 else 6
 
 
+## 胸挂给的医疗携带总容量（按"占位格"算，不是件数）：无胸挂 8 / 轻型 16 / 重型 28。
+func max_medical_carry() -> int:
+	var rig := Items.rig(rig_id)
+	return maxi(1, int(rig.get("max_medical", 6)))
+
+
+## 单件医疗物资占几个位。按现实体积 + 实用度给：血袋最占地方，绷带/止痛药最省。
+func medical_carry_size(id: String) -> int:
+	var size := int(Items.consumable(id).get("carry_size", 1))
+	return clampi(size, 1, 4)
+
+
+## 当前已经占用的医疗容量。
+func medical_carry_used() -> int:
+	var used := 0
+	for raw_id in MEDICAL_IDS:
+		used += int(deployed_medical.get(raw_id, 0)) * medical_carry_size(String(raw_id))
+	return used
+
+
+func medical_carry_left() -> int:
+	return maxi(0, max_medical_carry() - medical_carry_used())
+
+
+## 这一件还塞不塞得下（delta<=0 永远算可以）。
+func can_take_medical(id: String, delta: int = 1) -> bool:
+	if not MEDICAL_IDS.has(id):
+		return false
+	if delta <= 0:
+		return true
+	return medical_carry_size(id) * delta <= medical_carry_left()
+
+
+## 统一入口：夹在 [0, 单件上限] 与胸挂剩余容量之内；返回是否真的改了数量。
+func set_medical_count(id: String, count: int) -> bool:
+	if not MEDICAL_IDS.has(id):
+		return false
+	var current := int(deployed_medical.get(id, 0))
+	var next := clampi(count, 0, medical_stack_max(id))
+	if next > current:
+		var size := medical_carry_size(id)
+		var max_add := int(floor(float(medical_carry_left()) / float(size)))
+		next = mini(next, current + max_add)
+	if next == current:
+		return false
+	deployed_medical[id] = next
+	return true
+
+
+## 医疗物资总重量（kg）。进 Loadout.total_weight()，和弹药一样按件累加。
+func medical_carry_weight() -> float:
+	var weight := 0.0
+	for raw_id in MEDICAL_IDS:
+		var n := int(deployed_medical.get(raw_id, 0))
+		if n > 0:
+			weight += float(n) * float(Items.consumable(String(raw_id)).get("weight", 0.1))
+	return weight
+
+
+## 医疗带得越满越沉：按"占胸挂容量的比例"给移速/体力倍率，最低 0.80。
+func medical_load_mult() -> float:
+	var cap := max_medical_carry()
+	if cap <= 0:
+		return 1.0
+	var ratio := clampf(float(medical_carry_used()) / float(cap), 0.0, 1.0)
+	return maxf(0.80, 1.0 - 0.20 * ratio)
+
+
+## 投掷物随身重量（kg）：手雷、烟雾弹都挂在胸挂上，带满八颗就沉得很明显。
+## 数据缺 weight 时按 0.4kg 兜底，保证任何一种投掷物都不会白嫖负重。
+func throwable_carry_weight() -> float:
+	var weight := 0.0
+	for raw_id in THROWABLE_IDS:
+		var n := int(deployed_throwables.get(String(raw_id), 0))
+		if n > 0:
+			weight += float(n) * float(Items.consumable(String(raw_id)).get("weight", 0.4))
+	return weight
+
+
 ## 胸挂能带的投掷物总数。
 func max_throwables() -> int:
 	var rig := Items.rig(rig_id)
 	return int(rig.get("max_throwables", 2))
+
+
+## 一局能同时布下的部署物总件数（地雷+铁丝网+摄像头合计）。
+## 每件携带数量由 GearDefs.max_per_round 决定（雷 1 / 网 3 / 摄像头 2），
+## 这里只给界面显示"已放 N / 上限 M"用，不再单独限制总数。
+func max_deployables() -> int:
+	var total := 0
+	for item_id in GearDefs.deployable_ids():
+		var id := String(item_id)
+		if gear_available(id):
+			total += GearDefs.max_per_round(id)
+	return maxi(total, 1)
+
+
+## 该部署物本局还剩几件可放：背包数量与单种上限取小。
+func deployable_left(item_id: String) -> int:
+	var stock := item_count(item_id)
+	var cap := GearDefs.max_per_round(item_id)
+	if cap <= 0:
+		return 0
+	return mini(stock, maxi(0, cap - DeployField.count_of(item_id, "player")))
+
+
+## 本局可部署的 id 列表（背包里有货且未到单种上限）。
+func deployable_ids() -> Array:
+	var ids: Array = []
+	for item_id in GearDefs.deployable_ids():
+		if deployable_left(String(item_id)) > 0:
+			ids.append(String(item_id))
+	return ids
+
+
+## 把本局携带的道具与部署物写进背包库存。
+## 手持道具同时只能拿 1 件（equipped_equipment）；部署物按种类各自带满
+## GearDefs.max_per_round（地雷 1 / 铁丝网 3 / 摄像头 2），不再互斥。
+func sync_carried_gear() -> void:
+	for item_id in GearDefs.equipment_ids():
+		var id_str := String(item_id)
+		var carry := 1 if id_str == equipped_equipment and gear_available(id_str) else 0
+		set_item_count(id_str, carry)
+	for item_id in GearDefs.deployable_ids():
+		var id_str := String(item_id)
+		var carry := 0
+		if carry_deployables and carried_deployables.has(id_str) and gear_available(id_str):
+			carry = GearDefs.max_per_round(id_str)
+		set_item_count(id_str, carry)
+
+
+## 切换某一种部署物是否随局携带。返回切换后的状态（true = 带上）。
+## 部署物每局只带一种：点上另一件就是替换，点已带的那件就是取消。
+func toggle_carried_deployable(id: String) -> bool:
+	var carried := carried_deployables.has(id)
+	carried_deployables.clear()
+	if carried:
+		carry_deployables = false
+		equipped_deployable = ""
+	else:
+		carried_deployables.append(id)
+		equipped_deployable = id
+		carry_deployables = true
+	sync_carried_gear()
+	return not carried
+
+
+## 背包里实际背着的道具与部署物总重量（kg）。丢出去、放下去就立刻变轻。
+## 注意：负重只走 Loadout.total_weight() 这一条口径（它已经把这些件数算进去），
+## 不要再另起一套倍率，否则同一件东西会被罚两次。
+func gear_carry_weight() -> float:
+	var total := 0.0
+	for item_id in GearDefs.equipment_ids():
+		var id := String(item_id)
+		var n := item_count(id)
+		if n > 0:
+			total += GearDefs.weight(id) * float(n)
+	for item_id in GearDefs.deployable_ids():
+		var id := String(item_id)
+		var m := item_count(id)
+		if m > 0:
+			total += GearDefs.weight(id) * float(m)
+	return total
+
 
 
 ## 直接设定某件物品的数量（部署时按购买数量覆盖库存，不做累加）。
@@ -1214,6 +1418,11 @@ func gear_kind(id: String) -> String:
 		return "mask"
 	if not Items.headset_def(id).is_empty():
 		return "headset"
+	# 手持道具 / 部署物：同样走"升级树解锁 + 一次性买断"，所以并进装备体系。
+	if GearDefs.is_equipment(id):
+		return "equipment"
+	if GearDefs.is_deployable(id):
+		return "deployable"
 	return ""
 
 
@@ -1238,6 +1447,9 @@ func gear_price(id: String) -> int:
 		def = Items.mask_def(id)
 	if def.is_empty():
 		def = Items.headset_def(id)
+	if def.is_empty():
+		# 手持道具 / 部署物：价格直接来自 GearDefs。
+		return GearDefs.price(id)
 	return int(def.get("price", 0))
 
 
@@ -1250,6 +1462,8 @@ func gear_label(id: String) -> String:
 	for def in [Items.armor_carrier(id), Items.helmet_def(id), Items.mask_def(id), Items.headset_def(id)]:
 		if not def.is_empty():
 			return String(def.get("name", id))
+	if GearDefs.def(id) != {}:
+		return GearDefs.display_name(id)
 	return id
 
 
@@ -1373,7 +1587,7 @@ func support_unlocked(marker_id: String) -> bool:
 
 ## 支援标记弹携带费：每枚固定 600，不分弹种。
 func support_carry_deploy_fee() -> int:
-	return clampi(support_carry, 0, 4) * SUPPORT_CARRY_DEPLOY_FEE
+	return support_carry_total() * SUPPORT_CARRY_DEPLOY_FEE
 
 
 ## 背包里每件备用瞄具按标价一成收整备费，和枪/护甲同一个费率。
@@ -1494,7 +1708,7 @@ const DEVICE_NAMES := {
 	"nvg_standard": "夜视仪 · 标准 Gen2",
 	"nvg_mono": "AN/PVS-14 单筒夜视仪",
 	"nvg_highgain": "夜视仪 · 高拾光 Gen3",
-	"nvg_wide": "夜视仪 · 大范围",
+	"nvg_wide": "夜视仪 · Gen2K",
 	"thermal": "热成像仪",
 }
 var owned_devices := {
@@ -1602,36 +1816,105 @@ func buy_support(id: String) -> bool:
 	return true
 
 
-## ---- 本局携带枚数（共用槽位）----
-## 不分弹种，一共带几枚；上限由胸挂决定：无 1 / 轻 2 / 重 3。
-## 带得越多走得越慢——多揣两发支援是有代价的，不是白拿。
-const SUPPORT_CARRY_BY_RIG := {"rig_none": 1, "rig_light": 2, "rig_heavy": 4}
-## 携带越多越慢：4 枚再压一档（重型胸挂多揣的那两枚是有代价的）。
-const SUPPORT_CARRY_SPEED := {0: 1.0, 1: 1.0, 2: 0.96, 3: 0.92, 4: 0.88}
-## 本局携带枚数（含已投出的）。部署台改，进图后由 Player 复制一份倒计数。
-## 默认 0：每枚要收 600 部署费，不能让玩家一进部署台就背上一千多的隐形开销。
-var support_carry := 0
+## ---- 本局携带枚数（按弹种分别计数）----
+## 每种标记弹各记一份；合计受胸挂限制：无 1 / 轻 4 / 重 8。
+## 多带一枚，移速、体力回复、体力上限按同一比例下降。
+const SUPPORT_CARRY_BY_RIG := {"rig_none": 1, "rig_light": 4, "rig_heavy": 8}
+const SUPPORT_CARRY_LOAD_STEP := 0.04
+const SUPPORT_CARRY_LOAD_FLOOR := 0.62
+## 本局携带：id → 枚数。部署台改，进图后由 Player 复制一份倒计数。
+var support_carry_by_type: Dictionary = {}
 
 
-## 当前胸挂能带几枚。
+## 当前胸挂的携带总上限。
 func support_carry_limit() -> int:
 	var rig := String(player_loadout.rig_id)
 	return int(SUPPORT_CARRY_BY_RIG.get(rig, 1))
 
 
-## 携带量带来的移动速度倍率：1 枚不罚，2 枚 ×0.96，3 枚 ×0.92。
+func support_carry_count(id: String) -> int:
+	return maxi(0, int(support_carry_by_type.get(id, 0)))
+
+
+func support_carry_total() -> int:
+	var n := 0
+	for raw_id in SUPPORT_MARKER_IDS:
+		n += support_carry_count(String(raw_id))
+	return n
+
+
+## 移速 / 体力回复 / 体力上限的统一倍率：每多一枚 -4%，最低 62%。
+func support_carry_load_mult() -> float:
+	var n := support_carry_total()
+	if n <= 1:
+		return 1.0
+	return maxf(SUPPORT_CARRY_LOAD_FLOOR, 1.0 - SUPPORT_CARRY_LOAD_STEP * float(n - 1))
+
+
 func support_carry_speed_mult() -> float:
-	return float(SUPPORT_CARRY_SPEED.get(clampi(support_carry, 0, 4), 1.0))
+	return support_carry_load_mult()
 
 
-## 部署台改携带数量：夹在 0..上限之间。
+## 改某一弹种的枚数；夹在「不超上限」的剩余配额内。
+func set_support_carry_count(id: String, count: int) -> void:
+	if not SUPPORT_PRICES.has(id):
+		return
+	var room := support_carry_limit() - (support_carry_total() - support_carry_count(id))
+	var next := clampi(count, 0, maxi(0, room))
+	if next <= 0:
+		support_carry_by_type.erase(id)
+	else:
+		support_carry_by_type[id] = next
+
+
+## 某一弹种 +1 / -1。总量满了返回 false，UI 用来禁用按钮。
+func bump_support_carry(id: String, delta: int) -> bool:
+	if delta > 0 and support_carry_total() >= support_carry_limit():
+		return false
+	set_support_carry_count(id, support_carry_count(id) + delta)
+	return true
+
+
+## 兼容旧接口：把总量按弹种顺序轮流铺开。读旧存档 / 旧预设时用。
 func set_support_carry(count: int) -> void:
-	support_carry = clampi(count, 0, support_carry_limit())
+	support_carry_by_type.clear()
+	var left := clampi(count, 0, support_carry_limit())
+	var index := 0
+	while left > 0 and not SUPPORT_MARKER_IDS.is_empty():
+		var id := String(SUPPORT_MARKER_IDS[index % SUPPORT_MARKER_IDS.size()])
+		support_carry_by_type[id] = support_carry_count(id) + 1
+		left -= 1
+		index += 1
 
 
-## 换胸挂后收敛：重型换轻型时不能还留着 3 枚的配额。
+## 换胸挂后收敛：每种不超过上限，合计超出部分从后往前削。
 func clamp_support_carry() -> void:
-	support_carry = clampi(support_carry, 0, support_carry_limit())
+	var limit := support_carry_limit()
+	for raw_id in SUPPORT_MARKER_IDS:
+		var id := String(raw_id)
+		var n := int(support_carry_by_type.get(id, 0))
+		if n <= 0:
+			support_carry_by_type.erase(id)
+		else:
+			support_carry_by_type[id] = mini(n, limit)
+	if support_carry_total() <= limit:
+		return
+	var order: Array = SUPPORT_MARKER_IDS.duplicate()
+	order.reverse()
+	while support_carry_total() > limit:
+		var trimmed := false
+		for raw_id in order:
+			var id := String(raw_id)
+			var n := support_carry_count(id)
+			if n > 0:
+				if n <= 1:
+					support_carry_by_type.erase(id)
+				else:
+					support_carry_by_type[id] = n - 1
+				trimmed = true
+				break
+		if not trimmed:
+			break
 
 
 ## 选择本局佩戴的设备。没买过的不能选；空字符串表示不戴。
@@ -1715,6 +1998,100 @@ func _load_devices() -> void:
 
 ## 一键保存/读取当前配装：三格武器、每格弹药、护甲插板、头盔、胸挂、投掷物。
 ## 存在 user:// 下，和正式存档分开：玩家可以保存多套命名配装，不影响进度。
+## 内置配装：写死在代码里，任何存档都能读到，不可删除、不可被同名覆盖。
+## 只用初始武器（ar15 / smg / pistol）与常见配件：没买断的配件/护具在读取时会被
+## equip_attachment / set_* 的资格校验静默跳过，不会白送装备。
+const BUILTIN_LOADOUT_PRESETS: Array[Dictionary] = [
+	{
+		"name": "突击 · 均衡",
+		"weapons": {"large1": "ar15", "large2": "smg", "sidearm": "pistol"},
+		"ammo": {
+			"large1": {"type": "M193", "magazines": 5, "loose": 3},
+			"large2": {"type": "FMJ", "magazines": 4, "loose": 3},
+			"sidearm": {"type": "FMJ", "magazines": 3, "loose": 0},
+		},
+		"attachments": {"ar15": {"optic": "reddot_micro", "muzzle": "flash_hider",
+			"grip": "vertical", "mag": "extended"}},
+		"carrier_id": "carrier_light", "plate_material": "ceramic", "plate_level": 3,
+		"plate_parts": ["chest", "back"], "helmet_id": "helmet_2",
+		"mask_id": "mask_none", "headset_id": "headset_1", "rig_id": "rig_light",
+		"throwables": {"grenade": 2, "smoke": 1},
+		"medical": {"medkit": 2, "bandage": 4, "hemostatic": 1},
+		"support_carry": 0, "device": "", "carried_optics": [],
+	},
+	{
+		"name": "近战 · 清房",
+		"weapons": {"large1": "smg", "large2": "smg", "sidearm": "pistol"},
+		"ammo": {
+			"large1": {"type": "FMJ", "magazines": 5, "loose": 4},
+			"large2": {"type": "FMJ", "magazines": 4, "loose": 2},
+			"sidearm": {"type": "FMJ", "magazines": 3, "loose": 0},
+		},
+		"attachments": {"smg": {"optic": "reddot_micro", "muzzle": "suppressor",
+			"grip": "angled", "stock": "light"}},
+		"carrier_id": "carrier_light", "plate_material": "ceramic", "plate_level": 2,
+		"plate_parts": ["chest"], "helmet_id": "helmet_1",
+		"mask_id": "mask_none", "headset_id": "headset_1", "rig_id": "rig_light",
+		"throwables": {"smoke": 2, "grenade": 1},
+		"medical": {"bandage": 6, "painkiller": 2},
+		"support_carry": 0, "device": "", "carried_optics": [],
+	},
+	{
+		"name": "远射 · 精确",
+		"weapons": {"large1": "ar15", "large2": "smg", "sidearm": "pistol"},
+		"ammo": {
+			"large1": {"type": "M193", "magazines": 6, "loose": 2},
+			"large2": {"type": "FMJ", "magazines": 3, "loose": 2},
+			"sidearm": {"type": "FMJ", "magazines": 3, "loose": 0},
+		},
+		"attachments": {"ar15": {"optic": "scope4x", "muzzle": "suppressor",
+			"stock": "heavy", "barrel": "barrel_long", "grip": "vertical"}},
+		"carrier_id": "carrier_light", "plate_material": "ceramic", "plate_level": 3,
+		"plate_parts": ["chest", "back"], "helmet_id": "helmet_2",
+		"mask_id": "mask_none", "headset_id": "headset_1", "rig_id": "rig_light",
+		"throwables": {"smoke": 2},
+		"medical": {"medkit": 1, "bandage": 3, "splint": 1},
+		"support_carry": 0, "device": "", "carried_optics": [],
+	},
+	{
+		"name": "轻装 · 侦察",
+		"weapons": {"large1": "smg", "large2": "smg", "sidearm": "pistol"},
+		"ammo": {
+			"large1": {"type": "FMJ", "magazines": 4, "loose": 2},
+			"large2": {"type": "FMJ", "magazines": 2, "loose": 1},
+			"sidearm": {"type": "FMJ", "magazines": 2, "loose": 0},
+		},
+		"attachments": {"smg": {"optic": "reddot_micro", "muzzle": "suppressor",
+			"light": "light_tac"}},
+		"carrier_id": "carrier_none", "plate_material": "", "plate_level": 0,
+		"plate_parts": [], "helmet_id": "helmet_none",
+		"mask_id": "mask_none", "headset_id": "headset_2", "rig_id": "rig_none",
+		"throwables": {"smoke": 1},
+		"medical": {"bandage": 3, "adrenaline": 1},
+		"support_carry": 0, "device": "nvg_standard", "carried_optics": [],
+	},
+]
+
+
+## 内置配装的名字（排在用户配装前面）。
+func builtin_preset_names() -> Array[String]:
+	var names: Array[String] = []
+	for entry in BUILTIN_LOADOUT_PRESETS:
+		names.append(String(entry.get("name", "")))
+	return names
+
+
+func is_builtin_preset(preset_name: String) -> bool:
+	return preset_name in builtin_preset_names()
+
+
+func builtin_preset_entry(preset_name: String) -> Dictionary:
+	for entry in BUILTIN_LOADOUT_PRESETS:
+		if String(entry.get("name", "")) == preset_name:
+			return (entry as Dictionary).duplicate(true)
+	return {}
+
+
 const LOADOUT_PRESET_PATH := "user://loadout_presets.json"
 ## 旧版单套预设，只在第一次读不到新文件时迁移一次。
 const LEGACY_LOADOUT_PRESET_PATH := "user://loadout_preset.cfg"
@@ -1755,7 +2132,14 @@ func _build_preset_entry(preset_name: String, weapons: Dictionary) -> Dictionary
 		# 散装弹药随 ammo 一起存（每格 cfg 的 loose 字段）。
 		"carried_optics": carried_optics.duplicate(),
 		"device": equipped_device,
-		"support_carry": support_carry,
+		"support_carry": support_carry_total(),
+		"support_carry_by_type": support_carry_by_type.duplicate(),
+		# 手持道具与部署物也是配装的一部分：存"带哪件道具、默认哪种部署物"。
+		# 件数不存 —— 部署物件数由 GearDefs.max_per_round 与解锁状态推出来。
+		"equipment": equipped_equipment,
+		"deployable": equipped_deployable,
+		"carried_deployables": carried_deployables.duplicate(),
+		"carry_deployables": carry_deployables,
 	}
 
 
@@ -1764,6 +2148,9 @@ func save_loadout_preset(weapons: Dictionary, preset_name := "默认") -> bool:
 	var clean_name := preset_name.strip_edges()
 	if clean_name == "":
 		clean_name = "默认"
+	# 内置配装不可覆盖：同名保存直接拒绝，避免把写死的那套改掉又说不清来源。
+	if is_builtin_preset(clean_name):
+		return false
 	var presets := _read_presets()
 	var entry := _build_preset_entry(clean_name, weapons)
 	var replaced := false
@@ -1787,7 +2174,8 @@ func has_loadout_preset_named(preset_name: String) -> bool:
 func rename_loadout_preset(old_name: String, new_name: String) -> bool:
 	var clean_old := old_name.strip_edges()
 	var clean_new := new_name.strip_edges()
-	if clean_new == "" or clean_new == clean_old:
+	if clean_new == "" or clean_new == clean_old or is_builtin_preset(clean_old) \
+			or is_builtin_preset(clean_new):
 		return false
 	var presets := _read_presets()
 	for item in presets:
@@ -1809,7 +2197,7 @@ func rename_loadout_preset(old_name: String, new_name: String) -> bool:
 
 ## 已保存的配装名，顺序稳定，供部署台列按钮。
 func list_loadout_presets() -> Array[String]:
-	var out: Array[String] = []
+	var out: Array[String] = builtin_preset_names()
 	for item in _read_presets():
 		if typeof(item) != TYPE_DICTIONARY:
 			continue
@@ -1824,11 +2212,23 @@ func has_loadout_preset() -> bool:
 
 
 ## 读取指定配装并立刻作用到全局状态，返回三格武器选择（部署台据此重建界面）。
-## 名字为空或找不到时读取列表第一套；没有可用配装时返回空字典。
+## 名字为空时优先读"默认"那一套，没有才退回第一套；指定名字找不到返回空字典。
+## 不能直接"空名字 = 第一套"：存档里可能先有别的命名配装，那样默认读出的
+## 永远是别人那套，部署台"读配装"必点一下和预期不符（冒烟也因此在脏档上翻车）。
 func load_loadout_preset(preset_name := "") -> Dictionary:
 	var presets := _read_presets()
-	var entry: Dictionary = {}
+	var entry: Dictionary = builtin_preset_entry(preset_name)
+	if preset_name == "":
+		for item in presets:
+			if typeof(item) != TYPE_DICTIONARY:
+				continue
+			var named: Dictionary = item
+			if String(named.get("name", "")) == "默认":
+				entry = named
+				break
 	for item in presets:
+		if not entry.is_empty():
+			break
 		if typeof(item) != TYPE_DICTIONARY:
 			continue
 		var item_dict: Dictionary = item
@@ -1858,7 +2258,18 @@ func load_loadout_preset(preset_name := "") -> Dictionary:
 
 	set_rig(String(entry.get("rig_id", rig_id)))
 	# 支援携带枚数的上限由胸挂决定，必须排在 set_rig 之后。
-	set_support_carry(int(entry.get("support_carry", 0)))
+	# 新档存按弹种的明细；旧档只有总数，按弹种顺序铺开。
+	var by_type: Variant = entry.get("support_carry_by_type", null)
+	if typeof(by_type) == TYPE_DICTIONARY:
+		support_carry_by_type.clear()
+		for raw_id in SUPPORT_MARKER_IDS:
+			var sid := String(raw_id)
+			var n := int((by_type as Dictionary).get(sid, 0))
+			if n > 0:
+				support_carry_by_type[sid] = n
+		clamp_support_carry()
+	else:
+		set_support_carry(int(entry.get("support_carry", 0)))
 	set_carrier(String(entry.get("carrier_id", player_loadout.carrier_id)))
 	set_plate_material(String(entry.get(
 		"plate_material", player_loadout.plate_material)))
@@ -1889,6 +2300,34 @@ func load_loadout_preset(preset_name := "") -> Dictionary:
 	if device_id != "" and not set_equipped_device(device_id):
 		set_equipped_device("")
 
+	# 手持道具与部署物：只恢复"带哪件"，件数交给 sync_carried_gear() 按上限重算。
+	# 没解锁/没买断的条目直接清空，不在这里白送。
+	equipped_equipment = ""
+	var gear_id := String(entry.get("equipment", ""))
+	if gear_id != "" and GearDefs.is_equipment(gear_id) and gear_available(gear_id):
+		equipped_equipment = gear_id
+	equipped_deployable = ""
+	var dep_id := String(entry.get("deployable", ""))
+	if dep_id != "" and GearDefs.is_deployable(dep_id) and gear_available(dep_id):
+		equipped_deployable = dep_id
+	# 部署物每局只带一种：优先读新档的列表，老档没有列表就退回上面的 deployable。
+	carried_deployables.clear()
+	var dep_list: Variant = entry.get("carried_deployables", [])
+	if typeof(dep_list) == TYPE_ARRAY:
+		for raw_dep in dep_list:
+			var did := String(raw_dep)
+			if did != "" and GearDefs.is_deployable(did) and gear_available(did):
+				carried_deployables.append(did)
+				break
+	if carried_deployables.is_empty() and equipped_deployable != "":
+		carried_deployables.append(equipped_deployable)
+	carry_deployables = bool(entry.get("carry_deployables", not carried_deployables.is_empty()))
+	if carried_deployables.is_empty():
+		carry_deployables = false
+	elif equipped_deployable == "":
+		equipped_deployable = String(carried_deployables[0])
+	sync_carried_gear()
+
 	# 配件按存档覆盖；equip_attachment 会校验枪型兼容和是否已拥有，
 	# 预设里引用了没买过的配件时直接跳过，不会白送。
 	attachments_by_weapon.clear()
@@ -1904,6 +2343,8 @@ func load_loadout_preset(preset_name := "") -> Dictionary:
 
 ## 删除一套配装。名字不存在时返回 false，文件保持原样。
 func delete_loadout_preset(preset_name: String) -> bool:
+	if is_builtin_preset(preset_name):
+		return false
 	var presets := _read_presets()
 	var kept: Array = []
 	var removed := false
@@ -1990,6 +2431,8 @@ func weapon_price_of(weapon_id: String) -> int:
 
 ## 收取部署费。钱不够返回 false 且不扣款，由调用方决定怎么提示。
 func charge_deployment() -> bool:
+	# 不在这里重算携带数量：_deploy() 已经同步过一次，
+	# 再同步会把调用方先算好的预估费用改掉（SMOKE 报过差一份部署物的钱）。
 	return spend(deployment_cost())
 
 

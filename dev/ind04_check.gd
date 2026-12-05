@@ -40,6 +40,34 @@ func _ready() -> void:
 	get_tree().quit(1 if _fails > 0 else 0)
 
 
+## 外围围栏必须是一圈闭合的铁丝网：四边逐格都落在某个 wire_run 段里。
+func _check_wire_ring(modules: Array, cols: int, rows: int) -> void:
+	var covered := {}
+	var segs := 0
+	for m: Dictionary in modules:
+		if String(m.get("kind", "")) != "wire_run":
+			continue
+		segs += 1
+		var x := int(m.get("x", 0))
+		var y := int(m.get("y", 0))
+		for gx in range(x, x + int(m.get("w", 1))):
+			for gy in range(y, y + int(m.get("d", 1))):
+				if gx == 0 or gy == 0 or gx == cols - 1 or gy == rows - 1:
+					covered[Vector2i(gx, gy)] = true
+	var missing := 0
+	for gx in cols:
+		if not covered.has(Vector2i(gx, 0)):
+			missing += 1
+		if not covered.has(Vector2i(gx, rows - 1)):
+			missing += 1
+	for gy in rows:
+		if not covered.has(Vector2i(0, gy)):
+			missing += 1
+		if not covered.has(Vector2i(cols - 1, gy)):
+			missing += 1
+	_check("外围铁丝网闭环", missing == 0, "段 %d，缺 %d 格" % [segs, missing])
+
+
 func _check_size(size_name: String) -> void:
 	var expect: Dictionary = SIZES[size_name]
 	var data: Dictionary = Ind04GenScript.new().build(size_name)
@@ -60,12 +88,16 @@ func _check_size(size_name: String) -> void:
 				fitouts += 1
 	_check("建筑外壳与房间", shells >= 2 and fitouts >= 8,
 		"外壳%d 房间%d" % [shells, fitouts])
+	_check_wire_ring(modules, int(data.get("cols", 0)), int(data.get("rows", 0)))
 
 	var grid = GridMapBuilderScript.new()
 	grid.name = "IND04Check_" + size_name
 	add_child(grid)
 	grid.configure(data)
 	grid.build()
+	# 建图后自检（掩体点剔除 / 敌出生点可达性）在 0.2 秒后跑完，先等它。
+	while grid.get("cover_validation_done") != true:
+		await get_tree().physics_frame
 	for _i in 3:
 		await get_tree().physics_frame
 	_space = grid.get_world_3d().direct_space_state

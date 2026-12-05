@@ -68,7 +68,7 @@ const NODES := [
 			"kind": "attachment", "target": "reddot_tube"},
 	{"id": "opt_holo", "name": "全息瞄具", "desc": "解锁 EOTech EXPS3 全息瞄具", "cost": 2, "needs": "opt_tube", "tier": 3,
 			"kind": "attachment", "target": "holo_sq"},
-	{"id": "opt_prism", "name": "1.5 倍棱镜", "desc": "解锁 ACOG 1.5x 棱镜", "cost": 2, "needs": "opt_tube", "tier": 3,
+	{"id": "opt_prism", "name": "2 倍棱镜", "desc": "解锁 ACOG 2x 棱镜", "cost": 2, "needs": "opt_tube", "tier": 3,
 			"kind": "attachment", "target": "prism2x"},
 	{"id": "opt_scope4x", "name": "4 倍镜", "desc": "解锁 ACOG TA31 4 倍镜", "cost": 2, "needs": "opt_tube", "tier": 3,
 			"kind": "attachment", "target": "scope4x"},
@@ -76,6 +76,10 @@ const NODES := [
 			"kind": "attachment", "target": "prism_thermal"},
 	{"id": "opt_scope6x", "name": "8 倍镜", "desc": "解锁 Vortex Razor 8 倍镜", "cost": 3, "needs": "opt_scope4x", "tier": 4,
 			"kind": "attachment", "target": "scope6x"},
+	{"id": "opt_flip", "name": "翻转瞄具", "desc": "解锁全息 + 3 倍翻转瞄具（开镜滚轮翻起放大镜）", "cost": 3, "needs": "opt_holo", "tier": 4,
+			"kind": "attachment", "target": "flip_1_3"},
+	{"id": "opt_stack", "name": "叠装瞄具", "desc": "解锁红点 + 4 倍上下叠装瞄具（开镜滚轮切光路）", "cost": 4, "needs": "opt_scope4x", "tier": 5,
+			"kind": "attachment", "target": "stack_1_6"},
 	# ---------------------------------------------------------------- 配件：枪口 / 弹匣
 	{"id": "att_suppressor", "name": "消音器", "desc": "解锁 SureFire SOCOM 消音器", "cost": 1, "needs": "", "tier": 1,
 			"kind": "attachment", "target": "suppressor"},
@@ -139,7 +143,7 @@ const NODES := [
 	# ---------------------------------------------------------------- 夜视 / 支援
 	{"id": "dev_nvg_mono", "name": "单筒夜视仪", "desc": "解锁 AN/PVS-14 单筒夜视仪", "cost": 1, "needs": "", "tier": 1,
 			"kind": "device", "target": "nvg_mono"},
-	{"id": "dev_nvg_wide", "name": "大范围夜视仪", "desc": "解锁大范围夜视仪", "cost": 2, "needs": "dev_nvg_mono", "tier": 2,
+	{"id": "dev_nvg_wide", "name": "Gen2K 夜视仪", "desc": "解锁 Gen2K 夜视仪", "cost": 2, "needs": "dev_nvg_mono", "tier": 2,
 			"kind": "device", "target": "nvg_wide"},
 	{"id": "dev_nvg_highgain", "name": "高拾光夜视仪", "desc": "解锁 Gen3 高拾光夜视仪", "cost": 2, "needs": "dev_nvg_mono", "tier": 2,
 			"kind": "device", "target": "nvg_highgain"},
@@ -157,6 +161,21 @@ const NODES := [
 			"kind": "support", "target": "marker_chaff"},
 	{"id": "sup_jammer", "name": "信号干扰器", "desc": "解锁灰箱干扰器：60 米内支援信标全部失效", "cost": 3, "needs": "sup_ir_recon", "tier": 3,
 			"level": 8, "kind": "support", "target": "marker_jammer"},
+	# ---------------------------------------------------------------- 手持道具
+	# 和护甲装具一样走"树里点一次 + 钱买断"，kind/target 由 GameState.gear_unlock_target() 直接给出道具 id。
+	{"id": "eq_cutter", "name": "断线钳", "desc": "解锁断线钳：剪开铁丝网，也能拆掉敌方地雷", "cost": 1, "needs": "", "tier": 1,
+			"kind": "equipment", "target": "bolt_cutter"},
+	{"id": "eq_rangefinder", "name": "激光测距仪", "desc": "解锁激光测距仪：右键举镜，左键测距", "cost": 2, "needs": "eq_cutter", "tier": 2,
+			"kind": "equipment", "target": "laser_rangefinder"},
+	{"id": "eq_shield", "name": "防弹盾牌", "desc": "解锁防弹盾牌：举盾挡正面子弹，代价是速度与体力", "cost": 3, "needs": "eq_cutter", "tier": 3,
+			"level": 3, "kind": "equipment", "target": "ballistic_shield"},
+	# ---------------------------------------------------------------- 部署物
+	{"id": "dep_mine", "name": "反步兵地雷", "desc": "解锁反步兵地雷：只对敌方触发，每局一颗", "cost": 2, "needs": "", "tier": 2,
+			"kind": "deployable", "target": "ap_mine"},
+	{"id": "dep_wire", "name": "铁丝网", "desc": "解锁铁丝网：挡路不伤人，可被断线钳剪开", "cost": 1, "needs": "dep_mine", "tier": 3,
+			"kind": "deployable", "target": "wire_obstacle"},
+	{"id": "dep_camera", "name": "监控摄像头", "desc": "解锁监控摄像头：固定视角，画面只有部署方看得到", "cost": 2, "needs": "dep_wire", "tier": 4,
+			"level": 4, "kind": "deployable", "target": "security_camera"},
 ]
 var level := 1
 var xp := 0

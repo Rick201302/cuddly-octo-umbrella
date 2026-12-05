@@ -94,7 +94,7 @@
 
 ### 呼叫式火力支援
 
-支援标记弹是**买断设备**：在部署台「装备」页的「支援标记弹（买断，部署时携带）」区按弹种买下，买过就永久拥有、每局部署自动带进图，不按整备费计价。**买断的是弹种，不是无限发数**——一局能带几枚由胸挂决定（无胸挂 1 枚 / 轻型 2 枚 / 重型 4 枚，部署台「装备」页 0~上限之间可调），投出一枚就少一枚。
+支援标记弹是**买断设备**：买断在部署台「购买」页的「支援标记弹」区按弹种买下，买过就永久拥有、每局部署自动带进图，不按整备费计价；带几枚在「物资」页逐种增减。**买断的是弹种，不是无限发数**——每种各自记携带枚数，合计由胸挂决定（无胸挂 1 / 轻型 4 / 重型 8）；每多带一枚，移速、体力回复、体力上限同步降 4%（最低 62%）。投出一枚只少那一种。
 
 进图后 **V 切换投掷模式**（手雷 ⇄ 支援标记弹），**X 在当前模式的池内轮换**（手雷模式轮普通投掷物，支援模式只轮已买断的标记弹；两个模式各记一个选中项，切回来还是原来那件），再按住 **G** 蓄力投出。右下角 HUD 一直显示当前模式、选中的弹种、剩几枚，以及冷却或引导倒计时。
 
@@ -184,7 +184,9 @@ ESC 菜单里切换：
 - **磨损速度也按材质分**：每挡下一发掉的耐久 = 基础损耗 × 磨损倍率（陶瓷 ×1.4、复合 ×1.0、聚乙烯 ×0.85、钢制 ×0.5）。结果是陶瓷挡弹率最高但连吃四五发就碎，钢制挡弹率最低却几乎不磨损，聚乙烯轻但耐久池最薄。
 - 耐久 100%~1% 防护相同；挡下的命中先由该部位最外层那块板吃伤害，打穿后才轮到下一块。一个部位的全部插板打废后才彻底失去防弹效果，重新部署会换上新板。换型号时已装板按耐久百分比折算到新上限。
 - 防护部位只覆盖命中的那一个：胸板不护腹、腹板不护胸、左右肩板各护一侧，背部单独一块。粗部位（torso）会映射到所有躯干部位的插板，PVP 的躯干命中不会被漏掉。
-- **重量代价**：防弹衣、每块插板、头盔、胸挂、弹药和备用瞄具都计入总负重。负重同时压低走路速度、冲刺速度和站定体力回复，并提高冲刺时的体力消耗（冲刺比走路掉得更陡）；**举枪速度、开镜速度和加减速手感不受负重影响**。想堆满 14 块板就要接受冲刺几乎砍半。
+- **重量代价**：防弹衣、每块插板、头盔、胸挂、弹药、备用瞄具、医疗物资、投掷物、手持道具（盾牌 / 断线钳 / 测距仪）和部署物（地雷 / 铁丝网 / 摄像头）全部计入总负重。负重同时压低走路速度、冲刺速度和站定体力回复，并提高冲刺时的体力消耗（冲刺比走路掉得更陡）。想堆满 14 块板就要接受冲刺几乎砍半。
+- **携带物会拖累人机功效**：枪自身的人机功效决定掏枪与举镜速度，携带物再从这个基础值往下扣——超出 4kg 基准后每 1kg 扣 1.2%（最多 22%），另外盾牌 −18%、断线钳 −6%、重型胸挂 −10%、轻型胸挂 −3%、反步兵地雷 −5%、铁丝网 −4%、测距仪与摄像头各 −2%；合计最多扣 45%，实际倍率最低 0.55。部署台插板页与右侧「机动」总览都会显示「人机功效 ×N」，图鉴里胸挂详情也标出定额惩罚。
+- **胸挂医疗格位扩容**：无胸挂 8 格、轻型胸挂 16 格、重型胸挂 28 格（血袋占 4 格、急救包 3 格、绷带 1 格）。塞得越满，移速与体力回复仍按占用比例下降，所以大胸挂不是白给的。
 - 部署台「装备 · 防护」页按部位列配置：每行显示部位名、已装块数 / 容量、插板型号、耐久上限和挡弹率，用行内 −/+ 增减，下面实时显示总重量、走路 / 冲刺倍率与耐力消耗；型号按钮上直接标出挡弹率与耐久上限，方便比较材质差异。
 - 闪光弹贴脸白屏约 14 秒、12 米边缘约 6 秒，耳鸣跟随白屏时长。四种投掷物统一使用现实型号：M67 破片手雷、M18 烟雾弹、M84 闪光弹、M68 碰炸手雷。
 - 体力上限 160 点（冲刺 18/秒、跳跃 15、站定 1.5 秒后按 13.6/秒回复，再乘负重与腿伤系数）；体力只影响冲刺、跳跃、开枪与瞄准晃动，不显示数字。
@@ -282,6 +284,8 @@ dev/
   map_shot.tscn         地图俯视截图
   armor_parts_check.tscn 分部位插板检查（容量/覆盖/叠板耐久/负重/存档/联机序列化）
   armor_ui_shot.tscn    护甲页分部位截图（部位行 + 总览）
+  manual_check.tscn     装备图鉴检查（菜单入口位置/分类条数/搜索/详情/返回）
+  carry_penalty_check.tscn 负重/人机功效/医疗位检查（投掷物重量/胸挂定额/盾牌/封顶/三档容量）
   inventory_check.tscn / training_check.tscn / ui_check.tscn
   ladder_check.tscn / ai_ladder_check.tscn   针对性回归
 ```
@@ -300,13 +304,14 @@ Start-Process $godot -ArgumentList "--headless","--path",$proj,"res://dev/armor_
 Start-Process $godot -ArgumentList "--headless","--path",$proj,"res://dev/map_resize_check.tscn" -Wait -NoNewWindow
 Start-Process $godot -ArgumentList "--headless","--path",$proj,"res://dev/ind04_check.tscn" -Wait -NoNewWindow
 Start-Process $godot -ArgumentList "--headless","--path",$proj,"res://dev/ind04_flow_check.tscn" -Wait -NoNewWindow
+Start-Process $godot -ArgumentList "--path",$proj,"res://dev/manual_check.tscn" -Wait
 Start-Process $godot -ArgumentList "--path",$proj,"res://dev/shot.tscn" -Wait
 Start-Process $godot -ArgumentList "--path",$proj,"--quit-after","3600","res://dev/mission_shot.tscn" -Wait
 Start-Process $godot -ArgumentList "--headless","--path",$proj,"--quit-after","7200","res://dev/map_check.tscn" -Wait
 Start-Process $godot -ArgumentList "--path",$proj,"--quit-after","7200","res://dev/map_shot.tscn" -Wait
 ```
 
-预期：lint 0 失败；smoke 导航多边形 > 0、敌人 7、失败 0；`ai_behavior_check` 末尾 `失败=0`（人机改动逐条验，含 GOAP 多目标与撤退）；`sprint_fire_check` 末尾 `失败=0`（走路能开火、只有冲刺才收枪禁射）；`armor_parts_check` 末尾 `失败 0`（分部位容量、部位覆盖、叠板耐久、负重与移动倍率、存档/预设/联机序列化）；`map_resize_check` 末尾 `失败 0`（2.5 米新图、独立改宽长、固定结构不位移不缩放、扩区补地面、缩图保护、存档与编辑器接线）；`ind04_check` 末尾 `失败 0`（小/中/大三档全部通过：瓦片+模块化房间、每间功能房可达、办公楼二层、维修走廊、玻璃碎后网格消失且射线通过、灯光总开关、敌出生点不卡实体、AI 巡逻覆盖）；`ind04_flow_check` 末尾 `失败 0`（`map_id=ind04` 按 `map_size` 现算 80×70 / 100×85 / 120×100 m）；截图输出 `dev/shot.png`；`mission_shot` 输出 `dev/mission_deploy.png` / `mission_objective.png` / `mission_hint.png` / `mission_extraction.png`；`map_check` 每张图一行 `OK`、末尾 `失败=0`；`map_shot` 输出 `dev/map_shot_<序号>.png`。
+预期：lint 0 失败；smoke 导航多边形 > 0、敌人 7、失败 0；`ai_behavior_check` 末尾 `失败=0`（人机改动逐条验，含 GOAP 多目标与撤退）；`sprint_fire_check` 末尾 `失败=0`（走路能开火、只有冲刺才收枪禁射）；`armor_parts_check` 末尾 `失败 0`（分部位容量、部位覆盖、叠板耐久、负重与移动倍率、存档/预设/联机序列化）；`map_resize_check` 末尾 `失败 0`（2.5 米新图、独立改宽长、固定结构不位移不缩放、扩区补地面、缩图保护、存档与编辑器接线）；`ind04_check` 末尾 `失败 0`（小/中/大三档全部通过：瓦片+模块化房间、每间功能房可达、办公楼二层、维修走廊、玻璃碎后网格消失且射线通过、灯光总开关、敌出生点不卡实体、AI 巡逻覆盖）；`ind04_flow_check` 末尾 `失败 0`（`map_id=ind04` 按 `map_size` 现算 80×70 / 100×85 / 120×100 m）；`manual_check` 末尾 `失败=0`（图鉴入口在设置与退出之间、条目总数等于各数据表之和、七个分类都不空、按 id 与按显示名都能搜到、无结果有提示、详情栏有内容、返回回主页）；`carry_penalty_check` 末尾 `失败=0`（四种投掷物都有重量并计入总负重、胸挂/盾牌/断线钳/负重都扣人机功效且封顶 45%、三档胸挂医疗位 8/16/28 都能实打实塞满）；截图输出 `dev/shot.png` / `dev/manual_menu.png` / `dev/manual_all.png` / `dev/manual_weapon.png` / `dev/manual_medical.png`；`mission_shot` 输出 `dev/mission_deploy.png` / `mission_objective.png` / `mission_hint.png` / `mission_extraction.png`；`map_check` 每张图一行 `OK`、末尾 `失败=0`；`map_shot` 输出 `dev/map_shot_<序号>.png`。
 
 除断言外，输出里**不应出现任何 `ERROR:` 行**——脚本报错一律按 bug 处理，不许用"反正断言过了"混过去。
 

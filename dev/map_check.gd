@@ -41,6 +41,9 @@ func _ready() -> void:
 		grid.build()
 		var build_ms := Time.get_ticks_msec() - started
 		# 碰撞体与导航地图都要等物理帧才进空间；下面的楼梯断言依赖这两样。
+		# 建图后自检（掩体点剔除 / 敌出生点可达性）在 0.2 秒后跑完，先等它。
+		while grid.get("cover_validation_done") != true:
+			await get_tree().physics_frame
 		for _i in 3:
 			await get_tree().physics_frame
 		# 一次性 headless 构建里 NavigationRegion3D 的网格是刚烘焙出来的，服务器这边

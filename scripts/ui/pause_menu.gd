@@ -32,6 +32,7 @@ const REBINDABLE := [
 ]
 
 const SETTINGS_PATH := "user://settings.cfg"
+const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 
 var _root: Control
 var _main_panel: Control
@@ -45,6 +46,7 @@ var _save_button: Button
 var _load_button: Button
 var _credits_label: Label
 var _status_label: Label
+var _footer_rule: Control
 var _settings_scroll: ScrollContainer
 var _settings_panel_max_h := 800.0
 var _volume_slider: HSlider
@@ -117,10 +119,11 @@ func _build() -> void:
 	_root = Control.new()
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.theme = TacticalUIScript.get_theme()
 	add_child(_root)
 
 	var dim := ColorRect.new()
-	dim.color = Color(0.0, 0.0, 0.0, 0.62)
+	dim.color = TacticalUIScript.BG_DIM
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(dim)
 
@@ -131,20 +134,22 @@ func _build() -> void:
 
 
 func _build_main() -> void:
+	# 面板尺寸交给内容：写死 ±205 时内容比面板高，按钮会顶出边框。
+	# CenterContainer 居中 + 固定宽度 400，高度按实际行数长，按钮永远在边框里。
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(center)
+
 	_main_panel = PanelContainer.new()
-	_main_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_main_panel.offset_left = -185
-	# 设置搬到二级页之后主面板只剩七个按钮，高度按内容收紧，不留一大片空白。
-	_main_panel.offset_top = -205
-	_main_panel.offset_right = 185
-	_main_panel.offset_bottom = 205
-	_root.add_child(_main_panel)
+	_main_panel.custom_minimum_size = Vector2(400, 0)
+	center.add_child(_main_panel)
 
 	var margin := _margin()
 	_main_panel.add_child(margin)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
+	vbox.add_theme_constant_override("separation", 8)
 	margin.add_child(vbox)
 
 	var title := Label.new()
@@ -153,13 +158,19 @@ func _build_main() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(title)
 
-	vbox.add_child(_button("继续游戏", close))
-
+	# 资金是"这一局打到哪了"的读数，放在标题下面当副标题，
+	# 而不是夹在"继续游戏"和"保存进度"中间把按钮组切成两半。
 	_credits_label = Label.new()
-	_credits_label.add_theme_font_size_override("font_size", 16)
-	_credits_label.add_theme_color_override("font_color", Color(0.92, 0.82, 0.45))
+	_credits_label.add_theme_font_size_override("font_size", 13)
+	_credits_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
 	_credits_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(_credits_label)
+
+	vbox.add_child(TacticalUIScript.hline())
+
+	var resume_btn := _button("继续游戏", close)
+	TacticalUIScript.style_primary_button(resume_btn, 6)
+	vbox.add_child(resume_btn)
 
 	_save_button = _button("保存进度", _on_save)
 	vbox.add_child(_save_button)
@@ -169,10 +180,18 @@ func _build_main() -> void:
 	vbox.add_child(_button("回到主菜单", _on_return_to_lobby))
 	vbox.add_child(_button("退出游戏", _on_quit))
 
+	# 没有提示文字时不占用高度，否则面板底部会空出小半块。
+	_footer_rule = TacticalUIScript.hline()
+	_footer_rule.custom_minimum_size = Vector2(0, 1)
+	_footer_rule.visible = false
+	vbox.add_child(_footer_rule)
+
 	_status_label = Label.new()
-	_status_label.add_theme_font_size_override("font_size", 14)
-	_status_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.68))
+	_status_label.add_theme_font_size_override("font_size", 13)
+	_status_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.visible = false
 	vbox.add_child(_status_label)
 
 
@@ -225,7 +244,7 @@ func _build_settings() -> void:
 	var gpu_head := Label.new()
 	gpu_head.text = "光影 / GPU"
 	gpu_head.add_theme_font_size_override("font_size", 13)
-	gpu_head.add_theme_color_override("font_color", Color(0.92, 0.82, 0.45))
+	gpu_head.add_theme_color_override("font_color", Color(1, 1, 1))
 	list.add_child(gpu_head)
 
 	_shadow_buttons = _choice_row(list, "阴影", GameState.SHADOW_LABELS,
@@ -249,7 +268,7 @@ func _build_settings() -> void:
 	_gpu_info_label.text = "显卡：" + _gpu_text()
 	_gpu_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_gpu_info_label.add_theme_font_size_override("font_size", 12)
-	_gpu_info_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.68))
+	_gpu_info_label.add_theme_color_override("font_color", Color(0.72, 0.72, 0.72))
 	list.add_child(_gpu_info_label)
 
 	# 指定显卡：双显卡笔记本上直接选独显，重启后生效（--gpu-index）。
@@ -397,13 +416,6 @@ func _build_rebind() -> void:
 	title.add_theme_font_size_override("font_size", 26)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(title)
-
-	var hint := Label.new()
-	hint.text = "点击按钮后按下新键 / 鼠标键；若已被占用将直接覆盖"
-	hint.add_theme_font_size_override("font_size", 13)
-	hint.add_theme_color_override("font_color", Color(0.72, 0.76, 0.68))
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(hint)
 
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0, 350)
@@ -623,7 +635,7 @@ func _on_gpu_index(choice: int) -> void:
 	var gpu := get_node_or_null("/root/GpuBoot")
 	if gpu == null:
 		return
-	var label := "自动（由系统选择）" if index < 0 else "GPU %d" % index
+	var label := "自动" if index < 0 else "GPU %d" % index
 	var err := String(gpu.restart_with_gpu(index, false))
 	if err == "":
 		_set_status("正在用 %s 重启游戏…" % label)
@@ -654,14 +666,17 @@ func _refresh_graphics_buttons() -> void:
 	if _gpu_info_label != null:
 		_gpu_info_label.text = "显卡：" + _gpu_text()
 		_gpu_info_label.add_theme_color_override("font_color",
-				Color(1.0, 0.45, 0.4) if GameState.gpu_software \
-				else Color(0.72, 0.76, 0.68))
+				Color(1, 1, 1) if GameState.gpu_software \
+				else Color(0.72, 0.72, 0.72))
 
 
 func _refresh_choice(buttons: Array, current: int) -> void:
+	# 主题里未选中/选中都是黑底白框，只靠 modulate 压灰看不出谁被选中，
+	# 所以统一交给 style_choice_button 做"选中反白"。
 	for i in buttons.size():
 		var button: Button = buttons[i]
-		button.modulate = Color(1, 1, 1) if i == current else Color(0.55, 0.55, 0.53)
+		button.modulate = Color(1, 1, 1)
+		TacticalUIScript.style_choice_button(button, i == current)
 
 
 func _refresh_quality_buttons() -> void:
@@ -679,8 +694,8 @@ func _refresh_vsync_buttons() -> void:
 	for entry: Array in _vsync_buttons:
 		var button: Button = entry[0]
 		var on_flag := bool(entry[1])
-		button.modulate = Color(1, 1, 1) if on_flag == GameState.vsync_enabled \
-			else Color(0.6, 0.6, 0.58)
+		button.modulate = Color(1, 1, 1)
+		TacticalUIScript.style_choice_button(button, on_flag == GameState.vsync_enabled)
 
 
 func _on_save() -> void:
@@ -694,6 +709,9 @@ func _on_load() -> void:
 func _set_status(text: String) -> void:
 	if _status_label:
 		_status_label.text = text
+		_status_label.visible = text != ""
+	if _footer_rule:
+		_footer_rule.visible = text != ""
 
 
 func _update_labels() -> void:

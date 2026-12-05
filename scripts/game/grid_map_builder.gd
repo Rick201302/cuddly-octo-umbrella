@@ -75,7 +75,9 @@ func build() -> void:
 
 	_kit = TileKitScript.new()
 	# 一整块碰撞地面；顶面压到 -0.02，视觉地面片在 +0.02，避免共面闪烁。
-	var ground_mat = _kit.mat_simple(Color(0.18, 0.18, 0.19), "asphalt", 0.18)
+	# 底色与瓦片里的沥青一致（0.75 × asphalt 贴图 0.267 ≈ 0.20 有效反照率），
+	# 否则没有地面瓦片的格子会比邻居暗一档。
+	var ground_mat = _kit.mat_simple(Color(0.75, 0.75, 0.77), "asphalt", 0.18, true)
 	var center := _origin + Vector3(half_x, 0.0, half_z)
 	_kit.add_box(self, Vector3(center.x, -0.14, center.z),
 		Vector3(_cols * _cell, 0.24, _rows * _cell), ground_mat)
@@ -123,12 +125,31 @@ func build() -> void:
 			_kit.build(self, ground_id, _world(gx, gz), 0.0, true)
 			ground_cell_count += 1
 
+	# 建筑占格表：房屋朝向纠正（正面撞墙就转方向）要靠它判断哪一格被占了。
+	_building_cells.clear()
+	for i in tiles.size():
+		var tent: Dictionary = tiles[i]
+		var tid := String(tent.get("id", ""))
+		if not TileDefsScript.is_building(tid):
+			continue
+		for c: Vector2i in _footprint_cells(tid, int(tent.get("x", 0)),
+				int(tent.get("y", 0)), int(tent.get("rot", 0))):
+			_building_cells["%d,%d" % [c.x, c.y]] = i
+	for fentry: Dictionary in fixed:
+		var fid := String(fentry.get("id", ""))
+		if not TileDefsScript.is_building(fid):
+			continue
+		for c: Vector2i in _footprint_cells(fid, int(fentry.get("x", 0)),
+				int(fentry.get("y", 0)), int(fentry.get("rot", 0))):
+			_building_cells["%d,%d" % [c.x, c.y]] = -1
+
 	# 固定结构先放：它们不参与尺寸适配，世界尺寸恒定。
 	for entry in fixed:
 		_place_fixed(entry)
-	for entry in tiles:
+	for i in tiles.size():
+		var entry: Dictionary = tiles[i]
 		_mark_blocked(entry)
-		_place_entry(entry)
+		_place_entry(entry, i)
 	# 规则模块只落在还没被占的格子上，绝不覆盖固定结构或手动摆放。
 	for entry in rules:
 		var key := "%d,%d" % [int(entry.get("x", 0)), int(entry.get("y", 0))]
@@ -175,9 +196,7 @@ func build() -> void:
 		var rot := int(entry.get("rot", 0))
 		var bp := _world(gx, gz)
 		var bmeta = building_kit.build(self, blayout, bp, float(rot) * PI * 0.5)
-		for p in bmeta.get("cover", []):
-			if play_bounds.grow(2.0).has_point(Vector2(p.x, p.z)):
-				cover_points.append({"pos": p, "block_center": bp, "height": 1.2})
+		_append_cover(bmeta, bp)
 		var b: Dictionary = bmeta.get("building", {})
 		if not b.is_empty():
 			buildings.append(b)
@@ -200,6 +219,9 @@ func build() -> void:
 ## 高度 3.6–4.6 m 错落，看起来像工地与营地围挡。
 ## 墙立在 play_bounds 之外，不占任何布局格子，不影响敌人出生点与导航。
 func _add_boundary_walls(bounds: Rect2) -> void:
+	# 布局可以自带一圈围栏（例如废弃工厂用纯铁丝网），这时就别再加混凝土/铁皮围挡。
+	if layout.get("boundary_walls", true) == false:
+		return
 	var mats := [
 		_kit.mat_simple(Color(0.47, 0.46, 0.43), "concrete"),
 		_kit.mat_corrugated(),
@@ -262,7 +284,7 @@ func _world_span(gx: int, gz: int, fp: Vector2i) -> Vector3:
 
 
 ## 普通瓦片与规则模块：cell 不是原生 4 米时按比例适配网格。
-func _place_entry(entry: Dictionary) -> void:
+func _place_entry(entry: Dictionary, owner := -1) -> void:
 	var id := String(entry.get("id", ""))
 	if not TileDefsScript.has_tile(id):
 		return
@@ -271,18 +293,93 @@ func _place_entry(entry: Dictionary) -> void:
 	var gx := int(entry.get("x", 0))
 	var gz := int(entry.get("y", 0))
 	var rot_index := int(entry.get("rot", 0))
+	rot_index = _fix_front_rotation(id, gx, gz, rot_index, owner)
 	var fp := TileDefsScript.footprint(id)
 	if rot_index % 2 == 1:
 		fp = Vector2i(fp.y, fp.x)
 	var pos := _world_span(gx, gz, fp)
 	var meta = _kit.build(self, id, pos, float(rot_index) * PI * 0.5)
 	_fit_to_cell(meta, pos)
-	for p in meta.get("cover", []):
-		if play_bounds.grow(2.0).has_point(Vector2(p.x, p.z)):
-			cover_points.append({"pos": p, "block_center": pos, "height": 1.2})
+	_append_cover(meta, pos, id)
 	var b: Dictionary = meta.get("building", {})
 	if not b.is_empty():
 		buildings.append(b)
+
+
+## 房屋占格表："gx,gz" → 占它的建筑编号（-1 表示固定结构）。
+## 朝向纠正时要知道哪一格被别的房子占了。
+var _building_cells: Dictionary = {}
+
+
+## 一块建筑瓦片占的格（按 rot 摆好之后）。
+func _footprint_cells(id: String, gx: int, gz: int, rot: int) -> Array:
+	var fp := TileDefsScript.footprint(id)
+	if rot % 2 == 1:
+		fp = Vector2i(fp.y, fp.x)
+	var out: Array = []
+	for i in fp.x:
+		for j in fp.y:
+			out.append(Vector2i(gx + i, gz + j))
+	return out
+
+
+## 房子的正面（局部 +Z 那一侧：门脸、橱窗、雨棚都朝这里）。
+func _front_cells(id: String, gx: int, gz: int, rot: int) -> Array:
+	var fp := TileDefsScript.footprint(id)
+	if rot % 2 == 1:
+		fp = Vector2i(fp.y, fp.x)
+	var out: Array = []
+	match rot % 4:
+		0:
+			for i in fp.x:
+				out.append(Vector2i(gx + i, gz + fp.y))
+		1:
+			for i in fp.y:
+				out.append(Vector2i(gx + fp.x, gz + i))
+		2:
+			for i in fp.x:
+				out.append(Vector2i(gx + i, gz - 1))
+		_:
+			for i in fp.y:
+				out.append(Vector2i(gx - 1, gz + i))
+	return out
+
+
+## 正面朝着别的房子时，把房子转个方向让门脸朝街。
+##
+## 不纠正的后果有两样：门脸对着墙（不现实），雨棚店的雨棚会直接插进隔壁房子
+## （卡模型）。所以建图时按"正面要空着"来纠正朝向。
+##
+## 只在转完之后仍然成立时才转：新占的格不能和别的建筑抢，正面那一格要空。
+## 都不满足就保持原样——宁可门脸对着墙，也不要两栋楼叠在一起。
+func _fix_front_rotation(id: String, gx: int, gz: int, rot: int, owner: int) -> int:
+	if not TileDefsScript.is_building(id) or owner < 0:
+		return rot
+	var blocked := false
+	for c: Vector2i in _front_cells(id, gx, gz, rot):
+		if _building_cells.has("%d,%d" % [c.x, c.y]):
+			blocked = true
+			break
+	if not blocked:
+		return rot
+	for step in [2, 1, 3]:
+		var nr := (rot + int(step)) % 4
+		var front_ok := true
+		for c: Vector2i in _front_cells(id, gx, gz, nr):
+			if _building_cells.has("%d,%d" % [c.x, c.y]):
+				front_ok = false
+				break
+		if not front_ok:
+			continue
+		var cells_ok := true
+		for c: Vector2i in _footprint_cells(id, gx, gz, nr):
+			var key := "%d,%d" % [c.x, c.y]
+			if _building_cells.has(key) and int(_building_cells[key]) != owner:
+				cells_ok = false
+				break
+		if cells_ok:
+			return nr
+	return rot
 
 
 ## 把瓦片视觉适配到当前网格；掩体点跟着缩放，建筑元数据同步。
@@ -293,10 +390,24 @@ func _fit_to_cell(meta: Dictionary, pos: Vector3) -> void:
 	var node = meta.get("node", null)
 	if node != null:
 		node.scale = Vector3.ONE * ratio
+	# 站位跟着瓦片缩放，但离依托面的距离不缩：2.5 米网格上 0.9 米的站位会贴到
+	# 0.56 米，敌人胶囊（半径 0.42）就站不进去了。依托点按面缩放。
+	var stand := TileDefsScript.COVER_STANDOFF
+	var blocks: Array = meta.get("cover_blocks", [])
 	var scaled: Array = []
-	for p in meta.get("cover", []):
-		scaled.append(pos + (p - pos) * ratio)
+	var scaled_blocks: Array = []
+	var pts: Array = meta.get("cover", [])
+	for i in pts.size():
+		var p: Vector3 = pts[i]
+		var face: Vector3 = blocks[i] if i < blocks.size() else p
+		var out_dir := p - face
+		var fix := Vector3.ZERO
+		if out_dir.length() > 0.01:
+			fix = out_dir.normalized() * stand * (1.0 - ratio)
+		scaled.append(pos + (p - pos) * ratio + fix)
+		scaled_blocks.append(pos + (face - pos) * ratio)
 	meta["cover"] = scaled
+	meta["cover_blocks"] = scaled_blocks
 	var b: Dictionary = meta.get("building", {})
 	if not b.is_empty():
 		b["center"] = pos + (b.get("center", pos) - pos) * ratio
@@ -329,18 +440,14 @@ func _place_fixed(entry: Dictionary) -> void:
 			return
 		var bmeta = BuildingKitScript.new().build(self, blayout, _world(gx, gz), float(rot) * PI * 0.5)
 		node = bmeta.get("node", null)
-		for p in bmeta.get("cover", []):
-			if play_bounds.grow(2.0).has_point(Vector2(p.x, p.z)):
-				cover_points.append({"pos": p, "block_center": pos, "height": 1.2})
+		_append_cover(bmeta, pos)
 		var b: Dictionary = bmeta.get("building", {})
 		if not b.is_empty():
 			buildings.append(b)
 	elif id != "" and TileDefsScript.has_tile(id):
 		var meta = _kit.build(self, id, pos, float(rot) * PI * 0.5)
 		node = meta.get("node", null)
-		for p in meta.get("cover", []):
-			if play_bounds.grow(2.0).has_point(Vector2(p.x, p.z)):
-				cover_points.append({"pos": p, "block_center": pos, "height": 1.2})
+		_append_cover(meta, pos)
 		var b: Dictionary = meta.get("building", {})
 		if not b.is_empty():
 			buildings.append(b)
@@ -399,7 +506,27 @@ func _build_fine(entry: Dictionary) -> void:
 	var z := float(entry.get("z", 0.0))
 	var rot := int(entry.get("rot", 0))
 	var pos := Vector3(x, 0.0, z)
-	if kind == "wall":
+	if kind == "marking":
+		# 路面标线：纯视觉贴花，贴在地面瓦片顶面（+0.02）之上，不占格、不进导航。
+		var length := float(entry.get("len", 2.0))
+		var style := String(entry.get("style", "dash"))
+		var w := float(entry.get("w", 0.15))
+		var col := Color(0.74, 0.58, 0.16) if style == "yellow" else Color(0.78, 0.76, 0.68)
+		var along_x := rot % 2 == 0
+		var yaw := 0.0 if along_x else PI * 0.5
+		var top := 0.02
+		if style == "solid" or style == "yellow":
+			_kit.ground_patch(self, Vector3(x, top, z), Vector2(length, w), col, yaw)
+		else:
+			var dash := 2.0
+			var gap := 2.0
+			var n := int(floor(length / (dash + gap)))
+			var used := float(n) * (dash + gap) - gap
+			for i in n:
+				var off := -used * 0.5 + dash * 0.5 + float(i) * (dash + gap)
+				var c := Vector3(x + off, top, z) if along_x else Vector3(x, top, z + off)
+				_kit.ground_patch(self, c, Vector2(dash, w), col, yaw)
+	elif kind == "wall":
 		var length := float(entry.get("len", 2.0))
 		var h := float(entry.get("h", 3.5))
 		var mode := "solid"
@@ -407,16 +534,38 @@ func _build_fine(entry: Dictionary) -> void:
 			mode = "door"
 		elif bool(entry.get("window", false)):
 			mode = "window"
-		_kit.wall_run(self, pos, length, h, rot % 2 == 0,
+		var along_x := rot % 2 == 0
+		_kit.wall_run(self, pos, length, h, along_x,
 			_fine_material(String(entry.get("mat", "concrete"))), mode,
 			minf(1.8, length * 0.5))
+		# 细墙段的掩体点贴在墙的两个大面外侧；门洞墙不给点。
+		for pr: Dictionary in _kit.wall_cover_points(pos, length, along_x, mode):
+			var cp: Vector3 = pr["pos"]
+			if play_bounds.grow(2.0).has_point(Vector2(cp.x, cp.z)):
+				cover_points.append({"pos": cp, "block_center": pr["block"],
+					"height": h, "src": "fine_wall"})
 	else:
 		var id := String(entry.get("id", ""))
 		if TileDefsScript.has_tile(id):
-			_kit.build(self, id, pos, float(rot) * PI * 0.5)
-	for p in _kit.cover_points(pos):
-		if play_bounds.grow(2.0).has_point(Vector2(p.x, p.z)):
-			cover_points.append({"pos": p, "block_center": pos, "height": 1.2})
+			var meta = _kit.build(self, id, pos, float(rot) * PI * 0.5)
+			_append_cover(meta, pos)
+
+
+## 把一块瓦片/模块自带的掩体点登记进关卡：站位 + 正对着的依托点 + 依托物高度。
+## 依托点缺省退回瓦片中心（BuildingKit 那类只给站位的旧来源）。
+func _append_cover(meta: Dictionary, fallback_block: Vector3, src := "") -> void:
+	var pts: Array = meta.get("cover", [])
+	if pts.is_empty():
+		return
+	var blocks: Array = meta.get("cover_blocks", [])
+	var height := float(meta.get("cover_height", 1.2))
+	var source := String(meta.get("cover_src", src))
+	for i in pts.size():
+		var p: Vector3 = pts[i]
+		if not play_bounds.grow(2.0).has_point(Vector2(p.x, p.z)):
+			continue
+		var block: Vector3 = blocks[i] if i < blocks.size() else fallback_block
+		cover_points.append({"pos": p, "block_center": block, "height": height, "src": source})
 
 
 func _fine_material(name: String) -> Material:
@@ -455,30 +604,84 @@ func _apply_ai_cover_points() -> void:
 		})
 
 
+## 敌人出生点：按「扇区 × 距离带」分层采样，不再全堆在离玩家最远的那一端。
+## 旧版按"离玩家最远"排序取 12 个，结果 12 个点全挤在地图另一头的角落里：
+## 玩家要走完半张图才遇到第一波敌人，敌人之间也抱成一团。
+## 现在：数量按面积算（12~24），远/中/近三个距离带各按扇区轮流取点，
+## 至少离玩家 30 米、彼此至少 8 米；最后按离玩家由远到近排序——
+## Squad 按顺序取点，前几个永远在最远处，后面的补在中近距离。
 func _set_enemy_spawns() -> void:
-	var candidates: Array[Vector3] = []
-	for gz in range(1, _rows - 1, 2):
-		for gx in range(1, _cols - 1, 2):
+	var area := play_bounds.size.x * play_bounds.size.y
+	var wanted := clampi(int(round(area / 1200.0)), 12, 24)
+	var ps := player_spawn
+	var cells: Array[Vector3] = []
+	for gz in _rows:
+		for gx in _cols:
 			# 被建筑/道具占住的格子不能刷敌人：旧版只算距离，敌人会卡在墙里。
 			if _blocked_cells.has("%d,%d" % [gx, gz]):
 				continue
-			candidates.append(_world(gx, gz))
-	candidates.sort_custom(func(a: Vector3, b: Vector3) -> bool:
-		return a.distance_to(player_spawn) > b.distance_to(player_spawn))
-	for p in candidates:
-		if enemy_spawns.size() >= 12:
-			break
-		if p.distance_to(player_spawn) < 30.0:
+			cells.append(_world(gx, gz))
+	if cells.is_empty():
+		return
+	var radius := 0.0
+	for c in cells:
+		radius = maxf(radius, c.distance_to(ps))
+	var gap := clampf(sqrt(area / float(wanted)) * 0.5, 8.0, 16.0)
+	var sectors := 6
+	# 距离带：[下限, 上限)，按最远可达距离的比例切；近带再叠加 30 米硬下限。
+	var bands := [[0.7, 1.01], [0.4, 0.7], [0.0, 0.4]]
+	var quotas := [ceili(wanted * 0.5), ceili(wanted * 0.35), wanted]
+	var chosen: Array[Vector3] = []
+	for b in bands.size():
+		var lo := maxf(float(bands[b][0]) * radius, 30.0)
+		var hi := float(bands[b][1]) * radius
+		if hi <= lo:
 			continue
-		var ok := true
-		for q in enemy_spawns:
-			if q.distance_to(p) < 8.0:
-				ok = false
+		var buckets: Array = []
+		for _s in sectors:
+			buckets.append([])
+		for c in cells:
+			var d := c.distance_to(ps)
+			if d < lo or d >= hi:
+				continue
+			var ang := atan2(c.x - ps.x, c.z - ps.z)
+			var s := clampi(int(floor((ang + PI) / TAU * float(sectors))), 0, sectors - 1)
+			(buckets[s] as Array).append(c)
+		for bucket: Array in buckets:
+			bucket.sort_custom(func(a: Vector3, b2: Vector3) -> bool:
+				return a.distance_to(ps) > b2.distance_to(ps))
+		# 扇区轮流取"这一带里最远的可用点"，取满这一带的配额为止。
+		var got := 0
+		# 近带的配额是"补齐到 wanted"，不是再要 wanted 个。
+		var limit := mini(int(quotas[b]), wanted - chosen.size())
+		var progress := true
+		while got < limit and progress:
+			progress = false
+			for bucket: Array in buckets:
+				if got >= limit:
+					break
+				while not bucket.is_empty():
+					var c: Vector3 = bucket.pop_front()
+					if _spawn_far_enough(c, chosen, gap):
+						chosen.append(c)
+						got += 1
+						progress = true
+						break
+	# 配额没凑满（近带被 30 米下限掏空、小图等）：把间距放宽到 6 米再补一轮。
+	if chosen.size() < wanted:
+		var rest: Array[Vector3] = []
+		for c in cells:
+			if c.distance_to(ps) >= 30.0:
+				rest.append(c)
+		rest.sort_custom(func(a: Vector3, b2: Vector3) -> bool:
+			return a.distance_to(ps) > b2.distance_to(ps))
+		for c in rest:
+			if chosen.size() >= wanted:
 				break
-		if ok:
-			enemy_spawns.append(p)
+			if _spawn_far_enough(c, chosen, 6.0):
+				chosen.append(c)
 	# 小图兜底：四角各放一个，保证合作模式有敌人可打；被占住就跳过，宁可少不可卡。
-	if enemy_spawns.is_empty():
+	if chosen.is_empty():
 		for sx in [0.0, 1.0]:
 			for sz in [0.0, 1.0]:
 				var corner := Vector3(
@@ -486,7 +689,17 @@ func _set_enemy_spawns() -> void:
 					0.1,
 					lerpf(play_bounds.position.y + 3.0, play_bounds.end.y - 3.0, sz))
 				if not _blocked_at(corner):
-					enemy_spawns.append(corner)
+					chosen.append(corner)
+	chosen.sort_custom(func(a: Vector3, b2: Vector3) -> bool:
+		return a.distance_to(ps) > b2.distance_to(ps))
+	enemy_spawns = chosen
+
+
+func _spawn_far_enough(p: Vector3, chosen: Array[Vector3], gap: float) -> bool:
+	for q in chosen:
+		if q.distance_to(p) < gap:
+			return false
+	return true
 
 
 ## 作者指定出生点：写在布局 enemy_spawn_points 里的世界坐标优先。
@@ -528,7 +741,10 @@ func _mark_blocked(entry: Dictionary) -> void:
 func _mark_fine_blocked(entry: Dictionary) -> void:
 	var x := float(entry.get("x", 0.0))
 	var z := float(entry.get("z", 0.0))
-	if String(entry.get("kind", "")) != "wall":
+	var kind := String(entry.get("kind", ""))
+	if kind == "marking":
+		return  # 路面标线不占格：不能把出生点/掩体的刷点抹掉
+	if kind != "wall":
 		_mark_cell_at(x, z)
 		return
 	var length := float(entry.get("len", 2.0))

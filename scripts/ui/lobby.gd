@@ -3,65 +3,60 @@ extends Control
 ## 主菜单：单机、创建局域网房间、加入房间。
 ## 加入必须等主机下发地图种子后再换场景，否则两边地图不同。
 ##
-## 布局：纯中性底色；左侧竖排（标题 / 开始行动 / 行动模式 / 联机设置 / 状态），
-## 右侧是封面展示区（带左侧与底部中性黑渐变遮罩，压暗后叠文字）。
+## 布局：纯黑底；左侧竖排（标题 / 开始行动 / 行动模式 / 联机设置 / 状态）。
 ## 全部用容器 + size_flags 排版，不写绝对坐标：1600×900 设计尺寸下由 canvas_items 拉伸适配
 ## 1280×720 ~ 3440×1440。
 ##
-## 视觉：扁平 + 中性灰阶（除主按钮与房间模式选中态那一个暖琥珀外，所有颜色 R=G=B）。
-## 没有渐变填充、发光、投影；可点按钮只有悬停提亮与按下缩放的 Tween 反馈。
+## 视觉：扁平、直角、无渐变、无投影、无缓动；配色统一走 TacticalUI。
+const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+const LobbyBackdropScript := preload("res://scripts/ui/lobby_backdrop.gd")
+## 装备图鉴：整屏子页，武器/物品/医疗物资按分类查，见 field_manual.gd。
+const FieldManualScript := preload("res://scripts/ui/field_manual.gd")
 
 ## 连接超时：ENet 对不可达 IP 的失败回调可能很慢，大厅先自己兜底。
-## 两台机器走无线/跨网段时握手会被拉长，5 秒会把还在连的情况判成失败，放宽到 9 秒。
-const JOIN_TIMEOUT := 9.0
+## 两台机器走无线/跨网段时握手会被拉长；如果主机正好在进图（建图要几秒），
+## 握手包还会排在主线程后面。9 秒会把这类情况判成失败，放宽到 15 秒并重试一次。
+const JOIN_TIMEOUT := 15.0
 
-## 封面图由另一个任务维护，可能随时被替换；缺失时退化成纯色底，不报错。
-const COVER_PATH := "res://assets/ui/cover.png"
+# ---------------------------------------------------------------- 色板（引用共享主题）
 
-# ---------------------------------------------------------------- 色板（唯一暖色只有 COLOR_ACCENT）
+const COLOR_BG := Color(0.02, 0.03, 0.04, 1.0)
+const COLOR_ACCENT := Color(0.96, 0.71, 0.24, 1.0)
+const COLOR_ACCENT_HOVER := Color(1.0, 0.80, 0.36, 1.0)
+const COLOR_ACCENT_DIM := Color(0.55, 0.40, 0.14, 1.0)
+const COLOR_TEXT := Color(0.93, 0.95, 0.96, 1.0)
+const COLOR_TEXT_SUB := Color(0.70, 0.75, 0.79, 1.0)
+const COLOR_TEXT_DESC := Color(0.52, 0.57, 0.62, 1.0)
+const COLOR_TEXT_OFF := Color(0.44, 0.49, 0.53, 1.0)
+const COLOR_SURFACE := Color(0.055, 0.07, 0.085, 0.96)
+const COLOR_SURFACE_HI := Color(0.06, 0.075, 0.09, 1.0)
+const COLOR_SURFACE_CARD := Color(0.085, 0.105, 0.125, 1.0)
+const COLOR_SELECTED := Color(0.45, 0.33, 0.12, 1.0)
+const COLOR_BORDER := Color(0.27, 0.32, 0.37, 1.0)
+const COLOR_LINE := Color(0.17, 0.21, 0.25, 1.0)
+const COLOR_RULE := Color(0.96, 0.71, 0.24, 1.0)
+const COLOR_MASK := Color(0.02, 0.03, 0.04, 1.0)
+const COLOR_DANGER := Color(0.93, 0.38, 0.33, 1.0)
+const COLOR_SUCCESS := Color(0.42, 0.78, 0.52, 1.0)
+const COLOR_TEXT_DARK := Color(0.04, 0.05, 0.06, 1.0)
 
-## 中性黑灰底，R=G=B。
-const COLOR_BG := Color("#0F0F0F")
-## 强调色：只用于主按钮（单人游戏）与房间模式选中态。
-const COLOR_ACCENT := Color("#D9822B")
-## 主标题。
-const COLOR_TEXT := Color("#F2F2F2")
-## 副标题 / 字段标签。
-const COLOR_TEXT_SUB := Color("#9A9A9A")
-## 说明文字 / 状态行。
-const COLOR_TEXT_DESC := Color("#7A7A7A")
-## 禁用态文字。
-const COLOR_TEXT_OFF := Color("#5A5A5A")
-## 按钮/输入框底色（禁用态同色）。
-const COLOR_SURFACE := Color("#161616")
-## 输入框与选中态底色。
-const COLOR_SURFACE_HI := Color("#141414")
-## 选中态底色（中性）。
-const COLOR_SELECTED := Color("#1A1A1A")
-## 统一 1px 描边。
-const COLOR_BORDER := Color("#2A2A2A")
-## 禁用态描边 / 分隔线。
-const COLOR_LINE := Color("#242424")
-## 标题下的短横条。
-const COLOR_RULE := Color("#3A3A3A")
-## 封面遮罩用的中性黑。
-const COLOR_MASK := Color("#0A0A0A")
-
-## 动效参数。
-const HOVER_LIFT := 0.08
-const HOVER_TIME := 0.08
-const PRESS_TIME := 0.06
-const PRESS_SCALE := 0.97
-const PULSE_SCALE := 1.03
-const PULSE_TIME := 0.06
+## 动效参数全部归零：2000 年代的菜单没有缓动，按下就是按下。
+const HOVER_LIFT := 0.0
+const HOVER_TIME := 0.0
+const PRESS_TIME := 0.0
+const PRESS_SCALE := 1.0
+const PULSE_SCALE := 1.0
+const PULSE_TIME := 0.0
 
 ## 一级入口：点哪一项就整栏切到它自己的页面，返回键回主页。
 const MENU_ENTRIES := [
-	["solo", "单人游戏", "", "solo"],
-	["multi", "多人游戏", "", "multi"],
-	["settings", "设置", "", "settings"],
+	["solo", "单人游戏", "solo"],
+	["multi", "多人游戏", "multi"],
+	["settings", "设置", "settings"],
+	# 图鉴放在设置和退出之间：查完资料接着回设置，或者直接退游戏。
+	["manual", "装备图鉴", "manual"],
 	# target 用伪页面 id "quit"：_make_entry 里特判成直接关进程，不进 _pages。
-	["quit", "退出游戏", "", "quit"],
+	["quit", "退出游戏", "quit"],
 ]
 
 const PAGE_HOME := "home"
@@ -69,6 +64,8 @@ const PAGE_SOLO := "solo"
 const PAGE_MULTI := "multi"
 const PAGE_SETTINGS := "settings"
 const PAGE_KEYS := "keys"
+## 装备图鉴：整屏子页（和升级树一样挂在根节点上），不在左栏里。
+const PAGE_MANUAL := "manual"
 ## 对局规则页：空投数量/价值、禁用增援开关。只在开局前能改。
 const PAGE_MATCH := "match"
 const PAGE_ROOM := "room"
@@ -100,6 +97,9 @@ const ACTION_LABELS := {
 	"lean_right": "右倾身",
 	"pause": "暂停菜单",
 	"inventory": "背包",
+	"equip_gear": "切换手持道具",
+	"deploy_place": "选择部署物",
+	"build_mode": "建造模式",
 }
 
 ## 房间模式（创建房间时生效）。
@@ -130,12 +130,16 @@ var _gpu_index_buttons: Array[Button] = []
 var _gpu_info_label: Label
 var _page_holder: VBoxContainer
 var _pages: Dictionary = {}
+## 背景场景层：可动场景，铺在所有页面之下。
+var _backdrop: Control
 var _current_page := PAGE_HOME
 var _rebinding := ""
 var _rebind_button: Button = null
 var _seed_received := false
 var _fail_reason := ""
 var _joining := false
+## 握手期间就收到了"主机已开局"：等种子到位后直接进战场，不停房间页。
+var _mission_pending := false
 # 主机创建房间时使用的模式；客户端在加入后按主机 _sync_world 下发的值覆盖。
 var _game_mode := "coop"
 var _mode_buttons: Array[Button] = []
@@ -148,10 +152,6 @@ var _room_start: Button = null
 var _room_ready_btn: Button = null
 var _room_timer: Timer = null
 var _continue_btn: Button = null
-## 每日任务悬停面板的八行内容标签，键：task_title / what / how / progress / entries / reward / prereq / fail。
-var _daily_detail_rows: Dictionary = {}
-## 每行外层的行容器：值为空的项整行收起，面板只留这条任务真正有的信息。
-var _daily_detail_lines: Dictionary = {}
 
 
 func _ready() -> void:
@@ -163,6 +163,7 @@ func _ready() -> void:
 	Net.seed_ready.connect(_on_seed_ready)
 	Net.connection_failed.connect(_on_connection_failed)
 	Net.match_started.connect(_enter_mission)
+	Net.peer_left.connect(_on_peer_left)
 
 
 func _build() -> void:
@@ -181,71 +182,35 @@ func _build() -> void:
 	margin.add_child(row)
 
 	row.add_child(_build_menu_column())
-	row.add_child(_build_cover_panel())
 	_show_page(PAGE_HOME)
 
 
 # ---------------------------------------------------------------- 背景
 
-## 纯中性色底 + 四边暗角：中心留亮，视线自然落在左栏操作区，
-## 也让右侧封面图不显得和左侧"两块贴在一起"。
+## 背景：底色 + 可动场景层。场景自己会轮播，这里只负责把它铺满并压在最底下。
 func _build_background() -> void:
 	var base := ColorRect.new()
 	base.color = COLOR_BG
 	base.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(base)
-	var ink := Color(0.0, 0.0, 0.0, 0.5)
-	add_child(_vignette(0.0, 0.0, 0.22, 1.0, ink, Vector2(0, 0), Vector2(1, 0)))
-	add_child(_vignette(0.78, 0.0, 1.0, 1.0, ink, Vector2(1, 0), Vector2(0, 0)))
-	var ink_top := Color(0.0, 0.0, 0.0, 0.3)
-	add_child(_vignette(0.0, 0.0, 1.0, 0.16, ink_top, Vector2(0, 0), Vector2(0, 1)))
-	add_child(_vignette(0.0, 0.84, 1.0, 1.0, ink_top, Vector2(0, 1), Vector2(0, 0)))
 
-
-## 一条从内到外淡出的压暗带，用 anchor 贴住屏幕某一侧。
-func _vignette(left_a: float, top_a: float, right_a: float, bottom_a: float,
-		inner: Color, from: Vector2, to: Vector2) -> TextureRect:
-	var rect := TextureRect.new()
-	rect.texture = _linear_texture(inner, Color(inner.r, inner.g, inner.b, 0.0), from, to)
-	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	rect.stretch_mode = TextureRect.STRETCH_SCALE
-	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rect.anchor_left = left_a
-	rect.anchor_top = top_a
-	rect.anchor_right = right_a
-	rect.anchor_bottom = bottom_a
-	rect.offset_left = 0.0
-	rect.offset_top = 0.0
-	rect.offset_right = 0.0
-	rect.offset_bottom = 0.0
-	return rect
-
-
-func _linear_texture(inner: Color, outer: Color, from: Vector2, to: Vector2) -> GradientTexture2D:
-	var gradient := Gradient.new()
-	gradient.set_color(0, inner)
-	gradient.set_color(1, outer)
-	var texture := GradientTexture2D.new()
-	texture.gradient = gradient
-	texture.fill_from = from
-	texture.fill_to = to
-	texture.width = 256
-	texture.height = 256
-	return texture
+	_backdrop = LobbyBackdropScript.new()
+	_backdrop.name = "Backdrop"
+	add_child(_backdrop)
 
 
 # ---------------------------------------------------------------- 左栏
 
 ## 左栏是一个页面容器：主页 + 四个子页一次建好，切页只改 visible。
 ## 控件常驻，所以来回翻页不会丢 IP、房间模式和滑块位置。
+## 宽度固定在 760：2000 年代的菜单就是左边一列，不铺满整屏。
 func _build_menu_column() -> VBoxContainer:
 	var column := VBoxContainer.new()
 	column.name = "MenuColumn"
-	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	column.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	column.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	column.size_flags_stretch_ratio = 1.35
-	column.custom_minimum_size = Vector2(560, 0)
+	column.custom_minimum_size = Vector2(760, 0)
 	column.add_theme_constant_override("separation", 12)
 
 	_page_holder = VBoxContainer.new()
@@ -264,7 +229,23 @@ func _build_menu_column() -> VBoxContainer:
 	_add_page(PAGE_DAILY, _build_daily_page())
 	# 升级树不塞进左栏：它要整屏宽度，单独盖在大厅最上层。
 	_add_overlay_page(PAGE_TREE, _build_tree_page())
+	# 图鉴同样要整屏：左分类 + 中列表 + 右详情三栏，760 宽塞不下。
+	var manual := FieldManualScript.new()
+	manual.setup(_go_back)
+	_add_overlay_page(PAGE_MANUAL, manual)
+	manual.set_meta("back_to", PAGE_HOME)
 	return column
+
+
+## 房间页内容跟模式有关（空投只在死亡竞赛出现），每次进房间时按当前模式重建一份。
+func _rebuild_room_page() -> void:
+	if _page_holder == null:
+		return
+	var old: Control = _pages.get(PAGE_ROOM, null)
+	if old != null:
+		_page_holder.remove_child(old)
+		old.queue_free()
+	_add_page(PAGE_ROOM, _build_room_page())
 
 
 func _add_page(page_id: String, page: Control) -> void:
@@ -284,6 +265,10 @@ func _add_overlay_page(page_id: String, page: Control) -> void:
 
 
 func _show_page(page_id: String) -> void:
+	# 房间页的分区跟模式有关（空投只在死亡竞赛出现），而页面是 _ready 里一次建好的；
+	# 每次进房间都按当前模式重建，否则"玩家对抗"房里也会摆着空投设置。
+	if page_id == PAGE_ROOM:
+		_rebuild_room_page()
 	if not _pages.has(page_id):
 		return
 	_current_page = page_id
@@ -318,9 +303,10 @@ func _on_quit() -> void:
 	get_tree().quit()
 
 
-## 子页外壳：顶部一行"返回 + 页面名 + 说明"，下面接内容容器。
+## 子页外壳：顶部一行"返回 + 页面名"，下面接内容容器。
 ## 返回 [shell, content]，调用方往 content 里塞控件。
-func _build_page_shell(page_id: String, title_text: String, hint_text: String,
+## hint_text 参数保留给旧调用方，但不再画出来：界面不留解释性小字。
+func _build_page_shell(page_id: String, title_text: String, _hint_text: String,
 		back_to: String) -> Array:
 	var shell := VBoxContainer.new()
 	shell.add_theme_constant_override("separation", 14)
@@ -337,7 +323,7 @@ func _build_page_shell(page_id: String, title_text: String, hint_text: String,
 	back.custom_minimum_size = Vector2(84, 34)
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	back.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_bind_hover(back, _make_style(Color(0, 0, 0, 0), COLOR_BORDER, 5, 1))
+	_bind_hover(back, _make_style(Color(0, 0, 0, 0), COLOR_BORDER, 0, 1))
 	_set_font_colors(back, COLOR_TEXT_SUB, COLOR_TEXT)
 	back.add_theme_font_size_override("font_size", 14)
 	back.pressed.connect(_go_back)
@@ -355,19 +341,11 @@ func _build_page_shell(page_id: String, title_text: String, hint_text: String,
 	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(gap)
 
-	if hint_text != "":
-		var hint := Label.new()
-		hint.text = hint_text
-		hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		hint.add_theme_font_size_override("font_size", 12)
-		hint.add_theme_color_override("font_color", COLOR_TEXT_OFF)
-		head.add_child(hint)
-
-	# 子页的琥珀短线：和主页标题下那条呼应，但更短，表示"这里是二级页面"。
+	# 标题下的一条 1px 白线：和主页标题下那条呼应。
 	var rule := ColorRect.new()
-	rule.color = COLOR_ACCENT
-	rule.custom_minimum_size = Vector2(28, 2)
-	rule.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	rule.color = COLOR_RULE
+	rule.custom_minimum_size = Vector2(0, 1)
+	rule.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shell.add_child(rule)
 
@@ -385,20 +363,25 @@ func _build_header() -> VBoxContainer:
 	var head := VBoxContainer.new()
 	head.add_theme_constant_override("separation", 8)
 
+	# 标题上方一行拉丁小标：给大标题一个"版本号/刊头"的台阶，
+	# 也让左上角这一块不是从零开始的纯空白。
+	var kicker := Label.new()
+	kicker.text = "T A C T I C A L   S T R I K E"
+	kicker.add_theme_font_size_override("font_size", 11)
+	kicker.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+	head.add_child(kicker)
+
 	var title := Label.new()
 	title.text = "战术突袭"
-	title.add_theme_font_size_override("font_size", 72)
+	title.add_theme_font_size_override("font_size", 56)
 	title.add_theme_color_override("font_color", COLOR_TEXT)
-	# 没有额外字体文件：用同色描边把主标题压粗一档，靠字号+颜色+描边拉层级。
-	title.add_theme_constant_override("outline_size", 2)
-	title.add_theme_color_override("font_outline_color", COLOR_TEXT)
 	head.add_child(title)
 
-	# 强调色短横线：整页只有一个饱和色，用在这条线上比用在按钮上更克制。
+	# 标题下一条 1px 白线。
 	var rule := ColorRect.new()
-	rule.color = COLOR_ACCENT
-	rule.custom_minimum_size = Vector2(72, 3)
-	rule.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	rule.color = COLOR_RULE
+	rule.custom_minimum_size = Vector2(0, 1)
+	rule.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(rule)
 	return head
@@ -411,22 +394,23 @@ func _build_home_page() -> VBoxContainer:
 	page.add_theme_constant_override("separation", 10)
 	page.set_meta("back_to", PAGE_HOME)
 
-	# 上部留白比例小一点：标题偏上，入口列表落在视觉中心偏上的位置。
+	# 上部留白比例：标题偏上，入口列表落在视觉中心偏上的位置。
 	var top_push := Control.new()
 	top_push.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_push.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	top_push.size_flags_stretch_ratio = 0.4
+	top_push.size_flags_stretch_ratio = 0.5
 	page.add_child(top_push)
 
 	page.add_child(_build_header())
 
 	var entries := VBoxContainer.new()
 	entries.name = "Entries"
-	entries.add_theme_constant_override("separation", 8)
+	entries.add_theme_constant_override("separation", 10)
 	page.add_child(entries)
-	for entry in MENU_ENTRIES:
+	for i in MENU_ENTRIES.size():
+		var entry: Array = MENU_ENTRIES[i]
 		entries.add_child(_make_entry(String(entry[0]), String(entry[1]),
-				String(entry[2]), String(entry[3])))
+				String(entry[2]), i + 1))
 
 	# 把状态行压到底部，窗口变高时留白落在中间，不会把入口行拉开。
 	var push := Control.new()
@@ -438,41 +422,29 @@ func _build_home_page() -> VBoxContainer:
 	return page
 
 
-## 一级入口一行 62 高：左标题、中灰说明、右箭头。整行就是一个 Button，
-## 内容全是子节点且 mouse_filter=IGNORE，点哪儿都落到 Button 上。
-func _make_entry(entry_id: String, title_text: String, desc_text: String,
-		target: String) -> Button:
+## 一级入口：一行 52 高，左边序号 + 标题。
+## 整行就是一个 Button，内容全是子节点且 mouse_filter=IGNORE，点哪儿都落到 Button 上。
+func _make_entry(entry_id: String, title_text: String, target: String, index: int) -> Button:
 	var card := Button.new()
 	card.name = "Entry_" + entry_id
 	card.focus_mode = Control.FOCUS_NONE
-	card.custom_minimum_size = Vector2(0, 62)
+	card.custom_minimum_size = Vector2(0, 52)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.clip_contents = true
 
 	if target == "quit":
 		# 退出游戏始终可点：不进 _buttons，联机等待时也允许直接关掉进程。
-		_bind_hover(card, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
+		_bind_hover(card, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
 		card.pressed.connect(_on_quit)
 	elif target == "":
 		card.disabled = true
 		card.mouse_default_cursor_shape = Control.CURSOR_ARROW
-		var dim := _make_style(COLOR_SURFACE, COLOR_LINE, 6, 1)
+		var dim := _make_style(COLOR_SURFACE_HI, COLOR_LINE, 0, 1)
 		for state in ["normal", "hover", "pressed", "focus", "disabled"]:
 			card.add_theme_stylebox_override(state, dim)
 	else:
-		_bind_hover(card, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
+		_bind_hover(card, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
 		card.pressed.connect(_show_page.bind(target))
-		# 悬停时左沿亮起一条琥珀竖条：不用改按钮底色也能让人觉得"这行能按"。
-		var accent_bar := ColorRect.new()
-		accent_bar.color = Color(COLOR_ACCENT.r, COLOR_ACCENT.g, COLOR_ACCENT.b, 0.0)
-		accent_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		accent_bar.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-		accent_bar.offset_right = 3.0
-		card.add_child(accent_bar)
-		card.mouse_entered.connect(func() -> void:
-			card.create_tween().tween_property(accent_bar, "color:a", 1.0, 0.09))
-		card.mouse_exited.connect(func() -> void:
-			card.create_tween().tween_property(accent_bar, "color:a", 0.0, 0.09))
 		# 进 _buttons：联机等待时 _set_buttons(false) 会连入口一起禁用，
 		# 免得等待期间又点进别的页面。
 		_buttons.append(card)
@@ -489,25 +461,25 @@ func _make_entry(entry_id: String, title_text: String, desc_text: String,
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pad.add_child(row)
 
+	# 行首序号：让四行看起来是一份列表而不是四块孤立的按钮。
+	var num := Label.new()
+	num.text = "%02d" % index
+	num.custom_minimum_size = Vector2(26, 0)
+	num.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	num.add_theme_font_size_override("font_size", 11)
+	num.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+	num.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(num)
+
 	var title := Label.new()
 	title.text = title_text
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_size_override("font_size", 19)
 	title.add_theme_color_override("font_color",
 			COLOR_TEXT_OFF if target == "" else COLOR_TEXT)
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(title)
-
-	# 说明文字不再画：入口只有标题，界面不留解释性小字。
-	if desc_text != "":
-		var desc := Label.new()
-		desc.text = desc_text
-		desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		desc.add_theme_font_size_override("font_size", 12)
-		desc.add_theme_color_override("font_color", COLOR_TEXT_OFF)
-		desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(desc)
 
 	return card
 
@@ -598,7 +570,7 @@ func _make_campaign_card(ch: Dictionary) -> Button:
 	var done := GameState.campaign.is_completed(id)
 	var card := Button.new()
 	card.name = "Campaign_" + id
-	card.custom_minimum_size = Vector2(0, 68)
+	card.custom_minimum_size = Vector2(0, 44)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.focus_mode = Control.FOCUS_NONE
 	card.clip_contents = true
@@ -610,8 +582,8 @@ func _make_campaign_card(ch: Dictionary) -> Button:
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_theme_constant_override("margin_left", 16)
 	margin.add_theme_constant_override("margin_right", 16)
-	margin.add_theme_constant_override("margin_top", 8)
-	margin.add_theme_constant_override("margin_bottom", 8)
+	margin.add_theme_constant_override("margin_top", 6)
+	margin.add_theme_constant_override("margin_bottom", 6)
 	card.add_child(margin)
 
 	var row := HBoxContainer.new()
@@ -619,34 +591,23 @@ func _make_campaign_card(ch: Dictionary) -> Button:
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(row)
 
-	var left := VBoxContainer.new()
-	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left.add_theme_constant_override("separation", 2)
-	left.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(left)
-
 	var title := Label.new()
 	title.text = "第 %s 章　%s" % [id, String(ch.get("name", ""))]
-	title.add_theme_font_size_override("font_size", 18)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 17)
 	title.add_theme_color_override("font_color", COLOR_TEXT if not locked else COLOR_TEXT_OFF)
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left.add_child(title)
-
-	var sub := Label.new()
-	sub.text = String(ch.get("subtitle", ""))
-	sub.add_theme_font_size_override("font_size", 13)
-	sub.add_theme_color_override("font_color", COLOR_TEXT_SUB if not locked else COLOR_TEXT_OFF)
-	sub.clip_text = true
-	sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left.add_child(sub)
+	row.add_child(title)
 
 	var status := Label.new()
-	status.custom_minimum_size = Vector2(150, 0)
+	status.custom_minimum_size = Vector2(96, 0)
 	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	status.add_theme_font_size_override("font_size", 13)
 	status.text = "未解锁" if locked else ("已通关" if done else "开始")
-	status.add_theme_color_override("font_color", COLOR_TEXT_OFF if locked else (COLOR_ACCENT if not done else COLOR_TEXT_SUB))
+	status.add_theme_color_override("font_color",
+			COLOR_TEXT_OFF if locked else (COLOR_TEXT if not done else COLOR_TEXT_SUB))
 	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(status)
 
@@ -678,7 +639,7 @@ func _build_multi_page() -> VBoxContainer:
 	_name_edit.name = "NameEdit"
 	_name_edit.text = GameState.player_name
 	_name_edit.max_length = GameState.PLAYER_NAME_MAX
-	_name_edit.placeholder_text = "例如 夜枭"
+	_name_edit.placeholder_text = ""
 	_name_edit.custom_minimum_size = Vector2(0, 44)
 	_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_edit.add_theme_font_size_override("font_size", 15)
@@ -725,7 +686,7 @@ func _build_multi_page() -> VBoxContainer:
 
 	_ip_edit = LineEdit.new()
 	_ip_edit.text = "127.0.0.1"
-	_ip_edit.placeholder_text = "例如 192.168.1.20"
+	_ip_edit.placeholder_text = ""
 	_ip_edit.custom_minimum_size = Vector2(0, 44)
 	_ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ip_edit.add_theme_font_size_override("font_size", 15)
@@ -844,8 +805,8 @@ func _build_settings_page() -> VBoxContainer:
 	keys_btn.focus_mode = Control.FOCUS_NONE
 	keys_btn.custom_minimum_size = Vector2(0, 38)
 	keys_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_bind_hover(keys_btn, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
-	_set_font_colors(keys_btn, COLOR_TEXT, Color.WHITE)
+	_bind_hover(keys_btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
+	_set_font_colors(keys_btn, COLOR_TEXT, COLOR_TEXT)
 	keys_btn.add_theme_font_size_override("font_size", 15)
 	keys_btn.pressed.connect(_show_page.bind(PAGE_KEYS))
 	keys_row.add_child(keys_btn)
@@ -859,8 +820,8 @@ func _build_settings_page() -> VBoxContainer:
 	match_btn.focus_mode = Control.FOCUS_NONE
 	match_btn.custom_minimum_size = Vector2(0, 38)
 	match_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_bind_hover(match_btn, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
-	_set_font_colors(match_btn, COLOR_TEXT, Color.WHITE)
+	_bind_hover(match_btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
+	_set_font_colors(match_btn, COLOR_TEXT, COLOR_TEXT)
 	match_btn.add_theme_font_size_override("font_size", 15)
 	match_btn.pressed.connect(_show_page.bind(PAGE_MATCH))
 	match_row.add_child(match_btn)
@@ -883,19 +844,31 @@ func _build_match_page() -> VBoxContainer:
 
 ## 空投与规则的主体。大厅的"对局设置"页和多人部署页共用这一份，
 ## 免得两处各写一套、改了一边忘另一边。
-func _build_match_body(parent: VBoxContainer) -> void:
-	parent.add_child(_section("空投"))
-	var count_sel := [3, 5, 8].find(clampi(int(GameState.supply_count), 1, 8))
-	parent.add_child(_choice_row("每箱件数", ["三件", "五件", "八件"],
-			1 if count_sel < 0 else count_sel, _on_supply_count))
-	parent.add_child(_choice_row("物资价值", ["低", "中", "高"],
-			clampi(int(GameState.supply_value) - 1, 0, 2), _on_supply_value))
+## show_airdrop=false 时只留规则：合作/对抗局里没有空投，摆出来调了也没反应。
+func _build_match_body(parent: VBoxContainer, show_airdrop := true,
+		show_ai_rule := true) -> void:
+	if show_airdrop:
+		parent.add_child(_section("空投"))
+		var count_sel := [3, 5, 8].find(clampi(int(GameState.supply_count), 1, 8))
+		parent.add_child(_choice_row("每箱件数", ["三件", "五件", "八件"],
+				1 if count_sel < 0 else count_sel, _on_supply_count))
+		parent.add_child(_choice_row("物资价值", ["低", "中", "高"],
+				clampi(int(GameState.supply_value) - 1, 0, 2), _on_supply_value))
 
 	parent.add_child(_section("规则"))
-	parent.add_child(_toggle_row("禁用 AI 增援", GameState.rule_no_ai_reinforce,
-			_on_no_ai_reinforce))
+	# 对抗局没有 AI，"禁用 AI 增援"摆出来是死开关；只留玩家增援（一条命制）。
+	if show_ai_rule:
+		parent.add_child(_toggle_row("禁用 AI 增援", GameState.rule_no_ai_reinforce,
+				_on_no_ai_reinforce))
 	parent.add_child(_toggle_row("禁用玩家增援", GameState.rule_no_player_reinforce,
 			_on_no_player_reinforce))
+
+
+## 当前房间模式：联机时以主机下发为准（客户端本地没有模式选择），否则看建房选择。
+func _room_mode() -> String:
+	if Net.online():
+		return Net.game_mode
+	return _game_mode
 
 
 ## 多人部署页：建房/连上后停在这里，等所有客户端就绪，主机点"开始行动"才开打。
@@ -910,7 +883,9 @@ func _build_room_page() -> VBoxContainer:
 	_room_list.add_theme_constant_override("separation", 6)
 	content.add_child(_room_list)
 
-	_build_match_body(content)
+	# 空投只在死亡竞赛生效；AI 增援只在有 AI 的局里才有意义。
+	var mode := _room_mode()
+	_build_match_body(content, mode == "deathmatch", mode != "pvp")
 
 	# 客户端看到的"准备"，主机看到的"开始行动"。两边都准备齐了主机才能开。
 	_room_ready_btn = Button.new()
@@ -1015,6 +990,18 @@ func _on_name_focus_exited() -> void:
 func _enter_mission() -> void:
 	if not is_inside_tree():
 		return
+	# 还在握手时收到开局（中途加入的人会先收到种子、紧接着收到开局）：
+	# 这里直接切场景会把 _wait_for_seed 那个协程连同大厅一起释放，握手结果就丢了，
+	# 表现就是"点了加入、连上了，但一直没有进游戏"。先记下来，等握手完成再进。
+	if _joining:
+		_mission_pending = true
+		return
+	_enter_mission_now()
+
+
+func _enter_mission_now() -> void:
+	if not is_inside_tree():
+		return
 	# 联机对局的模式由 Net.game_mode 决定，清掉单机残留即可。
 	GameState.session_mode = "coop"
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
@@ -1034,8 +1021,8 @@ func _choice_row(label_text: String, options: Array, selected: int,
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.custom_minimum_size = Vector2(0, 38)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_bind_hover(btn, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
-		_set_font_colors(btn, COLOR_TEXT, Color.WHITE)
+		_bind_hover(btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
+		_set_font_colors(btn, COLOR_TEXT, COLOR_TEXT)
 		btn.add_theme_font_size_override("font_size", 15)
 		_style_toggle(btn)
 		btn.pressed.connect(on_pick.bind(i))
@@ -1043,12 +1030,13 @@ func _choice_row(label_text: String, options: Array, selected: int,
 	return row
 
 
-## 单选/开关按钮的选中态：琥珀边框 + 琥珀字。没有它会看不出当前选的是哪个。
+## 单选/开关按钮的选中态：琥珀描边 + 琥珀字 + 略亮的底。
+## 不用整块琥珀填充：一屏十几个选项时，满屏亮块会盖过真正的主操作按钮。
 func _style_toggle(btn: Button) -> void:
 	btn.add_theme_stylebox_override("pressed",
-			_make_style(COLOR_SURFACE_HI, COLOR_ACCENT, 6, 1))
-	btn.add_theme_color_override("font_pressed_color", COLOR_ACCENT)
-	btn.add_theme_color_override("font_hover_pressed_color", COLOR_ACCENT)
+			_make_style(COLOR_ACCENT_DIM, COLOR_ACCENT, 0, 1))
+	btn.add_theme_color_override("font_pressed_color", COLOR_ACCENT_HOVER)
+	btn.add_theme_color_override("font_hover_pressed_color", COLOR_ACCENT_HOVER)
 
 
 ## 一行开关：关 / 开。
@@ -1065,8 +1053,8 @@ func _toggle_row(label_text: String, enabled: bool, on_toggle: Callable) -> HBox
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.custom_minimum_size = Vector2(0, 38)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_bind_hover(btn, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
-		_set_font_colors(btn, COLOR_TEXT, Color.WHITE)
+		_bind_hover(btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
+		_set_font_colors(btn, COLOR_TEXT, COLOR_TEXT)
 		btn.add_theme_font_size_override("font_size", 15)
 		_style_toggle(btn)
 		btn.pressed.connect(on_toggle.bind(value))
@@ -1152,11 +1140,6 @@ func _build_daily_page() -> VBoxContainer:
 	for task: Dictionary in GameState.daily.tasks:
 		content.add_child(_task_row(task))
 
-	content.add_child(_section("任务详情", "将光标停在任务上查看"))
-	content.add_child(_build_daily_detail())
-	if not GameState.daily.tasks.is_empty():
-		_show_daily_detail(GameState.daily.tasks[0])
-
 	var tree_btn := _make_button("升级树")
 	_style_secondary(tree_btn)
 	tree_btn.pressed.connect(_show_page.bind(PAGE_TREE))
@@ -1172,21 +1155,18 @@ func _stat_label(text: String) -> Label:
 	return label
 
 
-## 一条任务：名字 + 进度条 + 奖励。完成的整行转琥珀，扫一眼就知道哪条结了。
-## 整行接悬停：Godot 的 mouse_entered 只在最上层非 IGNORE 的控件上触发，
-## 所以行本身设 STOP，行内的进度条改 IGNORE，鼠标在行内任何位置都算悬停在本行。
+## 一条任务：名字 + 进度条 + 奖励。完成的整行转亮，扫一眼就知道哪条结了。
 func _task_row(task: Dictionary) -> Control:
 	var done := bool(task["done"])
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	row.mouse_filter = Control.MOUSE_FILTER_STOP
-	row.mouse_entered.connect(_show_daily_detail.bind(task))
 
 	var title := Label.new()
 	title.text = String(task["name"])
 	title.custom_minimum_size = Vector2(150, 0)
 	title.add_theme_font_size_override("font_size", 15)
-	title.add_theme_color_override("font_color", COLOR_ACCENT if done else COLOR_TEXT)
+	title.add_theme_color_override("font_color", COLOR_TEXT if done else COLOR_TEXT_SUB)
 	row.add_child(title)
 
 	var bar := ProgressBar.new()
@@ -1197,8 +1177,8 @@ func _task_row(task: Dictionary) -> Control:
 	bar.custom_minimum_size = Vector2(0, 6)
 	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	bar.add_theme_stylebox_override("background", _make_style(COLOR_SURFACE_HI, COLOR_BORDER, 3, 1))
-	bar.add_theme_stylebox_override("fill", _make_style(COLOR_ACCENT, COLOR_ACCENT, 3, 0))
+	bar.add_theme_stylebox_override("background", _make_style(COLOR_SURFACE_HI, COLOR_BORDER, 0, 1))
+	bar.add_theme_stylebox_override("fill", _make_style(COLOR_ACCENT, COLOR_ACCENT, 0, 0))
 	row.add_child(bar)
 
 	var count := Label.new()
@@ -1206,7 +1186,7 @@ func _task_row(task: Dictionary) -> Control:
 	count.custom_minimum_size = Vector2(112, 0)
 	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	count.add_theme_font_size_override("font_size", 13)
-	count.add_theme_color_override("font_color", COLOR_ACCENT if done else COLOR_TEXT_SUB)
+	count.add_theme_color_override("font_color", COLOR_TEXT if done else COLOR_TEXT_SUB)
 	row.add_child(count)
 
 	var reward := Label.new()
@@ -1219,78 +1199,9 @@ func _task_row(task: Dictionary) -> Control:
 	reward.custom_minimum_size = Vector2(180, 0)
 	reward.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	reward.add_theme_font_size_override("font_size", 13)
-	reward.add_theme_color_override("font_color", COLOR_ACCENT if done else COLOR_TEXT_DESC)
+	reward.add_theme_color_override("font_color", COLOR_TEXT if done else COLOR_TEXT_DESC)
 	row.add_child(reward)
 	return row
-
-
-# ---------------------------------------------------------------- 每日任务悬停面板
-
-## 设计稿第三节的固定八行，改成任务简报口径：任务 / 目标 / 判定 / 进度 /
-## 修正条件 / 报酬 / 解锁条件 / 失败条件。值为空的行整行收起，不摆占位文字。
-## 面板常驻在任务列表下面，默认显示第一条；悬停任意一行就切到那一条，数值全部从存档现算。
-func _build_daily_detail() -> Control:
-	var box := VBoxContainer.new()
-	box.name = "DailyDetail"
-	box.add_theme_constant_override("separation", 4)
-	_daily_detail_rows.clear()
-	_daily_detail_lines.clear()
-	for spec: Array in [
-		["任务", "task_title"], ["目标", "what"], ["判定", "how"], ["进度", "progress"],
-		["修正条件", "entries"], ["报酬", "reward"], ["解锁条件", "prereq"], ["失败条件", "fail"],
-	]:
-		var line := HBoxContainer.new()
-		line.add_theme_constant_override("separation", 10)
-
-		var key := Label.new()
-		key.text = String(spec[0])
-		key.custom_minimum_size = Vector2(72, 0)
-		key.add_theme_font_size_override("font_size", 12)
-		key.add_theme_color_override("font_color", COLOR_TEXT_DESC)
-		line.add_child(key)
-
-		var value := Label.new()
-		value.text = "—"
-		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		value.add_theme_font_size_override("font_size", 13)
-		value.add_theme_color_override("font_color", COLOR_TEXT)
-		line.add_child(value)
-
-		box.add_child(line)
-		_daily_detail_rows[String(spec[1])] = value
-		_daily_detail_lines[String(spec[1])] = line
-	return box
-
-
-func _show_daily_detail(task: Dictionary) -> void:
-	if _daily_detail_rows.is_empty():
-		return
-	var daily = GameState.daily
-	var mode: String = daily.mode_text(task)
-	var head := String(task["name"])
-	if mode != "":
-		head += "  ［%s］" % mode
-	_set_daily_detail("task_title", head)
-	_set_daily_detail("what", daily.what_text(task))
-	_set_daily_detail("how", daily.how_text(task))
-	_set_daily_detail("progress", daily.progress_text(task))
-	_set_daily_detail("entries", daily.entries_text(task))
-	_set_daily_detail("reward", daily.reward_text(task))
-	_set_daily_detail("prereq", daily.prereq_text(task))
-	_set_daily_detail("fail", daily.fail_text(task))
-
-
-## 「无」/ 空串一律按没有这一项处理：整行隐藏，不留占位。
-func _set_daily_detail(key: String, text: String) -> void:
-	var label := _daily_detail_rows.get(key) as Label
-	if label == null:
-		return
-	var empty := text.strip_edges() == "" or text.strip_edges() == "无"
-	label.text = "" if empty else text
-	var line := _daily_detail_lines.get(key) as Control
-	if line != null:
-		line.visible = not empty
 
 
 # ---------------------------------------------------------------- 升级树（思维导图）
@@ -1322,6 +1233,8 @@ const TREE_BRANCHES := [
 	["headset", "战术耳机"],
 	["device", "夜视与光学设备"],
 	["support", "支援标记弹"],
+	["equipment", "手持道具"],
+	["deployable", "部署物"],
 ]
 
 var _tree_canvas: Control = null
@@ -1352,11 +1265,11 @@ func _build_tree_page() -> Control:
 	margin.add_theme_constant_override("margin_top", 32)
 	margin.add_theme_constant_override("margin_bottom", 32)
 	page.add_child(margin)
-	var parts := _build_page_shell(PAGE_TREE, "升级树", "点节点解锁 · 连线是前置", PAGE_DAILY)
+	var parts := _build_page_shell(PAGE_TREE, "升级树", "", PAGE_DAILY)
 	margin.add_child(parts[0])
 	var content: VBoxContainer = parts[1]
 
-	# 顶栏只放两个数：技能点决定"现在能点什么"，等级决定哪些节点有等级门槛。
+	# 顶栏只放技能点与等级。
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 18)
 	content.add_child(bar)
@@ -1365,12 +1278,6 @@ func _build_tree_page() -> Control:
 	_tree_points.add_theme_font_size_override("font_size", 14)
 	_tree_points.add_theme_color_override("font_color", COLOR_TEXT)
 	bar.add_child(_tree_points)
-	var legend := Label.new()
-	legend.text = "琥珀 = 已解锁 · 亮字 = 现在可点 · 暗字 = 前置或门槛未满足"
-	legend.add_theme_font_size_override("font_size", 12)
-	legend.add_theme_color_override("font_color", COLOR_TEXT_OFF)
-	legend.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	bar.add_child(legend)
 
 	var scroll := ScrollContainer.new()
 	scroll.name = "TreeScroll"
@@ -1523,7 +1430,7 @@ func _build_tree_root(pos: Vector2) -> void:
 	panel.size = Vector2(TREE_ROOT_W, TREE_ROOT_H)
 	panel.custom_minimum_size = Vector2(TREE_ROOT_W, TREE_ROOT_H)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_theme_stylebox_override("panel", _make_style(COLOR_SURFACE, COLOR_ACCENT, 8, 1))
+	panel.add_theme_stylebox_override("panel", _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
 	_tree_canvas.add_child(panel)
 
 	var pad := MarginContainer.new()
@@ -1547,15 +1454,9 @@ func _build_tree_root(pos: Vector2) -> void:
 
 	_tree_root_points = Label.new()
 	_tree_root_points.add_theme_font_size_override("font_size", 13)
-	_tree_root_points.add_theme_color_override("font_color", COLOR_ACCENT)
+	_tree_root_points.add_theme_color_override("font_color", COLOR_TEXT_SUB)
 	_tree_root_points.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_tree_root_points)
-
-	var hint := Label.new()
-	hint.text = "解锁只是购买权"
-	hint.add_theme_font_size_override("font_size", 11)
-	hint.add_theme_color_override("font_color", COLOR_TEXT_OFF)
-	box.add_child(hint)
 
 
 func _make_tree_category(cat_name: String, title_text: String) -> Control:
@@ -1564,7 +1465,7 @@ func _make_tree_category(cat_name: String, title_text: String) -> Control:
 	box.add_theme_constant_override("separation", 8)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var bar := ColorRect.new()
-	bar.color = COLOR_ACCENT
+	bar.color = COLOR_RULE
 	bar.custom_minimum_size = Vector2(2, 0)
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(bar)
@@ -1593,7 +1494,7 @@ func _make_tree_node(n: Dictionary) -> Button:
 
 ## 节点样式：思维导图里的节点比列表按钮窄，左右内边距收到 8px。
 func _tree_node_style(bg: Color, border: Color, border_width: int = 1) -> StyleBoxFlat:
-	var style := _make_style(bg, border, 6, border_width)
+	var style := _make_style(bg, border, 0, border_width)
 	style.content_margin_left = 8
 	style.content_margin_right = 8
 	style.content_margin_top = 4
@@ -1629,29 +1530,24 @@ func _refresh_tree_graph() -> void:
 		if profile.has(key):
 			btn.text = "✓ " + node_name
 			btn.disabled = true
-			btn.tooltip_text = String(n.get("desc", ""))
-			var done := _tree_node_style(
-				Color(COLOR_ACCENT.r, COLOR_ACCENT.g, COLOR_ACCENT.b, 0.10), COLOR_ACCENT)
+			var done := _tree_node_style(COLOR_SELECTED, COLOR_ACCENT)
 			for state in ["normal", "hover", "pressed", "disabled"]:
 				btn.add_theme_stylebox_override(state, done)
-			_set_font_colors(btn, COLOR_ACCENT, COLOR_ACCENT)
-			btn.add_theme_color_override("font_disabled_color", COLOR_ACCENT)
+			_set_font_colors(btn, COLOR_TEXT_DARK, COLOR_TEXT_DARK)
+			btn.add_theme_color_override("font_disabled_color", COLOR_TEXT_DARK)
 			continue
 
 		var text := "%s · %d点" % [node_name, cost]
 		if gate != "":
 			text += " " + gate
 		btn.text = text
-		var desc := String(n.get("desc", ""))
-		var req := String(profile.unlock_requirement_text(key))
-		btn.tooltip_text = desc if req == "" else "%s\n还差：%s" % [desc, req]
 		if profile.can_unlock(key):
 			btn.disabled = false
-			_bind_hover(btn, _tree_node_style(COLOR_SURFACE, COLOR_BORDER))
-			_set_font_colors(btn, COLOR_TEXT, Color.WHITE)
+			_bind_hover(btn, _tree_node_style(COLOR_SURFACE_CARD, COLOR_BORDER))
+			_set_font_colors(btn, COLOR_TEXT, COLOR_TEXT)
 		else:
 			btn.disabled = true
-			var locked := _tree_node_style(COLOR_SURFACE, COLOR_LINE)
+			var locked := _tree_node_style(COLOR_SURFACE_HI, COLOR_LINE)
 			for state in ["normal", "hover", "pressed", "disabled"]:
 				btn.add_theme_stylebox_override(state, locked)
 			_set_font_colors(btn, COLOR_TEXT_OFF, COLOR_TEXT_OFF)
@@ -1670,11 +1566,11 @@ func _draw_tree_links(canvas: Control) -> void:
 		var color := COLOR_LINE
 		if child == "":
 			# 根 → 支线的主干：比节点连线更实，一眼能顺着读完所有支线。
-			color = Color(COLOR_ACCENT.r, COLOR_ACCENT.g, COLOR_ACCENT.b, 0.42)
+			color = COLOR_TEXT_SUB
 		elif profile.has(child):
-			color = Color(COLOR_ACCENT.r, COLOR_ACCENT.g, COLOR_ACCENT.b, 0.72)
+			color = COLOR_ACCENT
 		elif profile.can_unlock(child):
-			color = Color(COLOR_TEXT_SUB.r, COLOR_TEXT_SUB.g, COLOR_TEXT_SUB.b, 0.8)
+			color = COLOR_TEXT_SUB
 		var width := 2.5 if child == "" else 2.0
 		# 母线的竖段和横向短接头走直线，套贝塞尔会鼓成一个圈。
 		if absf(to.x - from.x) < 0.5 or absf(to.y - from.y) < 0.5:
@@ -1756,8 +1652,8 @@ func _make_key_row(action: String) -> HBoxContainer:
 	key_btn.focus_mode = Control.FOCUS_NONE
 	key_btn.custom_minimum_size = Vector2(128, 34)
 	key_btn.set_meta("action", action)
-	_bind_hover(key_btn, _make_style(COLOR_SURFACE, COLOR_BORDER, 5, 1))
-	_set_font_colors(key_btn, COLOR_TEXT, Color.WHITE)
+	_bind_hover(key_btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
+	_set_font_colors(key_btn, COLOR_TEXT, COLOR_TEXT)
 	key_btn.add_theme_font_size_override("font_size", 14)
 	key_btn.pressed.connect(_start_rebind.bind(action, key_btn))
 	row.add_child(key_btn)
@@ -1782,7 +1678,7 @@ func _start_rebind(action: String, button: Button) -> void:
 	_rebinding = action
 	_rebind_button = button
 	button.text = "按新键"
-	button.add_theme_color_override("font_color", COLOR_ACCENT)
+	button.add_theme_color_override("font_color", COLOR_TEXT)
 
 
 func _cancel_rebind() -> void:
@@ -1932,7 +1828,7 @@ func _refresh_graphics_choices() -> void:
 	if _gpu_info_label != null:
 		_gpu_info_label.text = "显卡：" + _gpu_text()
 		_gpu_info_label.add_theme_color_override("font_color",
-				Color(1.0, 0.45, 0.4) if GameState.gpu_software else COLOR_TEXT_DESC)
+				COLOR_TEXT if GameState.gpu_software else COLOR_TEXT_DESC)
 
 
 func _style_choice(buttons: Array[Button], meta_key: String, current: int) -> void:
@@ -1980,7 +1876,7 @@ func _on_gpu_index(choice: int) -> void:
 	var err := String(gpu.restart_with_gpu(index, false))
 	if err != "" and _gpu_info_label != null:
 		_gpu_info_label.text = "切换显卡失败：" + err
-		_gpu_info_label.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
+		_gpu_info_label.add_theme_color_override("font_color", COLOR_TEXT)
 
 
 func _on_force_high_perf() -> void:
@@ -1990,7 +1886,7 @@ func _on_force_high_perf() -> void:
 	var err := String(gpu.restart_with_gpu(-1, true))
 	if err != "" and _gpu_info_label != null:
 		_gpu_info_label.text = "强制独显失败：" + err
-		_gpu_info_label.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
+		_gpu_info_label.add_theme_color_override("font_color", COLOR_TEXT)
 
 
 func _on_volume(value: float) -> void:
@@ -2009,8 +1905,8 @@ func _build_status() -> Label:
 	return _status
 
 
-## 小标题 + 说明 + 一条淡分隔线。
-func _section(title_text: String, hint_text: String = "") -> HBoxContainer:
+## 小标题 + 一条淡分隔线。hint_text 保留给旧调用方，但不再画出来。
+func _section(title_text: String, _hint_text: String = "") -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 
@@ -2020,13 +1916,6 @@ func _section(title_text: String, hint_text: String = "") -> HBoxContainer:
 	label.add_theme_color_override("font_color", COLOR_TEXT_DESC)
 	row.add_child(label)
 
-	if hint_text != "":
-		var hint := Label.new()
-		hint.text = hint_text
-		hint.add_theme_font_size_override("font_size", 12)
-		hint.add_theme_color_override("font_color", COLOR_TEXT_OFF)
-		row.add_child(hint)
-
 	var line := ColorRect.new()
 	line.color = COLOR_LINE
 	line.custom_minimum_size = Vector2(0, 1)
@@ -2035,90 +1924,6 @@ func _section(title_text: String, hint_text: String = "") -> HBoxContainer:
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(line)
 	return row
-
-
-# ---------------------------------------------------------------- 右栏：封面展示区
-
-func _build_cover_panel() -> Control:
-	var panel := Control.new()
-	panel.name = "CoverPanel"
-	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	panel.custom_minimum_size = Vector2(380, 0)
-	panel.clip_contents = false
-
-	var cover := TextureRect.new()
-	cover.name = "Cover"
-	cover.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	cover.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	if ResourceLoader.exists(COVER_PATH):
-		cover.texture = load(COVER_PATH)
-	panel.add_child(cover)
-
-	# 左侧渐变：把封面左缘融进底色，避免和左栏之间出现硬边。
-	var left_mask := TextureRect.new()
-	left_mask.texture = _linear_texture(
-		Color(COLOR_BG.r, COLOR_BG.g, COLOR_BG.b, 0.96),
-		Color(COLOR_BG.r, COLOR_BG.g, COLOR_BG.b, 0.0),
-		Vector2(0, 0), Vector2(1, 0))
-	left_mask.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	left_mask.stretch_mode = TextureRect.STRETCH_SCALE
-	left_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left_mask.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	panel.add_child(left_mask)
-
-	# 底部渐变：文字压在这层中性黑暗角上才读得清。
-	var bottom_mask := TextureRect.new()
-	bottom_mask.texture = _linear_texture(
-		Color(COLOR_MASK.r, COLOR_MASK.g, COLOR_MASK.b, 0.0),
-		Color(COLOR_MASK.r, COLOR_MASK.g, COLOR_MASK.b, 0.92),
-		Vector2(0, 0.30), Vector2(0, 1))
-	bottom_mask.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bottom_mask.stretch_mode = TextureRect.STRETCH_SCALE
-	bottom_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_mask.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	panel.add_child(bottom_mask)
-
-	panel.add_child(_build_cover_overlay())
-
-	# 只画边框的框线层，盖在封面之上，边缘收得干净。
-	var frame := Panel.new()
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	frame.add_theme_stylebox_override("panel", _make_style(Color(0, 0, 0, 0), COLOR_BORDER, 6, 1))
-	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	panel.add_child(frame)
-	return panel
-
-
-func _build_cover_overlay() -> MarginContainer:
-	var overlay := MarginContainer.new()
-	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	overlay.add_theme_constant_override("margin_left", 28)
-	overlay.add_theme_constant_override("margin_right", 24)
-	overlay.add_theme_constant_override("margin_top", 22)
-	overlay.add_theme_constant_override("margin_bottom", 26)
-	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-
-	var column := VBoxContainer.new()
-	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	overlay.add_child(column)
-
-	var top := HBoxContainer.new()
-	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(top)
-
-	var grow := Control.new()
-	grow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	grow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top.add_child(grow)
-
-	var spacer := Control.new()
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	column.add_child(spacer)
-	return overlay
 
 
 # ---------------------------------------------------------------- 按钮与卡片
@@ -2133,34 +1938,38 @@ func _make_button(text: String) -> Button:
 	return button
 
 
-## 主按钮：纯琥珀色块 + 1px 同色描边（扁平，没有渐变和投影），深色字。
+## 主按钮：琥珀底深字，是整套界面里唯一的大面积亮色。
 func _style_primary(button: Button) -> void:
-	_bind_hover(button, _make_style(COLOR_ACCENT, COLOR_ACCENT, 6, 1))
-	button.set_meta("pulse_ok", true)
-	_set_font_colors(button, Color("#141414"), Color("#000000"))
+	_bind_hover(button, _make_style(COLOR_ACCENT, COLOR_ACCENT, 0, 1))
+	_set_font_colors(button, COLOR_TEXT_DARK, COLOR_TEXT_DARK)
 	button.add_theme_font_size_override("font_size", 20)
-	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE, COLOR_LINE, 6, 1))
+	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE_HI, COLOR_LINE, 0, 1))
+	button.add_theme_color_override("font_disabled_color", COLOR_TEXT_OFF)
 
 
-## 次级按钮：中性深灰块 + 1px 描边，悬停整体提亮 8%。
+## 次级按钮：卡片底 + 1px 描边，悬停只把描边提亮。
 func _style_secondary(button: Button) -> void:
-	_bind_hover(button, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
-	_set_font_colors(button, COLOR_TEXT, Color.WHITE)
+	_bind_hover(button, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
+	_set_font_colors(button, COLOR_TEXT, COLOR_TEXT)
 	button.add_theme_font_size_override("font_size", 16)
-	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE, COLOR_LINE, 6, 1))
+	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE_HI, COLOR_LINE, 0, 1))
 
 
-## 房间模式按钮：选中 = 琥珀 1px 描边 + 琥珀字 + 中性深底，未选 = 灰阶。
+## 房间模式按钮：选中 = 琥珀底深字，未选 = 卡片底灰字。
 func _style_mode_button(button: Button, selected: bool) -> void:
-	var bg := COLOR_SELECTED if selected else COLOR_SURFACE
+	var bg := COLOR_SELECTED if selected else COLOR_SURFACE_CARD
 	var border := COLOR_ACCENT if selected else COLOR_BORDER
-	_bind_hover(button, _make_style(bg, border, 6, 1))
-	_set_font_colors(button, COLOR_ACCENT if selected else COLOR_TEXT_SUB, Color.WHITE)
+	_bind_hover(button, _make_style(bg, border, 0, 1))
+	if selected:
+		_set_font_colors(button, COLOR_TEXT_DARK, COLOR_TEXT_DARK)
+	else:
+		_set_font_colors(button, COLOR_TEXT_SUB, COLOR_TEXT)
 	button.add_theme_font_size_override("font_size", 14)
-	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE, COLOR_LINE, 6, 1))
+	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE_HI, COLOR_LINE, 0, 1))
 
 
 ## 行动模式卡：target_page 为空是未开放占位，非空是已接通、可点击的入口。
+## 卡片只有标题，没有副标题和角标。
 func _make_mode_card(mode_id: String, title_text: String, target_page := "") -> Button:
 	var available := target_page != ""
 	var card := Button.new()
@@ -2168,13 +1977,13 @@ func _make_mode_card(mode_id: String, title_text: String, target_page := "") -> 
 	card.focus_mode = Control.FOCUS_NONE
 	card.disabled = not available
 	card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
-	card.custom_minimum_size = Vector2(184, 92)
+	card.custom_minimum_size = Vector2(160, 46)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.set_meta("mode_id", mode_id)
 	if available:
-		_bind_hover(card, _make_style(COLOR_SURFACE, COLOR_BORDER, 6, 1))
+		_bind_hover(card, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
 	else:
-		var dim := _make_style(COLOR_SURFACE, COLOR_LINE, 6, 1)
+		var dim := _make_style(COLOR_SURFACE_HI, COLOR_LINE, 0, 1)
 		for state in ["normal", "hover", "pressed", "focus", "disabled"]:
 			card.add_theme_stylebox_override(state, dim)
 
@@ -2182,41 +1991,16 @@ func _make_mode_card(mode_id: String, title_text: String, target_page := "") -> 
 	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pad.add_theme_constant_override("margin_left", 14)
 	pad.add_theme_constant_override("margin_right", 12)
-	pad.add_theme_constant_override("margin_top", 12)
-	pad.add_theme_constant_override("margin_bottom", 10)
 	pad.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	card.add_child(pad)
 
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 6)
-	pad.add_child(box)
-
-	var head := HBoxContainer.new()
-	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	head.add_theme_constant_override("separation", 6)
-	box.add_child(head)
-
 	var title := Label.new()
 	title.text = title_text
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 17)
 	title.add_theme_color_override("font_color", COLOR_TEXT if available else COLOR_TEXT_OFF)
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	head.add_child(title)
-
-	var grow := Control.new()
-	grow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	grow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(grow)
-
-	if not available:
-		var badge := Label.new()
-		badge.text = "敬请期待"
-		badge.add_theme_font_size_override("font_size", 11)
-		badge.add_theme_color_override("font_color", COLOR_TEXT_OFF)
-		badge.add_theme_stylebox_override("normal", _chip_style())
-		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		head.add_child(badge)
+	pad.add_child(title)
 
 	if available:
 		card.pressed.connect(_show_page.bind(target_page))
@@ -2236,13 +2020,6 @@ func _on_mode_pressed(mode_id: String) -> void:
 func _set_buttons(enabled: bool) -> void:
 	for button in _buttons:
 		button.disabled = not enabled
-		if button.has_meta("normal_style"):
-			# 恢复常态色（悬停提亮过的底色要收回来）并解除 hover 换的样式。
-			var style := button.get_meta("normal_style") as StyleBoxFlat
-			if style != null and button.has_meta("base_bg"):
-				style.bg_color = button.get_meta("base_bg")
-			if enabled:
-				button.add_theme_stylebox_override("normal", style)
 
 
 func _on_mode(mode: String) -> void:
@@ -2259,13 +2036,15 @@ func _refresh_mode_buttons() -> void:
 
 # ---------------------------------------------------------------- 样式工具
 
-## 扁平的 StyleBox：只有底色 + 1px 描边 + 圆角，没有渐变/发光/投影。
-func _make_style(bg: Color, border: Color, radius: int = 6, border_width: int = 1) -> StyleBoxFlat:
+## 扁平的 StyleBox：只有底色 + 1px 描边，直角，没有渐变/发光/投影。
+## radius 参数保留给旧调用方，一律按 0 处理。
+func _make_style(bg: Color, border: Color, _radius: int = 0, border_width: int = 1) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = bg
 	style.border_color = border
 	style.set_border_width_all(border_width)
-	style.set_corner_radius_all(radius)
+	style.set_corner_radius_all(0)
+	style.anti_aliasing = false
 	style.content_margin_left = 16
 	style.content_margin_right = 16
 	style.content_margin_top = 9
@@ -2274,8 +2053,8 @@ func _make_style(bg: Color, border: Color, radius: int = 6, border_width: int = 
 
 
 func _input_style(focused: bool) -> StyleBoxFlat:
-	var border := Color("#555555") if focused else COLOR_BORDER
-	var style := _make_style(COLOR_SURFACE_HI, border, 6, 1)
+	var border := COLOR_ACCENT if focused else COLOR_BORDER
+	var style := _make_style(COLOR_SURFACE_HI, border, 0, 1)
 	style.content_margin_left = 12
 	style.content_margin_right = 12
 	style.content_margin_top = 8
@@ -2283,111 +2062,18 @@ func _input_style(focused: bool) -> StyleBoxFlat:
 	return style
 
 
-func _chip_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = COLOR_SELECTED
-	style.border_color = COLOR_BORDER
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(4)
-	style.content_margin_left = 7
-	style.content_margin_right = 7
-	style.content_margin_top = 2
-	style.content_margin_bottom = 2
-	return style
-
-
-## 悬停：同一块 StyleBox 的底色用 Tween 提亮 8%（0.08s），离开时缓回原色。
-## 同一份样式同时挂给 normal/hover/pressed，靠缩放表达按下，不再换色。
-## 顺带把按下/回弹的 Tween 接到 button_down / button_up / pressed 上 —— 这些连接
-## 都在业务回调（_on_single 等）之前建立，所以动画先响应、回调照常执行。
+## 悬停与按下都不做动画：normal/hover/pressed 挂同一份样式，
+## 只把悬停态的描边提亮，靠描边区分"鼠标在这行上"。
 func _bind_hover(button: Button, normal: StyleBoxFlat) -> void:
 	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = normal.bg_color.lightened(HOVER_LIFT)
+	hover.border_color = COLOR_ACCENT_HOVER
 	button.set_meta("normal_style", normal)
 	button.set_meta("hover_style", hover)
 	button.set_meta("base_bg", normal.bg_color)
 	button.add_theme_stylebox_override("normal", normal)
-	button.add_theme_stylebox_override("hover", normal)
+	button.add_theme_stylebox_override("hover", hover)
 	button.add_theme_stylebox_override("pressed", normal)
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_bind_click_anim(button)
-	if button.has_meta("hover_bound"):
-		return
-	button.set_meta("hover_bound", true)
-	button.mouse_entered.connect(_on_button_hover.bind(button, true))
-	button.mouse_exited.connect(_on_button_hover.bind(button, false))
-
-
-func _on_button_hover(button: Button, entered: bool) -> void:
-	if button.disabled or not button.has_meta("base_bg"):
-		return
-	var style := button.get_meta("normal_style") as StyleBoxFlat
-	if style == null:
-		return
-	var base: Color = button.get_meta("base_bg")
-	var target := base.lightened(HOVER_LIFT) if entered else base
-	if button.has_meta("style_tween"):
-		var running: Tween = button.get_meta("style_tween")
-		if running != null and running.is_valid():
-			running.kill()
-	var tween := button.create_tween()
-	button.set_meta("style_tween", tween)
-	tween.tween_property(style, "bg_color", target, HOVER_TIME).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-
-
-## 按下动画接线：pivot_offset 居中以中心缩放，窗口/容器改尺寸时重算。
-func _bind_click_anim(button: Button) -> void:
-	if button.has_meta("anim_bound"):
-		return
-	button.set_meta("anim_bound", true)
-	button.pivot_offset = button.size * 0.5
-	button.resized.connect(_on_button_resized.bind(button))
-	button.button_down.connect(_on_button_down.bind(button))
-	button.button_up.connect(_on_button_up.bind(button))
-	button.pressed.connect(_on_button_accepted.bind(button))
-
-
-func _on_button_resized(button: Button) -> void:
-	button.pivot_offset = button.size * 0.5
-
-
-## 取一条新 Tween 前先杀掉上一条，避免连点叠加；镜头式动画全程只创建这两类 Tween。
-func _new_tween(button: Button) -> Tween:
-	if button.has_meta("anim_tween"):
-		var running: Tween = button.get_meta("anim_tween")
-		if running != null and running.is_valid():
-			running.kill()
-	button.pivot_offset = button.size * 0.5
-	var tween := button.create_tween()
-	button.set_meta("anim_tween", tween)
-	return tween
-
-
-func _on_button_down(button: Button) -> void:
-	if button.disabled:
-		return
-	_new_tween(button).tween_property(button, "scale", Vector2.ONE * PRESS_SCALE, PRESS_TIME) \
-		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-
-
-func _on_button_up(button: Button) -> void:
-	if button.disabled:
-		return
-	_new_tween(button).tween_property(button, "scale", Vector2.ONE, PRESS_TIME) \
-		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-
-
-## 主按钮点击瞬间多一次 1.0 → 1.03 → 1.0 的脉冲（0.12s），只走一次不循环。
-## 先于业务回调被调用：信号连接顺序决定了它在 _on_single 之前。
-func _on_button_accepted(button: Button) -> void:
-	if button.disabled or not button.has_meta("pulse_ok"):
-		return
-	button.scale = Vector2.ONE
-	var tween := _new_tween(button)
-	tween.tween_property(button, "scale", Vector2.ONE * PULSE_SCALE, PULSE_TIME) \
-		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tween.tween_property(button, "scale", Vector2.ONE, PULSE_TIME) \
-		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
 
 
 func _set_font_colors(button: Button, base: Color, hover: Color) -> void:
@@ -2499,6 +2185,7 @@ func _on_join() -> void:
 	LevelBuilder.forced_seed = -1
 	_seed_received = false
 	_fail_reason = ""
+	_mission_pending = false
 	var err := Net.join(ip)
 	if err != OK:
 		Net.leave()
@@ -2509,9 +2196,26 @@ func _on_join() -> void:
 	_set_buttons(false)
 	_status.text = "正在连接 %s:7777 ..." % ip
 	var ok := await _wait_for_seed(JOIN_TIMEOUT)
+	if not ok and is_inside_tree() and _fail_reason == "":
+		# 超时但没有明确的失败回调，多半是握手包丢了（无线/跨网段常见）。
+		# 直接重连一次：比让玩家再点一遍"加入"可靠，也不会把已经连上的房间踢掉。
+		_status.text = "连接超时，正在重试一次 ..."
+		Net.leave()
+		_seed_received = false
+		await get_tree().create_timer(0.4).timeout
+		if not is_inside_tree():
+			return
+		if Net.join(ip) == OK:
+			ok = await _wait_for_seed(JOIN_TIMEOUT)
 	if not is_inside_tree():
 		return
 	if ok:
+		# 主机已经开局时会先补发"开局"，这里不能再停在房间里，直接进战场。
+		if _mission_pending:
+			_mission_pending = false
+			_joining = false
+			_enter_mission()
+			return
 		_status.text = "已连接，等待主机开始"
 		# 客户端也停在部署页，等主机 begin_match 广播后一起进图。
 		_joining = false
@@ -2526,7 +2230,7 @@ func _on_join() -> void:
 	var reason := _fail_reason
 	if reason == "":
 		# 超时最常见的原因不是网络慢，是两台机器时这里还留着 127.0.0.1（那是自己）。
-		reason = "连接超时。两台机器时这里要填主机的局域网地址，本机是 %s" % _lan_ip()
+		reason = "连接超时，本机 %s" % _lan_ip()
 	_status.text = "加入失败：%s" % reason
 
 
@@ -2561,3 +2265,24 @@ func _lan_ip() -> String:
 
 func _on_connection_failed(reason: String) -> void:
 	_fail_reason = reason
+	# 已经在房间里（不是握手失败）说明主机掉了/被踢了：退回多人页，
+	# 否则客户端会一直停在"等待主机开始"，看着像卡死。
+	if _current_page == PAGE_ROOM and not multiplayer.is_server():
+		Net.leave()
+		_joining = false
+		_set_buttons(true)
+		_show_page(PAGE_MULTI)
+		_status.text = "与主机断开：%s" % reason
+
+
+## 房间里主机退出：客户端不能一直等下去，退回多人页并说明原因。
+func _on_peer_left(id: int) -> void:
+	if not Net.online() or multiplayer.is_server():
+		return
+	if id != 1 or _current_page != PAGE_ROOM:
+		return
+	Net.leave()
+	_joining = false
+	_set_buttons(true)
+	_show_page(PAGE_MULTI)
+	_status.text = "主机已离开房间"

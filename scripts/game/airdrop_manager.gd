@@ -330,6 +330,9 @@ func _roll_loot(calibers: Array = [], players := 1) -> Array:
 		elif roll < 0.88:
 			id = _throwable_loot(rng, tier)
 			amount = tier
+		elif roll < 0.92 and tier >= 2 and weight >= 3:
+			# 道具 / 部署物：权重到 3（第 3 箱）以后才占 4% 的格子，属于稀罕物。
+			id = _gear_loot(rng, tier)
 		else:
 			id = _ammo_loot(rng, tier)
 			amount = 30 * tier
@@ -612,6 +615,15 @@ func _throwable_loot(rng: RandomNumberGenerator, tier: int) -> String:
 	return pool[rng.randi_range(0, pool.size() - 1)]
 
 
+## 道具 / 部署物：只有"物资权重"起来之后才会小概率出现在空投里。
+## 低权重先给便宜的三件（钳子/测距仪/地雷），T3 才可能出盾牌/铁丝网/摄像头。
+func _gear_loot(rng: RandomNumberGenerator, tier: int) -> String:
+	var pool: Array[String] = ["bolt_cutter", "laser_rangefinder", "ap_mine"]
+	if tier >= 3:
+		pool.append_array(["ballistic_shield", "wire_obstacle", "security_camera"])
+	return pool[rng.randi_range(0, pool.size() - 1)]
+
+
 ## 支援标记包：从七种标记弹里挑 1~2 种（去重）。只有 T3 + 8 分钟后才可能掷到。
 func _support_marker_loot(rng: RandomNumberGenerator) -> Array:
 	var pool: Array = ["marker_smoke", "marker_ir", "marker_supply", "marker_heli",
@@ -660,6 +672,8 @@ func _display_name_for(id: String) -> String:
 		return "夜视仪"
 	if id == "optic_thermal":
 		return "热成像仪"
+	if GearDefs.is_equipment(id) or GearDefs.is_deployable(id):
+		return GearDefs.display_name(id)
 	var weapon = WeaponDefs.by_id(id)
 	if weapon != null:
 		return weapon.display_name

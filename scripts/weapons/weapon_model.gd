@@ -1429,6 +1429,11 @@ static func _add_sight(b: Batch, root: Node3D, def: WeaponDef) -> void:
 	var pos := Vector3(win.x + off.x, h, win.z + off.z)
 	var r: float = optic["window_radius"]
 
+	# 翻转 / 叠装这类组合瞄具由 OpticModels 装配（模型要换的话只改那个文件）。
+	if Optics.is_multi_mode(def.optic):
+		OpticModels.build(b, root, def, pos, r, def.optic_mode)
+		return
+
 	match String(optic["kind"]):
 		"iron":
 			match String(optic["id"]):
@@ -2243,22 +2248,23 @@ static func _mat(name: String) -> StandardMaterial3D:
 			m.metallic = 0.5
 			m.roughness = 0.6
 		"glass":
-			# 微型红点镜片：用户 m03235 要更透。alpha 0.12→0.055，蓝绿也收淡
-			# （原色偏青，压低饱和后像镀膜而不是一块蓝塑料），只留一点冷反光。
-			m.albedo_color = Color(0.52, 0.60, 0.68, 0.055)
+			# 微型红点镜片：m03235 已经调过一轮，这次再要"极高"透明——
+			# alpha 0.055→0.018，只留一层极淡的冷反光，开镜时几乎看不见膜。
+			m.albedo_color = Color(0.52, 0.60, 0.68, 0.012)
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.metallic = 0.1
 			m.roughness = 0.04
 		"tube_glass":
-			# 筒式红点玻璃：用户 m03265「只回档玻璃透明」——保持原来的青色与 0.12。
-			m.albedo_color = Color(0.35, 0.55, 0.7, 0.12)
+			# 筒式红点玻璃：中等透明——0.12→0.055，比微型红点更实一点，
+			# 筒内还能看出玻璃边界，但不至于把目标压暗。
+			m.albedo_color = Color(0.35, 0.55, 0.7, 0.026)
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.metallic = 0.2
 			m.roughness = 0.05
 		"holo_glass":
 			# 全息窗是镀膜反射镜：几乎无色、只在斜看时有一层极淡的冷反光。
 			# 做成深蓝半透明的话，从外面看整块镜片像一块蓝塑料板。
-			m.albedo_color = Color(0.66, 0.66, 0.62, 0.10)
+			m.albedo_color = Color(0.66, 0.66, 0.62, 0.055)
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.metallic = 0.55
 			m.roughness = 0.04

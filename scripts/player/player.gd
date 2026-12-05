@@ -203,9 +203,10 @@ var support_marker := "":
 		# 时顺带进入支援模式，否则 _current_throwable_id() 仍按手雷模式返回。
 		if value != "":
 			throw_mode = ThrowMode.SUPPORT_MARKER
-## 本局剩余可投的标记弹枚数（共用，不分弹种）。-1 = 还没从 GameState 拿过，
-## 首次查询时初始化，避免每局都要记得在某处重置。
-var _support_left := -1
+## 本局剩余可投的标记弹：弹种 id → 剩余枚数。首次查询时从 GameState 抄一份，
+## 之后投一枚扣对应弹种一枚，互不共用。
+var _support_left: Dictionary = {}
+var _support_init := false
 # 公开给 HUD/其它系统查询："正在蓄力（手雷在手上）"。
 var throwing := false
 var _throw_charging := false
@@ -320,6 +321,18 @@ var _suppression_delay := 0.0
 var head: Node3D
 var camera: Camera3D
 var weapon: WeaponController
+## 手持道具（盾牌/断线钳/测距仪）与部署物（地雷/铁丝网/摄像头）的后端控制器。
+## 界面层只读它们的 state()/can_place()，输入入口在 _unhandled_input 里分发。
+var equipment: EquipmentController
+var deployer: DeployController
+## 第一人称手持道具模型（举盾时挡在镜头前）。
+var _gear_view: GearHoldView
+## 测距仪画中画瞄准镜。
+var _ranger_scope: RangefinderScope
+## 举盾时枪与手臂被藏起来：记录是否是我们藏的，收盾后要还原。
+var _gear_hiding_weapon := false
+## 上次上报给联机的道具状态签名，避免每帧发 RPC。
+var _gear_sync_sig := ""
 
 ## 当前携带的三把武器 id（大枪 1 / 大枪 2 / 手枪），部署台选择后写回这里。
 var loadout_ids: Array[String] = []
@@ -469,6 +482,28 @@ func _build_body() -> void:
 	_build_arm_armor(armor_mat)
 	_build_shadow_proxy()
 	_body_signature = _loadout_signature()
+
+	# 手持道具与部署物：两个纯逻辑节点，挂在玩家下面，界面层通过 player.equipment
+	# / player.deployer 读状态，不直接碰它们的方法。
+	equipment = EquipmentController.new()
+	equipment.name = "EquipmentController"
+	add_child(equipment)
+	equipment.setup(self)
+	deployer = DeployController.new()
+	deployer.name = "DeployController"
+	add_child(deployer)
+	deployer.setup(self)
+
+	# 手上拿着的东西：盾牌模型 + 观察窗裂纹。挂在相机下，只在举盾时显形。
+	# 别的道具要接模型，只要在 GearHoldView.update_from() 里加分支。
+	if camera != null:
+		_gear_view = GearHoldView.new()
+		_gear_view.name = "GearHoldView"
+		camera.add_child(_gear_view)
+	# 激光测距仪的画中画瞄准镜（只在按右键且手持测距仪时显示）。
+	_ranger_scope = RangefinderScope.new()
+	add_child(_ranger_scope)
+	_ranger_scope.setup(self)
 
 
 ## 地面影子：第一人称网格开投影会让方块拼接的影子糊成一团，还会出现自阴影黑斑
@@ -798,6 +833,13 @@ func _input(event: InputEvent) -> void:
 	# 视角放在 _input 而不是 _unhandled_input：GUI 控件不会拦截这里的事件。
 	if event is InputEventMouseMotion and _look_enabled():
 		_look(event.relative)
+	# 倒地自救同样放在 _input：_unhandled_input 之前还有焦点控件/GUI 阶段，
+	# 只要还有控件持有焦点，F 就会被吃掉，倒地后按 F 毫无反应。
+	# 小游戏开着时不要在这里消费 F，否则小游戏的判定收不到按键。
+	if downed:
+		if _defib_game == null and event.is_action_pressed("interact"):
+			_try_self_revive()
+			get_viewport().set_input_as_handled()
 
 
 ## 倍率 → 灵敏度系数。zoom < 4 的镜（1x 机瞄/红点、2x 棱镜）一律 1.0。
@@ -814,7 +856,8 @@ static func look_sens_scale(zoom: float) -> float:
 func aim_zoom_now() -> float:
 	if weapon == null or weapon.def == null or not weapon.is_aiming():
 		return 1.0
-	return Optics.zoom_of(weapon.current_optic())
+	# 变倍镜取当前档位，否则 9 倍和 3 倍用同一个灵敏度会明显不对。
+	return weapon.effective_zoom()
 
 
 func _look(rel: Vector2) -> void:
@@ -993,13 +1036,16 @@ func _build_view_fill() -> void:
 	_view_fill = OmniLight3D.new()
 	_view_fill.name = "ViewmodelFill"
 	_view_fill.light_color = Color(0.80, 0.86, 1.0)
-	_view_fill.light_energy = 0.85
+	# 视模型补光只负责把背光面从纯黑里拉回来。原来的灯挂在相机前 0.22 米，
+	# 开镜时几乎贴着镜筒端面，衰减一乘就把金属环打成一条白边（瞄具四周那圈"白框"）。
+	# 把灯推到枪身中段前方、压掉高光：近处的目镜环不再过曝，枪身照度反而更均匀。
+	_view_fill.light_energy = 0.62
 	_view_fill.omni_range = 2.2
 	_view_fill.omni_attenuation = 1.8
-	_view_fill.light_specular = 1.2
+	_view_fill.light_specular = 0.2
 	_view_fill.shadow_enabled = false
 	_view_fill.light_cull_mask = VIEWMODEL_LAYER_BIT
-	_view_fill.position = Vector3(0.18, 0.06, -0.22)
+	_view_fill.position = Vector3(0.30, 0.16, -0.55)
 	camera.add_child(_view_fill)
 
 
@@ -1064,6 +1110,8 @@ func pick_up_weapon(weapon_id: String) -> bool:
 	var new_ids: Array[String] = loadout_ids.duplicate()
 	var new_keys := _loadout_slot_keys()
 	var target_index := -1
+	# 被换下来的那把要掉回地上，不能凭空消失。
+	var replaced_id := ""
 	if picked_def.slot == "sidearm":
 		target_index = new_keys.find("sidearm")
 		if target_index < 0:
@@ -1073,9 +1121,11 @@ func pick_up_weapon(weapon_id: String) -> bool:
 				new_keys.append("sidearm")
 			else:
 				target_index = clampi(weapon.index, 0, 2)
+				replaced_id = new_ids[target_index]
 				new_ids[target_index] = weapon_id
 				new_keys[target_index] = "sidearm"
 		else:
+			replaced_id = new_ids[target_index]
 			new_ids[target_index] = weapon_id
 	else:
 		# 大枪只进 large1 / large2，不能落到第 3 位的 sidearm 槽。
@@ -1091,17 +1141,16 @@ func pick_up_weapon(weapon_id: String) -> bool:
 			new_ids.insert(target_index, weapon_id)
 			new_keys.insert(target_index, free_key)
 		else:
-			# 两个主武器位都满了：优先替换当前手持的大枪，否则换掉 large2。
+			# 两个主武器位都满了：只替换当前手持的那把大枪。
+			# 手里拿着手枪时不能把大枪塞进手枪位，也不能悄悄顶掉某个没拿在手里的
+			# 主武器位（原先会回退去换 large2 或 large1，玩家会莫名其妙少一把枪），
+			# 直接拒绝拾取，箱子留在原地等玩家先丢枪。
 			var cur := clampi(weapon.index, 0, new_ids.size() - 1)
-			if cur < new_keys.size() and new_keys[cur] != "sidearm":
-				target_index = cur
-			else:
-				target_index = new_keys.find("large2")
-				if target_index < 0:
-					target_index = new_keys.find("large1")
+			if cur >= new_keys.size() or new_keys[cur] == "sidearm":
+				return false
+			target_index = cur
+			replaced_id = new_ids[target_index]
 			new_ids[target_index] = weapon_id
-			if free_key != "":
-				new_keys[target_index] = free_key
 	if target_index < 0 or target_index >= new_ids.size():
 		return false
 	# 先同步槽位键再重建武器：弹匣/备弹按槽位读出正确的配装。
@@ -1117,7 +1166,38 @@ func pick_up_weapon(weapon_id: String) -> bool:
 		restored[str(i)] = bucket.pop_front()
 	weapon.apply_magazine_state(restored)
 	weapon.switch_to(clampi(target_index, 0, loadout_ids.size() - 1))
+	# 换下来的枪放回地上：满槽捡枪只是"换手"，旧枪还在场里，还能捡回来。
+	if replaced_id != "":
+		_spawn_dropped_weapon(replaced_id)
 	return true
+
+
+## 把被替换下来的枪丢在玩家脚边（1.5 米前方贴地），沿用背包丢枪的掉落物写法。
+func _spawn_dropped_weapon(weapon_id: String) -> void:
+	var def: WeaponDef = WeaponDefs.by_id(weapon_id)
+	var world := get_parent()
+	if def == null or world == null:
+		return
+	var forward := -global_transform.basis.z
+	forward.y = 0.0
+	if forward.length() < 0.01:
+		forward = Vector3.FORWARD
+	forward = forward.normalized()
+	var drop_pos := global_position + forward * 1.5
+	var space := get_world_3d().direct_space_state
+	if space != null:
+		var query := PhysicsRayQueryParameters3D.create(
+			drop_pos + Vector3.UP * 3.0, drop_pos + Vector3.DOWN * 6.0, 1)
+		query.exclude = [get_rid()]
+		var hit := space.intersect_ray(query)
+		if not hit.is_empty():
+			drop_pos = hit.position + Vector3.UP * 0.02
+		else:
+			drop_pos.y = global_position.y + 0.02
+	var drop := DroppedItem.new()
+	drop.setup(weapon_id, def.display_name, 1)
+	world.add_child(drop)
+	drop.global_position = drop_pos
 
 
 ## 丢出一把随身武器，返回被丢的 id；只剩一把时拒绝，避免玩家空手。
@@ -1158,19 +1238,32 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.echo:
 		return
 	# 倒地时 F 只做一件事：尝试用起搏器自救。其它交互全部屏蔽。
+	# F 的实际处理在 _input 里（GUI 阶段会吃掉未处理的按键），这里只负责屏蔽其余输入。
 	if downed:
-		if event.is_action_pressed("interact"):
-			_try_self_revive()
-			get_viewport().set_input_as_handled()
 		return
 	# 动作判定放在事件类型之外：暂停菜单允许把 B/F/L 重绑到鼠标键。
 	if event.is_action_pressed("fire_mode"):
 		weapon.toggle_fire_mode()
 		return
 	if event.is_action_pressed("interact"):
-		# 项目里目前没有其它 F 交互；拾取成功才吃掉按键，空按不影响后续系统。
+		# F 只管拾取；道具使用统一走左键（2026-12 要求）。
 		if _try_pick_up():
 			get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("equip_gear"):
+		_cycle_equipment()
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("build_mode"):
+		if deployer != null:
+			deployer.toggle_build_mode()
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("deploy_place"):
+		# Z 在携带的几种部署物之间轮换；真正放下是左键读条。
+		if deployer != null:
+			deployer.cycle_selection()
+		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("toggle_light") and _look_enabled():
 		# L 循环 手电 → 激光 → 全开 → 全关；每把枪单独记忆。
@@ -1180,12 +1273,67 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed:
 		var key: int = event.physical_keycode
 		if key >= KEY_1 and key <= KEY_3:
+			# 切枪时先把手里的道具放下，避免举盾/持钳状态跟枪械叠在一起。
+			if equipment != null and equipment.is_holding():
+				equipment.unequip()
 			weapon.switch_to(key - KEY_1)
+		elif key == KEY_4:
+			_toggle_equipment()
+			get_viewport().set_input_as_handled()
+			return
 	elif event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			weapon.cycle(-1)
-		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			weapon.cycle(1)
+		# 滚轮不再切枪：只在开镜、且瞄具可翻倍/翻档时改倍率，其余情况滚轮什么都不做。
+		if weapon != null and weapon.is_zoomable() and Input.is_action_pressed("aim"):
+			if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+				if weapon.adjust_zoom(1):
+					get_viewport().set_input_as_handled()
+			elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				if weapon.adjust_zoom(-1):
+					get_viewport().set_input_as_handled()
+
+
+## 数字键 4：在武器与手持道具之间切换（再按一次收起来）。
+func _toggle_equipment() -> void:
+	if equipment == null:
+		return
+	if equipment.is_holding():
+		equipment.unequip()
+		return
+	var ids := equipment.owned_ids()
+	if ids.is_empty():
+		return
+	equipment.equip(String(ids[0]))
+
+
+## Y 循环手持道具：空手 → 已拥有的第一件 → … → 空手。
+## 断线钳/测距仪的按键统一走 F（interact），这里只负责换手。
+func _cycle_equipment() -> void:
+	if equipment == null:
+		return
+	var ids := equipment.owned_ids()
+	if ids.is_empty():
+		equipment.unequip()
+		return
+	if equipment.current_id == "":
+		equipment.equip(String(ids[0]))
+		return
+	var index := ids.find(equipment.current_id)
+	if index < 0 or index + 1 >= ids.size():
+		equipment.unequip()
+	else:
+		equipment.equip(String(ids[index + 1]))
+
+
+## HUD/武器层共用的"双手被占"判断：举盾或手持断线钳/测距仪、或建造模式时为真。
+func _gear_blocks_weapon() -> bool:
+	if deployer != null and deployer.build_mode:
+		return true
+	return equipment != null and equipment.blocks_fire()
+
+
+## 给敌人/联机/HUD 读的公开别名，避免外部直接摸 equipment 内部状态。
+func is_holding_equipment() -> bool:
+	return equipment != null and equipment.is_holding()
 
 
 ## 找 PICKUP_RANGE 内最近的丢弃物并拾取。空 id 的占位物不参与，避免挡住旁边的真物品。
@@ -1255,6 +1403,9 @@ func _physics_process(delta: float) -> void:
 		speed *= 0.55
 	# 腿伤掉到一半就开始腿软，归零更明显；夹板固定后的 7 秒也还没缓过来。
 	speed *= limb_speed_mult()
+	# 举盾时整条手臂都挂在盾后，走不快也冲不起来（冲刺在 _update_stance 里被禁）。
+	if equipment != null and equipment.shield_up:
+		speed *= float(GearDefs.def("ballistic_shield").get("move_mult", 0.62))
 	# 防弹插板越重跑得越慢：走路用较缓的系数，冲刺掉得更明显。
 	speed *= GameState.player_loadout.sprint_penalty() if sprinting \
 		else GameState.player_loadout.armor_penalty()
@@ -1269,8 +1420,9 @@ func _physics_process(delta: float) -> void:
 	# 任务目标交互：手在操作设备/拷贝资料，同样只能挪动。
 	if mission_interacting:
 		speed *= MISSION_INTERACT_MOVE_MULT
-	# 多带的支援标记弹压在胸挂里：2 枚 ×0.96、3 枚 ×0.92（见 GameState）。
+	# 多带的支援标记弹压在胸挂里：每多一枚移速 -4%（见 GameState）。
 	speed *= GameState.support_carry_speed_mult()
+	speed *= GameState.medical_load_mult()
 	# 换弹时一只手在压弹，移动明显放慢（换弹不能当免费的无敌跑动）。
 	if weapon != null and weapon.reloading:
 		speed *= 0.7
@@ -1492,6 +1644,39 @@ func _process(delta: float) -> void:
 		_update_body_pose(lean_visible, delta)
 
 	_update_body_model(delta)
+	_update_gear_view()
+
+
+## 手持道具的视觉与测距仪瞄准镜：每帧从 equipment 的状态刷一次。
+## 手里拿着任何道具（盾/钳/测距仪）时把枪连同第一人称手臂一起藏掉，按 4 切回空手再还原。
+func _update_gear_view() -> void:
+	if equipment == null:
+		return
+	var state := equipment.state()
+	var crack_stage := equipment.shield_crack_stage()
+	var holding := String(state.get("holding", "")) != ""
+	if _gear_view != null and is_instance_valid(_gear_view):
+		_gear_view.update_from(state, equipment.shield_raise())
+		if weapon != null and is_instance_valid(weapon):
+			if holding and not _gear_hiding_weapon:
+				_gear_hiding_weapon = true
+				weapon.visible = false
+			elif not holding and _gear_hiding_weapon:
+				_gear_hiding_weapon = false
+				weapon.visible = true
+	# 联机：手持道具 + 举盾 + 裂纹档位变化时才上报，避免每帧发 RPC。
+	var sig := "%s|%s|%d" % [equipment.current_id, equipment.shield_up, crack_stage]
+	if sig != _gear_sync_sig:
+		_gear_sync_sig = sig
+		Net.report_gear_state(equipment.current_id, equipment.shield_up, crack_stage)
+	if _ranger_scope != null and is_instance_valid(_ranger_scope):
+		var mouse_ready := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
+				or DisplayServer.get_name() == "headless"
+		var want := mouse_ready and equipment.can_ads() and Input.is_action_pressed("aim")
+		_ranger_scope.set_active(want)
+		if want:
+			_ranger_scope.sync_camera()
+			_ranger_scope.set_reading(state.get("last_measure", {}))
 
 
 ## 第一人称身体姿势：侧身整体倾斜 + 蹲下弯腰折腿 + 走路迈步。
@@ -1551,15 +1736,36 @@ func _update_body_pose(lean_pose: float, delta: float) -> void:
 	# 鼠标可见时（背包/调试面板）点击 UI 不应该同时开枪或开镜。
 	var mouse_ready := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 			or DisplayServer.get_name() == "headless"
-	# 蓄力时强制放下枪：既不能开镜，也不能开火。
+	# 举盾/握钳/举测距仪时双手都被占住：既不能开镜，也不能开火。
+	var gear_busy := _gear_blocks_weapon()
+	# 激光测距仪走画中画 ADS；其它道具一律不许开镜（用户要求）。
+	var gear_ads := equipment != null and equipment.can_ads()
 	weapon.set_aiming(
 		mouse_ready and Input.is_action_pressed("aim")
 		and not weapon.is_reloading() and not weapon.is_swapping_optic()
-		and not throwing
+		and not throwing and not gear_busy and not gear_ads
 	)
 
+	# 建造模式：左键是"按住放置读条"，此时不开枪。
+	var fire_consumed := false
+	if mouse_ready and deployer != null and deployer.build_mode:
+		fire_consumed = true
+		if Input.is_action_just_pressed("fire"):
+			deployer.press_place()
+		elif not Input.is_action_pressed("fire"):
+			deployer.release_place()
+	elif mouse_ready and equipment != null and equipment.is_holding():
+		# 手持道具时左键就是"使用"：盾=按住举起、钳=按住剪、测距=点一下测。
+		# 手上拿着东西就不开枪（要打枪先按 Y 空手）。
+		fire_consumed = true
+		if Input.is_action_just_pressed("fire"):
+			equipment.press_use()
+		elif not Input.is_action_pressed("fire"):
+			equipment.release_use()
+
 	# 包扎的两秒里双手都在忙，不能开火；蓄力投掷同理（WeaponController 只查 healing）。
-	if mouse_ready and not healing and not throwing and Input.is_action_pressed("fire"):
+	if not fire_consumed and mouse_ready and not healing and not throwing and not gear_busy \
+			and Input.is_action_pressed("fire"):
 		if weapon.is_auto_mode():
 			weapon.try_fire()
 		elif Input.is_action_just_pressed("fire"):
@@ -1622,8 +1828,8 @@ func _can_start_throw() -> bool:
 		# 买断 + 升级树点过才允许投：老存档买过但没点树不算数。
 		if not GameState.support_available(item_id):
 			return false
-		# 携带量共用：带几枚就投几枚，投完这一局就没了。
-		if support_left() <= 0:
+		# 携带量按弹种各记一份：这一种投完就不能再投这一种。
+		if support_left_for(item_id) <= 0:
 			return false
 		# 标记弹不看库存，看呼叫冷却：支援还在路上就投不出第二发。
 		return Support.cooldown_left(_support_kind_for(item_id)) <= 0.0
@@ -1694,18 +1900,37 @@ func _toggle_throw_mode() -> void:
 		Sfx.play("switch", -10.0, 0.9)
 
 
-## 本局还剩几枚标记弹。首次访问时按部署台选的携带量初始化。
+## 本局还剩几枚标记弹（全部弹种合计）。首次访问时按部署台选的携带量初始化。
 func support_left() -> int:
-	if _support_left < 0:
-		_support_left = GameState.support_carry
-	return _support_left
+	_ensure_support_left()
+	var n := 0
+	for id in _support_left:
+		n += int(_support_left[id])
+	return n
 
 
-## 投出一枚就少一枚；HUD 与投掷校验都读 support_left()。
-func _consume_support() -> void:
-	if _support_left < 0:
-		_support_left = GameState.support_carry
-	_support_left = maxi(0, _support_left - 1)
+## 某一种标记弹还剩几枚。
+func support_left_for(id: String) -> int:
+	_ensure_support_left()
+	return maxi(0, int(_support_left.get(id, 0)))
+
+
+func _ensure_support_left() -> void:
+	if _support_init:
+		return
+	_support_init = true
+	_support_left.clear()
+	for raw_id in GameState.SUPPORT_MARKER_IDS:
+		var id := String(raw_id)
+		var n := GameState.support_carry_count(id)
+		if n > 0:
+			_support_left[id] = n
+
+
+## 投出一枚就少一枚；HUD 与投掷校验都读 support_left_for()。
+func _consume_support(id: String) -> void:
+	_ensure_support_left()
+	_support_left[id] = maxi(0, int(_support_left.get(id, 0)) - 1)
 
 
 ## 当前选中标记弹的呼叫冷却剩余秒数；没选就是 0。
@@ -1742,11 +1967,11 @@ func _release_throw() -> void:
 		# 标记弹不扣库存，只受买断与呼叫冷却双重限制；支援是否真受理由 Support 再判一次。
 		if not GameState.support_available(item_id):
 			return
-		if support_left() <= 0:
+		if support_left_for(item_id) <= 0:
 			return
 		if Support.cooldown_left(_support_kind_for(item_id)) > 0.0:
 			return
-		_consume_support()
+		_consume_support(item_id)
 		grenades = GameState.item_count("grenade")
 	else:
 		if GameState.item_count(item_id) <= 0:
@@ -1895,10 +2120,15 @@ func _apply_fall_damage(speed: float) -> void:
 
 # ================================================================ 体力
 
+## 当前体力上限：基础上限 × 支援标记弹携带量的同一倍率。
+func stamina_cap() -> float:
+	return max_stamina * GameState.support_carry_load_mult() * GameState.medical_load_mult()
+
+
 func _update_stamina(delta: float, sprinting: bool) -> void:
 	# 调试面板的无限体力：每帧回满，覆盖跳跃/开枪等瞬时消耗。
 	if GameState.test_infinite_stamina:
-		stamina = max_stamina
+		stamina = stamina_cap()
 		return
 	var flat_speed := Vector2(velocity.x, velocity.z).length()
 	# 腿伤程度：0 = 完好，0.5 = 掉到一半以下，1.0 = 归零。
@@ -1917,9 +2147,12 @@ func _update_stamina(delta: float, sprinting: bool) -> void:
 		# 负重越大回得越慢：头盔、胸挂和每块插板都算在内。
 		if _stamina_delay <= 0.0:
 			var regen := STAMINA_REGEN * GameState.player_loadout.stamina_regen_mult()
+			# 多带标记弹同样拖慢回复，与移速、体力上限同一个倍率。
+			regen *= GameState.support_carry_load_mult()
+			regen *= GameState.medical_load_mult()
 			# 腿伤同样拖慢恢复：半伤 ×0.8，归零 ×0.6。
 			regen *= 1.0 - (1.0 - LEG_REGEN_MULT) * leg_hurt
-			stamina = minf(max_stamina, stamina + regen * delta)
+			stamina = minf(stamina_cap(), stamina + regen * delta)
 
 
 func drain_stamina(amount: float) -> void:
@@ -2030,7 +2263,7 @@ func _update_adrenaline(delta: float) -> void:
 
 
 func stamina_ratio() -> float:
-	return clampf(stamina / max_stamina, 0.0, 1.0)
+	return clampf(stamina / stamina_cap(), 0.0, 1.0)
 
 
 # ================================================================ 伤情
@@ -2318,9 +2551,13 @@ func heal_progress() -> float:
 
 # ================================================================ 受击
 
-func take_hit(amount: float, part: String, ammo_id := "", armor_part := "") -> void:
+func take_hit(amount: float, part: String, ammo_id := "", armor_part := "", from_dir := Vector3.ZERO) -> void:
 	# 被命中（哪怕被护甲挡下）都会打断包扎，玩家不能边挨打边打药。
 	interrupt_healing()
+	# 盾牌挡在护甲前面：正面锥角内整发吃掉并扣盾耐久，侧后照常走护甲流程。
+	# from_dir 是"子弹来的方向"（击中点指向射手）；调用方不传时按挡不住处理。
+	if equipment != null and equipment.try_block_shield(from_dir, ammo_id, amount):
+		return
 	# 护甲不是减伤，而是按概率整发挡下。PVP 会带上真实弹种和精确插板部位，
 	# 让穿甲弹/空尖弹的 armor_pen 以及胸/背/侧板真正参与判定。
 	var loadout := GameState.player_loadout
@@ -2765,7 +3002,7 @@ func revive_at(pos: Vector3) -> void:
 	_morphine_od = 0.0
 	_morphine_beat = 0.0
 	pain = 0.0
-	stamina = max_stamina
+	stamina = stamina_cap()
 	suppression = 0.0
 	_suppression_source = Vector3.ZERO
 	blinded = 0.0

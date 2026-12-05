@@ -469,3 +469,153 @@ Phase A 的四次提交（`995978c` / `314beef` / `a504be5` / `db53775`）只搭
 ### 11.8 测试污染注意
 
 `dev/*.log` 和 `dev/*.png` 是每次自检/截图的产物，会被 `git status` 看到但已在 `.gitignore` 里；不要为了「干净」去提交它们。
+
+## 12. 手持道具与部署物（2026-12-04 加，2026-12-05 补联机同步）
+
+### 12.1 六件东西与代码位置
+
+| 类别 | 道具 | id | 代码 |
+|---|---|---|---|
+| 手持 | 防弹盾牌 | `ballistic_shield` | `scripts/player/gear_hold_view.gd`（第一人称盾）+ `scripts/combat/equipment_controller.gd`（举盾/挡弹/耐久） |
+| 手持 | 断线钳 | `bolt_cutter` | `equipment_controller.begin_cut()` + `deployed_wire.apply_cut()` / `deployed_mine.apply_cut()` |
+| 手持 | 激光测距仪 | `laser_rangefinder` | `equipment_controller.measure()` + `scripts/ui/rangefinder_scope.gd`（画中画镜） |
+| 部署 | 反步兵地雷 | `ap_mine` | `scripts/combat/deployed_mine.gd`（只打敌方，armed 之后才触发） |
+| 部署 | 铁丝网 | `wire_obstacle` | `scripts/combat/deployed_wire.gd`（4 节，可被钳子逐节剪断） |
+| 部署 | 监控摄像头 | `security_camera` | `scripts/combat/deployed_camera.gd` + `scripts/ui/gear_camera_monitor.gd`（小窗看画面） |
+
+数据表在 `scripts/combat/gear_defs.gd`（价格/重量/单局上限/读条时长/触发半径/伤害），
+运行时注册表是 `DeployField`（autoload，`scripts/combat/deploy_field.gd`）。
+
+### 12.2 解锁 / 购买 / 携带
+
+- **升级树节点**在 `scripts/game/progression.gd` 的 `NODES` 末尾：`eq_cutter` → `eq_rangefinder` → `eq_shield`，`dep_mine` → `dep_wire` → `dep_camera`（kind 分别是 `equipment` / `deployable`，target 直接是道具 id）。大厅升级树页的 `TREE_BRANCHES`（`scripts/ui/lobby.gd:1169`）已加「手持道具 / 部署物」两条支线。
+- 判定链：`GameState.gear_kind()`（识别 equipment/deployable）→ `gear_unlock_target()`（非插板/头盔时返回道具 id）→ `tree_gate()`；买断走 `GameState.buy_gear()`，和护甲装具同一套存档。
+- **进局携带规则**（2026-12-05 改过，旧的"1 件道具 + 1 件部署物"已废）：
+  - 手持道具：`GameState.equipped_equipment` 单选，每局只带 1 件；部署台「物资 → 道具与部署物」页点选，进局 `GameState.sync_carried_gear()` 把选中件写进背包库存、其余道具清零。
+  - 部署物：**不再单选**。只要已解锁且已购买，三种都进背包，数量由 `GearDefs.max_per_round` 决定（地雷 1 / 铁丝网 3 / 监控摄像头 2）；`equipped_deployable` 只表示"建造模式默认选中哪一种"。
+  - `GameState.max_deployables()` 现在是"本局可用部署物件数之和"（默认 1+3+2=6），**只给界面显示用**，不再当作全局上限；真正的限次按每件物品的 `deployable_left()` 卡。
+- 反步兵地雷的"全队最多两颗"已删除（`max_per_round: 1`，每人每局一颗）。
+
+### 12.3 键位与操作
+
+| 操作 | 键 | 备注 |
+|---|---|---|
+| 举盾 / 剪网 / 测距 | 鼠标左键 | 盾是按住；剪网按住读条；测距点一下 |
+| 举镜（只有测距仪） | 鼠标右键 | 画中画，镜内有准星，距离红字显示在镜内 |
+| 循环手持道具 | Y | `equip_gear` |
+| 开/关建造模式 | T | `build_mode`，面板只在建造模式显示 |
+| 选部署物 | Z | `deploy_place`，有多个候选时轮换 |
+| 放置 | 鼠标左键按住 | 有放置读条（`GearDefs.place_time`） |
+
+键位都进了 `project.godot` 的 `[input]`，大厅「按键映射」页可重绑。
+
+### 12.4 部署物的多人联机同步（2026-12-05 已完成）
+
+**结论**：地雷 / 铁丝网 / 摄像头已经走"主机权威 + 客户端镜像"，不再是纯本地物件。
+沿用项目现有的手写 `@rpc` 套路，没有引入 `MultiplayerSynchronizer`。
+
+放置链路（`scripts/net/net_manager.gd`）：
+
+| 函数 | 行号（2026-12-05） | 职责 |
+|---|---|---|
+| `request_deploy_on_host(def_id, pos, yaw, length)` | 724 | 客户端放置后上报；主机自己放置走同一入口认领本地节点；返回 >0 已分配 id、-1 等广播、0 未联机 |
+| `_host_deploy_request(...)` | 750 | 主机校验：发送者替身存在、6 米内、def_id 合法、按放置者计件数；失败走 `_deny_deploy` |
+| `broadcast_deploy(...)` / `_recv_deploy(...)` | 779 / 791 | 主机先本地落镜像再广播；客户端走同一条 `_apply_deploy_mirror` |
+| `_apply_deploy_mirror(...)` | 798 | 幂等：同 net_id 只建一次；本端刚放下的节点直接认领，避免双模型 |
+| `report_deploy_state(...)` / `_recv_deploy_object_state(...)` | 893 / 933 | 状态包：hp / armed / 剪切进度 / detonated / **电量** |
+| `_deny_deploy(...)` / `_recv_deploy_denied(...)` | 988 / 995 | 主机拒绝时让客户端撤掉本地那个 net_id 还是 0 的实例，不留孤儿 |
+| `_sync_deploy_mirrors_to(peer)` | 1004 | 中途加入的玩家补建已有部署物（生成参数 + 当前状态各发一遍） |
+| `clear_deploy_mirrors(team)` | 969 | 映射、生成参数、自增号一起清；`DeployField.clear_all()` 会调它 |
+
+物体侧（`scripts/combat/`）：
+
+- `deployed_object.gd`：`visual_only` 镜像不本地扣血、`net_id` 由主机分配、`take_damage()` 后 `_report_net_state()` 上报；`apply_net_state()` 统一写回（子类覆写处理剪切/引爆/电量）。
+- `deployed_mine.gd`：客户端镜像不跑引信；主机算完 AoE 后发 `detonated`，客户端只 `play_net_detonation()` 播特效；剪到底按"拆雷"处理，不走引爆。
+- `deployed_wire.gd`：每剪一节上报一次，`apply_net_state()` 只把节数往前推，不重播计时、不回环。
+- `deployed_camera.gd`：**电量主机权威** —— 客户端镜像的 `_physics_process` 直接 return，读数只认状态包；主机每变 1% 上报一次 `net_power()`，到点断电由主机的 `powered=false` 驱动。
+- `deploy_controller.gd`：`place()` 之后 `_sync_deploy()`，只有 `Net.online()` 才上报；单机路径完全不变。
+
+仍然存在的边界（不是 bug，但下一个人要知道）：
+
+- 客户端镜像**不本地结算伤害**，子弹/AI 打上去要等主机广播；主机不认可的位置，客户端在收到拒绝包之前会短暂看到自己放下的模型。
+- 电量、剪切进度、引爆都没有做插值，只按可靠包到达即更新。
+- 迟到补建依赖 `match_running`；开局前的加入靠部署页自己的就绪名单同步。
+- 双端验证只在 localhost 跑过，没测高延迟/丢包/断线重连。
+
+### 12.4.1 盾牌同步（仍然只同步档位）
+
+盾的状态走 `Net.report_gear_state(id, shield_up, crack_stage)`（`net_manager.gd` 的 `_host_gear_state` / `_broadcast_gear_state` / `remote_player.apply_gear_state`）。
+**盾耐久仍是各端各算**，只同步"裂纹档位"；要做"盾被打爆"的一致表现，得把 `shield_durability` 也塞进这个参数。
+
+### 12.5 自检与截图
+
+```bash
+godot --headless --path . --log-file dev/lint.log res://dev/lint.tscn             # 预期 98 个脚本, 0 个失败
+godot --headless --path . --log-file dev/gear_check.log res://dev/gear_check.tscn # 预期 GEAR: 失败=0（含 6 件的升级树门槛断言）
+godot --path . --resolution 1600x900 --log-file dev/gear_state_shot.log res://dev/gear_state_shot.tscn
+# → dev/gear_shield.png / gear_shield_cracked.png / gear_scope.png / gear_build.png
+godot --headless --path . --log-file dev/net_deploy_check.log res://dev/net_deploy_check.tscn
+# 预期 NET_DEPLOY: 失败=0（7 条：离线空转 / 镜像幂等 / 状态回写 / 清场 / 电量同步 / 迟到补建参数 / 拒绝撤孤）
+godot --headless --path . --log-file dev/net_host.log res://dev/net_two_peer.tscn -- --host
+godot --headless --path . --log-file dev/net_client.log res://dev/net_two_peer.tscn -- --join
+# 双进程真联机：主机打印 mine_id/cam_id + peers=1，客户端打印 TWO_PEER: mirrors=2 失败=0（摄像头电量应为 0.50）
+```
+
+`dev/ind04_perimeter_shot.tscn` 拍废弃工厂外围（注意主场景的 CanvasLayer 必须先 `visible = false`，否则拍出来是部署台）。
+
+## 13. 组合瞄具与准星（2026-12-05 加，交给建模 AI）
+
+### 13.1 边界
+- 模型装配只改 `scripts/weapons/optic_models.gd`（现 33 行，只是把现成部件按档位摆位）。
+- 准星只改 `scripts/ui/hud.gd` 里的 `class ReticleCanvas`。
+- **不要动**：`Optics.DATA` 的字段名、`Optics.modes_*` 静态函数、`WeaponController.mode_index / effective_zoom / effective_reticle / effective_sight_dy / effective_reticle_brightness / adjust_zoom`。这些是逻辑层，改了会连带坏掉开镜、滚轮换档、画中画。
+
+### 13.2 模型装配契约
+```gdscript
+static func build(b, root: Node3D, def: WeaponDef, pos: Vector3, r: float) -> void
+```
+- `b`：`WeaponModel.Batch`，照着 `WeaponModel._holo_sq / _reddot_tube / _scope` 的调用方式画部件。
+- `root`：父节点（坐标系与枪模一致：+X 右、+Y 上、−Z 枪口）。
+- `pos`：光轴基准点（米）；`r`：镜筒半径基准（0.022–0.026 m），做尺寸参照。
+- 每档都要挂一份，数据来自 `Optics.modes_of(def.optic)`。
+
+### 13.3 档位字段（optics.gd 已定义，别改名）
+| 字段 | 含义 |
+| --- | --- |
+| `model` | 该档几何：`holo` / `tube_dot` / `scope`（可新增自己的值，但要在 `build()` 的 match 加分支） |
+| `zoom` | 该档倍率，只有 scope 档用 |
+| `reticle` | 该档准星 id，`none` 表示不画分划 |
+| `sight_dy` | 相对主光轴的垂直偏移（米），>0 在光轴上方 |
+| `dz` | 沿枪管的前后偏移（米），把两套镜子错开避免穿插 |
+
+现数据：`flip_1_3` 档0 = holo / holo_box / dz -0.03，档1 = scope / 3.0 / none / dz 0.05；`stack_1_6` 档0 = tube_dot / dot / sight_dy 0.05，档1 = scope / 6.0 / mil_cross。
+
+### 13.4 两把镜的目标外形
+1. **翻转式 1–3×**：方形全息（窗口约 40×32 mm）在导轨上，后面拖一个可翻开的 3× 放大镜筒（φ≈30 mm、长≈70 mm），默认翻在一边不挡视窗；用 `dz` 错开，放大镜与全息共光轴。
+2. **叠装式 1–6×**：上面筒状红点（φ≈30 mm、长≈65 mm，`sight_dy 0.05`），下面 6× 镜筒（φ≈30 mm、长≈180 mm）；红点在上、镜筒在下，镜筒不能挡红点视窗。
+
+硬约束：
+- 不得进入 `pos` 前后 ±60 mm 的视窗柱体。
+- 镜片走 `WeaponModel._add_scope_window(...)`，材质用 `glass`（alpha 0.012）/ `holo_glass`（0.055）；`tube_glass` 现为 0.026。
+- 全部部件用 `b` 批处理画，不要每个小件建 `MeshInstance3D`（视模型每帧可见，节点数直接吃帧）。
+- 不开 `cast_shadow`。
+- 3× / 6× 档必须走 `_scope(...)` 的镜内视口路径，否则开镜没有画中画。
+
+### 13.5 光轴与开镜对齐（逻辑已实现）
+- 开镜时枪下压 `target_pos.y -= effective_sight_dy() * _ads_blend`，`sight_dy > 0` 的镜子会自动落到屏幕中心，建模不用额外平移。
+- 镜内视场 `fov = ADS_FLAT_FOV * ADS_SCOPE_PULL / effective_zoom()`，倍率由数据驱动；模型只负责镜片在屏幕上的大小（`window_radius` 决定遮罩半径）。
+- 镜内相机的 `cull_mask` 已排除 `VIEWMODEL_LAYER`(bit2) 与 `SCOPE_LAYER`(bit1)，新部件挂在枪模下即可自动排除；别放到默认 layer 1。
+
+### 13.6 准星（含"3 倍档没有准星"）
+- 位置：`hud.gd` 的 `class ReticleCanvas extends Control`，`_draw()` 按 `style` 分支画；`c` 中心像素、`mil_scale` 每 mil 像素、`zoom_scale`、`lens_limit` 镜片半径像素。
+- 颜色：`RED`（发光分划）、`INK`（黑描边）；所有线先画 2.6–3.0 宽描边再画 1.1–1.4 主线，避免亮天空下糊掉。
+- 现有 style：`dot / holo_box / mil_cross / chevron_dots`（2 倍棱镜的 BDC 三条横杠 + 100/200/300 米数字）以及 `none`（`_reticle.visible = style != ""`）。
+- `style` 来源 `WeaponController.effective_reticle()`；新增准星就在 `_draw()` 加 match 分支，并把 id 写进对应档的 `Optics.modes[].reticle`。
+- 亮度：`Optics.reticle_brightness(id)`（微型红点 0.45 / 管式 0.75 / 方形全息 1.0 / 其余 0.85），HUD 乘到 `ReticleCanvas.modulate.a`，不要写死在分划颜色里。
+- 3× 档 `reticle` 是 `none`，翻到 3 倍不画分划是需求。
+- 分划必须与 `mil_scale` 成比例，中心不得偏离 `c`。
+
+### 13.7 验收
+1. `godot --headless --path . --log-file dev\lint.log res://dev/lint.tscn` → 失败必须 0。
+2. 实机：部署台装 `flip_1_3` / `stack_1_6` → 开镜看档0 → 滚轮换档 → 3× 无分划 / 6× 有密位，镜内倍率对得上。
+3. 截图 `dev/optic_flip_m0/m1.png`、`dev/optic_stack_m0/m1.png`；注意 `dev/optic_mode_shot.tscn` 注入瞄具会被 `refresh_optic()` 还原，实机验证更可靠。

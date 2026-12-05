@@ -49,7 +49,7 @@ func _ready() -> void:
 	var kit := GameState.load_loadout_preset("探针甲")
 	_check(String(kit.get("large1", "")) == "akm", "武器位读回 akm")
 	_check(GameState.rig_id == "rig_heavy", "胸挂读回 rig_heavy")
-	_check(GameState.support_carry == 3, "支援携带枚数读回 3（实际 %d）" % GameState.support_carry)
+	_check(GameState.support_carry_total() == 3, "支援携带枚数读回 3（实际 %d）" % GameState.support_carry_total())
 	_check(GameState.carried_optics.size() == 1 \
 			and String(GameState.carried_optics[0]) == "scope4x", "携带瞄具读回 scope4x")
 	_check(GameState.equipped_device == "nvg_standard", "光学设备读回 nvg_standard")

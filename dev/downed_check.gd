@@ -1,88 +1,75 @@
-extends Node3D
+extends Node
 
-## 倒地状态机探针：不联网、不建关卡，直接拿一个 Player 实例，
-## 验证「倒地不因血少而死」「补枪掉的是倒地血量」「三十秒/流干才死」「救起后回到正常」。
+## 倒地自救 / 阵亡按 R 重开 的诊断探针（全部走真实按键）。
+## 用法: godot --headless --path . res://dev/downed_check.tscn
+## 期望输出: 真实 F 后小游戏=有 / 真实 F 命中 0 -> 1 / 真实 R 后 场景已重载
 
-var player: Player
+const META_KEY := "downed_check_pass"
 
 
 func _ready() -> void:
+	if GameState.has_meta(META_KEY):
+		print("DOWNED: 场景已重载 —— 真实 R 生效")
+		get_tree().quit(0)
+		return
+
 	GameState.skip_save_load = true
-	player = Player.new()
-	player.name = "DownedTestPlayer"
-	add_child(player)
+	var scene: PackedScene = load("res://scenes/main.tscn")
+	var main: Node = scene.instantiate()
+	add_child(main)
+	await get_tree().create_timer(1.4).timeout
+	var deploy := main.get_node_or_null("DeployScreen")
+	if deploy != null and deploy.has_method("_deploy"):
+		deploy._deploy()
+	await get_tree().create_timer(1.2).timeout
+	var player: Node = main.get_node_or_null("Player")
+	if player == null:
+		print("DOWNED: 没有 Player")
+		get_tree().quit(1)
+		return
+
+	GameState.add_item("defibrillator", 1)
+	player.call("refresh_defib")
+	player.call("_enter_downed")
 	await get_tree().process_frame
-	await get_tree().process_frame
+	print("DOWNED: downed=%s online=%s 容量=%d 充能=%d" % [
+		str(player.get("downed")), str(Net.online()),
+		int(player.call("_defib_capacity")), int(player.get("defib_charges"))])
 
-	# 重伤状态：血量低于 90，血容量掉到 30% 以下。
-	player.health = 60.0
-	player.blood = 1400.0
-	player._enter_downed()
-	print("DOWNED: 倒地=%s 血量=%d 倒地血量=%.1f 剩余=%.1f" % [
-		player.downed, int(player.health), player.downed_hp, player.downed_life])
+	await _tap(KEY_F)
+	var game: Variant = player.get("_defib_game")
+	print("DOWNED: 真实 F 后小游戏=%s" % ("有" if game != null else "没有"))
 
-	# 倒计时和倒地血量都要走。
-	await get_tree().create_timer(2.5).timeout
-	print("DOWNED: 2.5 秒后 倒地血量=%.1f 剩余=%.1f 还活着=%s" % [
-		player.downed_hp, player.downed_life, player.is_alive()])
+	if game != null:
+		# 把指针扳进绿区，再按一次真实 F，验证小游戏能收到按键。
+		(game as Node).set("_angle", float(game.get("_zone")))
+		var before := int(game.get("_hits"))
+		await _tap(KEY_F)
+		var after := int(game.get("_hits")) if is_instance_valid(game) else -1
+		print("DOWNED: 真实 F 判定 %d -> %d" % [before, after])
 
-	# 补枪：只掉倒地血量，不动 HP / 血容量。
-	var hp_before := player.health
-	var blood_before := player.blood
-	var down_before := player.downed_hp
-	player.take_damage(25.0, true)
-	print("DOWNED: 补 25 伤害 倒地血量 %.1f -> %.1f 血量 %d -> %d 血容量 %.0f -> %.0f" % [
-		down_before, player.downed_hp, int(hp_before), int(player.health),
-		blood_before, player.blood])
-
-	# 救起。
-	player.revive_from_downed(40.0)
-	print("DOWNED: 救起后 倒地=%s 血量=%d 血容量=%.0f" % [
-		player.downed, int(player.health), player.blood])
-
-	# 再倒一次，直接打空倒地血量，必须死。
-	player.health = 50.0
-	player._enter_downed()
-	player.take_damage(200.0, true)
-	print("DOWNED: 打空倒地血量后 还活着=%s 倒地=%s" % [player.is_alive(), player.downed])
-
-	# 起搏器自救：只有 PVP / 死亡竞赛能开，成功后扣次数并进六十秒冷却。
-	player.revive_at(Vector3.ZERO)
-	# 单人死斗看 GameState.session_mode；Net.game_mode 只在联机时生效。
-	Net.game_mode = "deathmatch"
-	GameState.session_mode = "deathmatch"
-	player.health = 50.0
-	player._enter_downed()
-	player._try_self_revive()
-	print("DEFIB: 小游戏已开=%s 次数=%d 冷却=%.0f" % [
-		player._defib_game != null, player.defib_charges, player.defib_cooldown])
-	player._on_defib_success()
-	print("DEFIB: 救起后 倒地=%s 次数=%d 冷却=%.0f 血量=%d" % [
-		player.downed, player.defib_charges, player.defib_cooldown, int(player.health)])
-	# PVE 里同一次倒地不该能开。
-	Net.game_mode = "coop"
-	GameState.session_mode = "coop"
-	player.health = 50.0
-	player._enter_downed()
-	player._try_self_revive()
-	print("DEFIB: PVE 下能开=%s（应为 false）" % (player._defib_game != null))
-
-	# 倒地姿态：眼睛贴地（0.18 米）、几乎不侧翻、身体扑平、枪收起。
-	Net.game_mode = "coop"
-	player.revive_at(Vector3.ZERO)
-	player.health = 60.0
-	player.blood = 1400.0
-	player._enter_downed()
-	await get_tree().create_timer(0.8).timeout
-	print("POSE: 倒地中 眼高=%.2f（应≈0.18） 侧倾=%.2f（应≈0.12） 身体俯角=%.2f（应≈-1.57） 身体前移=%.2f（应≈1.55） 枪可见=%s（应 false）" % [
-		player.head.position.y, player.head.rotation.z, player.body.rotation.x,
-		player.body.position.z, player.weapon.visible])
-
-	# 起身：眼睛回到站立高度、身体立正、枪重新出现。
-	player.revive_from_downed(40.0)
-	await get_tree().create_timer(0.2).timeout
-	print("POSE: 起身后 眼高=%.2f（应≈1.60） 身体俯角=%.2f（应 0） 身体前移=%.2f（应 0） 枪可见=%s（应 true）" % [
-		player.head.position.y, player.body.rotation.x,
-		player.body.position.z, player.weapon.visible])
-
+	# 阵亡后按 R：重载会让本探针重新 _ready，靠 meta 判断是否真的重载了。
+	player.call("_die")
+	await get_tree().create_timer(0.3).timeout
+	print("DOWNED: 阵亡后 is_alive=%s 准备按 R" % str(player.call("is_alive")))
+	GameState.set_meta(META_KEY, 1)
+	await _tap(KEY_R)
+	await get_tree().create_timer(1.0).timeout
+	print("DOWNED: 真实 R 后 main 仍在=%s（若已重载会先打印「场景已重载」）" % str(is_instance_valid(main)))
+	print("DOWNED: done")
 	get_tree().quit(0)
+
+
+func _tap(key: int) -> void:
+	var down := InputEventKey.new()
+	down.physical_keycode = key
+	down.keycode = key
+	down.pressed = true
+	Input.parse_input_event(down)
+	await get_tree().create_timer(0.18).timeout
+	var up := InputEventKey.new()
+	up.physical_keycode = key
+	up.keycode = key
+	up.pressed = false
+	Input.parse_input_event(up)
+	await get_tree().create_timer(0.12).timeout

@@ -24,7 +24,12 @@ const WALL_T := 0.24
 const WALL_T_IN := 0.12
 const SLAB_T := 0.2
 const DOOR_W := 1.5
-const DOOR_H := 2.05
+## 门洞净高必须是 0.25 的整数倍再高一格：导航烘焙按 0.25 米体素切层，
+## 地面瓦片顶面在 +0.02（占掉第 0 层），agent_height 2.0 米又正好要 8 层，
+## 过梁底面在 2.05 时门洞里只剩 7 层净空 —— 整扇门烘不出导航面，
+## 临城街区 112 栋房的室内全部成了走不进去的孤岛（实测 12.6% 地面格不可达）。
+## 2.25 米：过梁从第 9 层起算，门洞里正好 8 层，AI 能走进每一间房。
+const DOOR_H := 2.25
 const WIN_W := 1.2
 const WIN_H := 1.5
 const WIN_SILL := 0.9
@@ -68,12 +73,16 @@ const TILES := {
 	# 2 米高、4 米进深 ≈ 平均 25°、最陡 36°：能走上去、能趴着架枪，
 	# 又不至于做成台阶或悬崖。dune_crest 是脊顶平台，只放在两条坡之间。
 	"dune_slope": {"cat": "ground", "label": "沙丘坡", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
-	"dune_crest": {"cat": "ground", "label": "沙丘脊", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"dune_crest": {"cat": "ground", "label": "沙丘脊", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
 	# 三档高度（1.2 / 2.0 / 2.8 米）：一张图上的沙丘要"有高有低"，不能全是一样高。
 	"dune_slope_low": {"cat": "ground", "label": "矮沙丘坡", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
-	"dune_crest_low": {"cat": "ground", "label": "矮沙丘脊", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"dune_crest_low": {"cat": "ground", "label": "矮沙丘脊", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
 	"dune_slope_high": {"cat": "ground", "label": "高沙丘坡", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
-	"dune_crest_high": {"cat": "ground", "label": "高沙丘脊", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"dune_crest_high": {"cat": "ground", "label": "高沙丘脊", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
+	# 收口件：土坎末端的脊背收平用，收口方向朝本地 -X（生成器用 rot 区分两端）。
+	"dune_crest_cap": {"cat": "ground", "label": "沙丘脊收口", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
+	"dune_crest_cap_low": {"cat": "ground", "label": "矮沙丘脊收口", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
+	"dune_crest_cap_high": {"cat": "ground", "label": "高沙丘脊收口", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
 
 	# ---- 墙体（默认沿 X 方向铺 4 米） ----
 	"wall_brick": {"cat": "wall", "label": "焦黑砖墙", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
@@ -115,13 +124,13 @@ const TILES := {
 	"barrel_fire": {"cat": "prop", "label": "燃烧油桶", "w": 1, "d": 1, "rot90": false, "cover": true, "building": false},
 	"rubble_pile": {"cat": "prop", "label": "废墟堆", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
 	"light_pole": {"cat": "prop", "label": "路灯杆", "w": 1, "d": 1, "rot90": false, "cover": false, "building": false},
-	"billboard": {"cat": "prop", "label": "废弃广告牌", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"billboard": {"cat": "prop", "label": "废弃广告牌", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
 	"tire_stack": {"cat": "prop", "label": "轮胎堆", "w": 1, "d": 1, "rot90": false, "cover": true, "building": false},
 	"crates": {"cat": "prop", "label": "木箱堆", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
 	"wire_fence": {"cat": "prop", "label": "矮铁丝网", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
 
 	# ---- 室内小物件 ----
-	"table_ruined": {"cat": "interior", "label": "破桌子", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"table_ruined": {"cat": "interior", "label": "破桌子", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
 	"chair_ruined": {"cat": "interior", "label": "破椅子", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
 	"locker": {"cat": "interior", "label": "铁皮柜", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
 	"fridge": {"cat": "interior", "label": "废旧冰箱", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
@@ -142,6 +151,75 @@ const TILES := {
 	"dead_tree": {"cat": "street", "label": "枯树", "w": 1, "d": 1, "rot90": false, "cover": false, "building": false},
 	"traffic_cone": {"cat": "street", "label": "交通锥", "w": 1, "d": 1, "rot90": false, "cover": false, "building": false},
 }
+
+
+## AI 掩体点站位离依托面的距离（米）。敌人胶囊半径 0.42、导航腐蚀 0.45：
+## 0.9 米既留出站人空间，又保证站位落在导航面上（离面 0.45 米那条线以内）。
+const COVER_STANDOFF := 0.9
+
+## 掩体外形表：按每块瓦片的真实碰撞外形登记 AI 掩体点。
+## 旧版是"格中心 ±3.2 米"四向撒点，不看占格也不看旋转：
+##   - 2 格长的集装箱/公交车有两个点直接落在物体内部，AI 走过去会卡住；
+##   - 薄墙的点离墙 3 米，面前根本没有依托物；
+##   - 沙丘每格 4 点（远郊长街一张图 2440 个），其中大半在坡面上走不到。
+## 字段（瓦片本地坐标，未旋转，单位米）：
+##   hx / hz      碰撞体沿本地 X / Z 的半宽；站位 = 面 + COVER_STANDOFF
+##   sides        出掩体点的面：x/X = -X/+X 端面，z/Z = -Z/+Z 侧面
+##   along        侧面（z/Z）上沿 X 的站位偏移；缺省 1 个居中，nx=2 时两个
+##   along_end    端面（x/X）上沿 Z 的站位偏移；缺省 1 个居中，nz=2 时两个
+##   nx / nz      侧面 / 端面上放几个点（长条物体给 2 个，AI 才不会全挤在一个角）
+##   points       显式站位 [[x, z], ...]（转角墙、沙丘坡这类不规则件）
+##   blocks       显式站位正对着的依托点 [[x, z], ...]（缺省取站位本身）
+##   top          依托物顶面高度（米），写进掩体点的 height 字段
+const COVER_SHAPES := {
+	# ---- 墙体：默认沿 X 铺 4 米，厚度在 Z；只有两个大面能挡人 ----
+	"wall_brick": {"hx": 2.0, "hz": 0.12, "sides": "zZ", "top": 2.1},
+	"wall_corrugated": {"hx": 2.0, "hz": 0.15, "sides": "zZ", "top": 3.0},
+	"wall_concrete": {"hx": 2.0, "hz": 0.12, "sides": "zZ", "top": 3.0},
+	# 窗洞墙：站在窗洞两侧的实墙后（各 1.4 米宽），别站在窗洞正后方——那儿挡不住人。
+	"wall_window": {"hx": 2.0, "hz": 0.12, "sides": "zZ", "along": [-1.3, 1.3], "top": 3.0},
+	"wall_broken": {"hx": 2.0, "hz": 0.12, "sides": "zZ", "top": 1.3},
+	# 转角墙：一面沿 X 贴 -Z 边，一面沿 Z 贴 -X 边。里侧角位 + 两个外侧各一个。
+	"wall_corner": {
+		"points": [[-0.86, -0.86], [0.3, -2.9], [-2.9, 0.3]],
+		"blocks": [[-1.76, -1.76], [0.3, -1.88], [-1.88, 0.3]],
+		"top": 3.0,
+	},
+	"wall_low": {"hx": 2.0, "hz": 0.25, "sides": "zZ", "top": 0.5},
+	"wall_half": {"hx": 2.0, "hz": 0.15, "sides": "zZ", "top": 1.2},
+	"wall_corrugated_half": {"hx": 2.0, "hz": 0.14, "sides": "zZ", "top": 1.2},
+	"wall_brick_low": {"hx": 2.0, "hz": 0.25, "sides": "zZ", "top": 0.5},
+	"wall_pier": {"hx": 0.3, "hz": 0.3, "sides": "xXzZ", "top": 3.0},
+	# ---- 道具 ----
+	"sandbag": {"hx": 1.25, "hz": 0.31, "sides": "zZ", "top": 0.98},
+	"container": {"hx": 3.8, "hz": 1.25, "sides": "xXzZ", "nx": 2, "top": 2.6},
+	"car_wreck": {"hx": 1.9, "hz": 0.85, "sides": "xXzZ", "top": 0.93},
+	"bus_wreck": {"hx": 3.8, "hz": 1.2, "sides": "xXzZ", "nx": 2, "top": 2.2},
+	"barricade": {"hx": 1.3, "hz": 0.4, "sides": "zZ", "top": 1.05},
+	# 两只油桶并排：侧面站位要正对每只桶（x=±0.5），正中间是 0.32 米的缝。
+	"barrel_fire": {"hx": 0.84, "hz": 0.34, "sides": "xXzZ", "along": [-0.5, 0.5], "top": 0.95},
+	# 废墟堆是不规则的一堆：只有南北两面正对主块（1.2 米高），两端是空的。
+	"rubble_pile": {"hx": 1.5, "hz": 1.25, "sides": "zZ", "top": 1.2},
+	"tire_stack": {"hx": 0.9, "hz": 0.46, "sides": "zZ", "top": 0.91},
+	"crates": {"hx": 1.15, "hz": 0.6, "sides": "xXzZ", "top": 2.1},
+	# ---- 室内小件 ----
+	"locker": {"hx": 0.45, "hz": 0.25, "sides": "zZ", "top": 2.0},
+	"fridge": {"hx": 0.5, "hz": 0.35, "sides": "zZ", "top": 1.8},
+	"oil_drum": {"hx": 0.34, "hz": 0.34, "sides": "xXzZ", "top": 0.95},
+	"generator": {"hx": 0.55, "hz": 0.3, "sides": "zZ", "top": 0.95},
+	# ---- 街道小件 ----
+	"concrete_block": {"hx": 0.8, "hz": 0.55, "sides": "xXzZ", "top": 1.25},
+	"cable_spool": {"hx": 0.32, "hz": 0.55, "sides": "zZ", "top": 1.1},
+	# ---- 沙丘坡：本地 +Z 是坡脚、-Z 是坡顶；陡坎从 z=-0.4 起 ----
+	# 只在坡脚给一个点：站在平沙上、被整条沙坎挡住；坡顶和脊顶是制高点，不给点。
+	"dune_slope": {"points": [[0.0, 0.5]], "blocks": [[0.0, -0.4]], "top": 2.0},
+	"dune_slope_low": {"points": [[0.0, 0.5]], "blocks": [[0.0, -0.4]], "top": 1.2},
+	"dune_slope_high": {"points": [[0.0, 0.5]], "blocks": [[0.0, -0.4]], "top": 2.8},
+}
+
+
+static func cover_shape(id: String) -> Dictionary:
+	return COVER_SHAPES.get(id, {})
 
 
 static func has_tile(id: String) -> bool:

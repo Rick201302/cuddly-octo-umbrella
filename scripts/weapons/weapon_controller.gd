@@ -168,6 +168,10 @@ var _ads := false
 var _ads_blend := 0.0
 var _recoil := 0.0
 var _base_fov := 80.0
+## 变倍镜当前的倍率。定倍镜不用它（每次走 Optics.zoom_of），换镜时按新镜重置。
+var zoom_level := 0.0
+## 组合瞄具（翻转 / 叠装）当前档位：0 = 1 倍那套，1 = 放大镜那套。
+var mode_index := 0
 var _drawing := false
 var _draw_timer := 0.0
 
@@ -341,6 +345,15 @@ func setup_with(player_ref: Player, camera_ref: Camera3D, weapon_ids: Array[Stri
 
 
 # ================================================================ 手电 / 激光
+
+## 携带物对人机功效的倍率（1.0 = 没被拖累）。
+## 重胸挂、盾牌、断线钳、地雷这些会通过 Loadout.ergo_penalty() 往下扣，
+## 举镜速度和掏枪时长都乘这个值，而不是只看枪本身的 ergonomics。
+func _carry_ergo_mult() -> float:
+	if GameState == null or GameState.player_loadout == null:
+		return 1.0
+	return GameState.player_loadout.ergo_mult()
+
 
 func _light_id() -> String:
 	return GameState.get_attachment(def.id, "light")
@@ -590,14 +603,113 @@ func _resolve_optic(weapon_id: String, fallback: String) -> String:
 ## 把瞄具写进定义，并同步光轴高度。
 ## ads_pos.y 必须等于 -sight_height（模型/相机/HUD 三处共用同一条光轴），
 ## 换镜只改 optic 不改这两项的话，举镜后枪口指向就会和屏幕中心错开。
-func _apply_optic(target: WeaponDef, optic_id: String) -> void:
+func _apply_optic(target: WeaponDef, optic_id: String, mode := 0) -> void:
 	target.optic = optic_id
+	target.optic_mode = mode
 	target.sight_height = Optics.sight_height_of(optic_id)
 	target.ads_pos = Vector3(target.ads_pos.x, -target.sight_height, target.ads_pos.z)
 
 
 ## 瞄具换装：当前武器的配件瞄具与运行时定义不一致时重建模型。
 ## 由 _process 每 OPTIC_CHECK_INTERVAL 秒调用一次，不在换枪/开火路径里做。
+## 当前这把枪的瞄具允许的变倍范围；不是变倍镜返回 Vector2.ZERO。
+func optic_zoom_range() -> Vector2:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return Vector2.ZERO
+	return Optics.zoom_range(String(defs[index].optic))
+
+
+func is_zoomable() -> bool:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return false
+	return Optics.is_zoomable(String(defs[index].optic))
+
+
+## 组合瞄具（一个镜体里多档）判断。HUD 的分划定位要用，别在 HUD 里直接调 Optics。
+func is_multi_mode() -> bool:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return false
+	return Optics.is_multi_mode(String(defs[index].optic))
+
+
+func mode_count() -> int:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return 0
+	return Optics.mode_count(String(defs[index].optic))
+
+
+## 当前档位是否走倍镜画中画（组合瞄具的 1 倍档不走）。
+func scope_mode_active() -> bool:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return true
+	if not Optics.is_multi_mode(String(defs[index].optic)):
+		return true
+	return Optics.mode_is_scoped(String(defs[index].optic), mode_index)
+
+
+func effective_reticle_brightness() -> float:
+	return Optics.reticle_brightness(def.optic)
+
+
+func effective_reticle() -> String:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return "dot"
+	var optic_id := String(defs[index].optic)
+	if Optics.is_multi_mode(optic_id):
+		return Optics.mode_reticle(optic_id, mode_index)
+	return Optics.reticle_of(optic_id)
+
+
+## 当前档位相对主光轴的高度偏移（叠装的红点比 6 倍镜高）。
+func effective_sight_dy() -> float:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return 0.0
+	var optic_id := String(defs[index].optic)
+	if not Optics.is_multi_mode(optic_id):
+		return 0.0
+	return Optics.mode_sight_dy(optic_id, mode_index)
+
+
+## 实际使用的倍率：定倍镜直接取数据，变倍镜取 zoom_level 并夹在范围内。
+func effective_zoom() -> float:
+	if defs.is_empty() or index < 0 or index >= defs.size():
+		return 1.0
+	var optic_id := String(defs[index].optic)
+	if Optics.is_multi_mode(optic_id):
+		return Optics.mode_zoom(optic_id, mode_index)
+	var span := optic_zoom_range()
+	if span == Vector2.ZERO:
+		return maxf(1.0, Optics.zoom_of(optic_id))
+	return clampf(zoom_level, span.x, span.y)
+
+
+## 滚轮变倍：dir = +1 / -1。到顶或不是变倍镜返回 false，调用方可以回退去切枪。
+func adjust_zoom(dir: int) -> bool:
+	if dir == 0 or defs.is_empty() or index < 0 or index >= defs.size():
+		return false
+	var optic_id := String(defs[index].optic)
+	if Optics.is_multi_mode(optic_id):
+		var count := Optics.mode_count(optic_id)
+		mode_index = posmod(mode_index + dir, count)
+		# 组合镜只建当前档：换档必须重建模型，否则上一档的镜体会留在原位挡住视野。
+		_rebuild_weapon_model(index, optic_id, mode_index)
+		return true
+	var span := optic_zoom_range()
+	if span.y <= span.x:
+		return false
+	var next := clampf(zoom_level + float(dir), span.x, span.y)
+	if is_equal_approx(next, zoom_level):
+		return false
+	zoom_level = next
+	return true
+
+
+func _reset_zoom(optic_id: String) -> void:
+	mode_index = 0
+	var span: Vector2 = Optics.zoom_range(optic_id)
+	zoom_level = span.x if span.y > span.x else maxf(1.0, Optics.zoom_of(optic_id))
+
+
 func refresh_optic() -> void:
 	if defs.is_empty() or index < 0 or index >= defs.size():
 		return
@@ -611,7 +723,7 @@ func refresh_optic() -> void:
 
 ## 重建一把枪的模型并换上新瞄具。弹药、备弹、换弹状态都在独立变量里，不需要迁移；
 ## 只有和节点绑定有关的东西（倍镜引用、手、弹匣）必须重新挂到新模型上。
-func _rebuild_weapon_model(i: int, optic_id: String) -> void:
+func _rebuild_weapon_model(i: int, optic_id: String, mode := -1) -> void:
 	if i < 0 or i >= models.size() or i >= _base_defs.size():
 		return
 	var current: bool = i == index
@@ -621,7 +733,11 @@ func _rebuild_weapon_model(i: int, optic_id: String) -> void:
 		_clear_scope_state()
 
 	var rebuilt := _base_defs[i].duplicate() as WeaponDef
-	_apply_optic(rebuilt, optic_id)
+	var use_mode: int = mode_index if mode < 0 else mode
+	_apply_optic(rebuilt, optic_id, use_mode)
+	_reset_zoom(optic_id)
+	# _reset_zoom 会把档位清零；换档重建时要把目标档位写回去，否则永远停在第 0 档。
+	mode_index = use_mode if mode >= 0 else 0
 	# 不复制运行时副本里的 damage_scale：调试面板的"秒杀"靠每帧扫描新实例
 	# 重新打上 ×100，若把旧值带过来，它会把 ×100 记成基准值，关闭时反而留下倍率。
 	var new_model := WeaponModel.build(rebuilt)
@@ -792,9 +908,10 @@ func _process(delta: float) -> void:
 
 	# 枪托的 ads_speed_mult 直接作用在举镜/收镜速度上：轻型托更快、重型托更慢。
 	# 再乘枪械自身的人机功效：手枪/SMG 抬手快，机枪和反器材明显更钝。
+	# 最后乘携带物的 ergo_mult：背着盾牌或塞满胸挂时，再好的枪也举不快。
 	_ads_blend = move_toward(_ads_blend,
 		1.0 if (_ads and not _drawing) else 0.0,
-		delta * 9.0 * _attachment_mult("ads_speed_mult") * def.ergonomics)
+		delta * 9.0 * _attachment_mult("ads_speed_mult") * def.ergonomics * _carry_ergo_mult())
 
 	# 只有隐藏枪身的高倍镜需要锁住枪身位移：整把枪隐藏后只剩目镜镜片在屏幕上，
 	# 任何位移都会把圆形镜片从屏幕中心推开，和 HUD 遮罩/分划错位。
@@ -802,10 +919,12 @@ func _process(delta: float) -> void:
 	var scope_lock: float = _ads_blend if scope_hides_gun() else 0.0
 
 	var target_pos: Vector3 = def.hip_pos.lerp(def.ads_pos, _ads_blend)
+	# 叠装瞄具的红点比主光轴高：开镜到那一档时把枪整体下压，红点才落在屏幕中心。
+	target_pos.y -= effective_sight_dy() * _ads_blend
 	# 倍镜开镜时把枪往眼前推（真实瞄具就是眼睛贴到目镜上）：镜片在屏幕上的直径越大，
 	# 同样的视场压进去才像"放大"，否则镜片只有一百多像素，画面只会被缩成一块广角小窗。
 	if Optics.is_scope_optic(def.optic):
-		var scope_zoom: float = Optics.zoom_of(def.optic)
+		var scope_zoom: float = effective_zoom()
 		var pull: float = SCOPE_PULL_IN
 		if scope_zoom > 5.0:
 			pull = SCOPE_PULL_IN_FAR
@@ -943,14 +1062,14 @@ func _process(delta: float) -> void:
 		# 倍镜开镜时主视角也往回收一档（约 1.5 倍拉近）：镜片只有几十到一百多像素，
 		# 光靠镜片内渲染撑不起"被拉近"的感觉，主视角跟着收，整体才有倍镜的压迫感。
 		var ads_target: float = def.ads_fov
-		if Optics.is_scope_optic(def.optic):
+		if Optics.is_scope_optic(def.optic) and scope_mode_active():
 			ads_target *= ADS_SCOPE_PULL
 		# 热像棱镜不该被武器自带的举镜视野带着走：狙击/sniper style 的 ads_fov 只有 26°，
 		# 乘完 0.85 就是 22°，同一块镜挂上去看着像又放大了两倍。这类设备统一按步枪那档
 		# （50° × 0.85 = 42.5°）算基准，再除以自身倍率，把主视角和镜片里的放大对齐，
 		# 玩家自然少看到镜片外的画面。
 		if Optics.is_thermal(def.optic):
-			var tzoom: float = maxf(1.0, Optics.zoom_of(def.optic))
+			var tzoom: float = maxf(1.0, effective_zoom())
 			ads_target = ADS_FLAT_FOV * ADS_SCOPE_PULL / tzoom
 		camera.fov = lerpf(_base_fov, ads_target, _ads_blend)
 
@@ -974,9 +1093,11 @@ func _process(delta: float) -> void:
 ## 否则会出现窗口先亮/镜片后到、或者遮罩圆和镜片半径对不上的问题。
 ## 注意这里只看「是不是倍镜」，不看是否隐藏枪身：棱镜保留枪身但仍然是倍镜。
 func is_scoped() -> bool:
+	# 组合瞄具的 1 倍档不算"镜内"：那里走红点/全息，不遮挡视野。
+
 	if def == null:
 		return false
-	return _ads_blend > SCOPE_BLEND and Optics.is_scope_optic(def.optic)
+	return _ads_blend > SCOPE_BLEND and Optics.is_scope_optic(def.optic) and scope_mode_active()
 
 
 ## 倍镜开镜时是否隐藏枪身。高倍镜隐藏，棱镜保留。
@@ -1061,6 +1182,13 @@ func optic_screen_center() -> Vector2:
 	var wp: Vector3 = info.get("pos", Vector3.ZERO)
 	# 模型里镜片中心的高度统一用 sight_height，Optics 表里的 y 只用于界面展示。
 	wp.y = Optics.sight_height_of(def.optic)
+	# 组合瞄具（翻转 / 叠装）每一档的光轴还要再按该档的 sight_dy / dz 偏移：
+	# 叠装的红点比主光轴高、倍镜靠前，不加这两项的话投影会落到主光轴上，
+	# 红点直接跑到屏幕外（这就是之前"1× 档没准星"的原因）。
+	if Optics.is_multi_mode(def.optic):
+		var mode: Dictionary = Optics.mode_of(def.optic, mode_index)
+		wp.y += float(mode.get("sight_dy", 0.0))
+		wp.z += float(mode.get("dz", 0.0))
 	var world: Vector3 = model.global_transform * wp
 	var local: Vector3 = camera.global_transform.affine_inverse() * world
 	if local.z >= -0.01:
@@ -1174,7 +1302,7 @@ func _update_scope_mode(delta: float = 0.0) -> void:
 		if _scope_viewport.size != want_size:
 			_scope_viewport.size = want_size
 		_scope_camera.global_transform = camera.global_transform
-		var zoom: float = maxf(1.0, Optics.zoom_of(def.optic))
+		var zoom: float = maxf(1.0, effective_zoom())
 		# 镜片若只占屏幕一小块，直接 fov/zoom 会让镜内每像素角度比屏幕大好几倍 ——
 		# 看起来是被缩小成广角窗。开镜时枪已推到眼前（SCOPE_PULL_IN），镜片占到半屏以上，
 		# 这里再按"镜片每像素角度"折算，让镜内物体正好比裸眼大 feel(=zoom) 倍。
@@ -1612,11 +1740,21 @@ func try_fire() -> void:
 	if _wall_blocked:
 		return
 	# 冲刺时枪是斜举着的、双手在摆，这一段完全不能开火。
-	# 判据用玩家的冲刺意图（is_sprinting），不用速度：走路 6.0 m/s 也超过任何合理
-	# 的"速度阈值"，按速度判定会让正常走路也收枪、打不出子弹。
-	# 松开 shift 意图立刻变 false，这一帧就能接着打，不需要额外记录状态。
-	if player != null and player.is_sprinting():
+	# 判据用玩家的冲刺意图（is_sprinting）再叠加"真的在跑"：贴墙按住 shift 原地蹭时
+	# 意图为真但速度接近 0，这时不应该被锁枪（用户反馈"冲刺后有时候打不出子弹"）。
+	if player != null and player.is_sprinting() \
+			and Vector3(player.velocity.x, 0.0, player.velocity.z).length() > 1.5:
 		return
+	# 举盾、握钳、举测距仪时双手被占：第二层防护，玩家侧 _update_body_pose 已经拦过一次，
+	# 这里再挡是为了让 AI/脚本直接调 try_fire 的路径也打不出子弹。
+	if player != null:
+		var gear: Variant = player.get("equipment")
+		if gear != null and gear.blocks_fire():
+			return
+		# 建造模式：左键是放置读条，不能同时开枪。
+		var dep: Variant = player.get("deployer")
+		if dep != null and bool(dep.get("build_mode")):
+			return
 	if _drawing:
 		return
 	if not def.automatic and _fire_timer > 0.0:
@@ -1899,7 +2037,10 @@ func _fire() -> void:
 						# 替身需要精确的插板部位（chest/back/...）才能正确挡弹；
 						# 旧目标没有这个方法时仍走原来的粗部位。
 						if collider.has_method("take_hit_with_armor_part"):
-							collider.take_hit_with_armor_part(dmg, part, armor_part)
+							# 第六个参数传弹道来向：盾牌用它判断正面锥角。
+							collider.take_hit_with_armor_part(dmg, part, armor_part, dir)
+						elif collider is Player:
+							collider.take_hit(dmg, part, "", "", dir)
 						else:
 							collider.take_hit(dmg, part)
 						_spawn_blood(hit.position, dir)
@@ -3206,8 +3347,10 @@ func switch_to(new_index: int) -> void:
 		player.refresh_first_person_arms()
 	# 掏出动画：先把新枪摆到下方起点，_process 里再逐帧抬起。
 	# 人机功效越高掏得越快；0.55 的重器材仍有约 1.5 倍基础时长。
+	# 携带物扣掉的人机功效同样算进来：满身装备换枪会更慢。
 	_drawing = true
-	_draw_timer = DRAW_TIME * clampf(1.55 - 0.55 * def.ergonomics, 0.55, 1.6)
+	var draw_ergo: float = clampf(def.ergonomics * _carry_ergo_mult(), 0.10, 1.0)
+	_draw_timer = DRAW_TIME * clampf(1.55 - 0.55 * draw_ergo, 0.55, 1.6)
 	position = def.hip_pos + Vector3(0.0, -0.45, 0.0)
 	rotation.x = deg_to_rad(-35.0)
 	Sfx.play("switch", -11)

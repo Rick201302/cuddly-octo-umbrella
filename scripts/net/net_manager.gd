@@ -93,6 +93,13 @@ var last_attacker_msec := 0
 var player_slot := 0
 var _peer_slots: Dictionary = {}
 
+## 部署物同步：net_id -> 场景节点。主机侧是权威实例，客户端是 visual_only 镜像。
+## net_id 由主机自增分配；回合清理时随 DeployField.clear_all() 一起清。
+var _deploy_mirrors: Dictionary = {}
+## net_id → 生成参数。后加入的玩家要按这份记录补建镜像，不能从节点上倒推。
+var _deploy_spawns: Dictionary = {}
+var _deploy_next_id := 1
+
 # 已经进入对局（NetRuntime 就绪）的 peer。主机的状态只发给这些 peer，
 # 否则客户端还在建图时每 15Hz 都会打一条"节点不存在"的报错。
 var _runtime_peers: Array[int] = []
@@ -122,7 +129,8 @@ func host(port: int = PORT, mode: String = "coop") -> Error:
 	world_time_mode = GameState.time_mode
 	world_map_id = GameState.map_id
 	world_map_size = GameState.map_size
-	world_enemy_count = GameState.enemy_count_override
+	# PVP 是纯玩家对抗：敌人数由模式钉死，不沿用上一局清剿留下的数字。
+	world_enemy_count = 0 if mode == "pvp" else GameState.enemy_count_override
 	world_win_gap = GameState.win_kill_gap
 	world_respawn = GameState.respawn_time
 	world_target_wins = clampi(GameState.match_target_wins, 1, 99)
@@ -159,6 +167,7 @@ func leave() -> void:
 	multiplayer.multiplayer_peer = null
 	_runtime_peers.clear()
 	_peer_slots.clear()
+	clear_deploy_mirrors()
 	host_runtime_ready = false
 	match_running = false
 	round_state_kind = ""
@@ -256,7 +265,8 @@ func broadcast_time_transition(next_night: bool) -> void:
 ## 合作与 PVP 都允许友伤，不做开关；amount=0 表示这一发被护甲挡下，也会打断治疗。
 @rpc("any_peer", "call_remote", "reliable")
 func apply_player_damage(amount: float, part: String,
-		ammo_id := "", armor_part := "", ai_source := false) -> void:
+		ammo_id := "", armor_part := "", ai_source := false,
+		from_dir := Vector3.ZERO) -> void:
 	var sender := multiplayer.get_remote_sender_id()
 	if sender == 0:
 		return
@@ -278,7 +288,7 @@ func apply_player_damage(amount: float, part: String,
 		# 只记录实际扣掉的血量（护甲挡下时 take_hit 不扣血，差值就是 0）。
 		var hp_before := float(player.get("health"))
 		var downed_before := float(player.get("downed_hp"))
-		player.take_hit(safe_amount, part, ammo_id, armor_part)
+		player.take_hit(safe_amount, part, ammo_id, armor_part, from_dir)
 		# 只统计真正掉下去的 HP / 倒地血，不把按倍率流失的血容量算成伤害。
 		var lost := (hp_before - float(player.get("health"))) 			+ (downed_before - float(player.get("downed_hp")))
 		var dealt := int(round(maxf(lost, 0.0)))
@@ -493,7 +503,9 @@ func _recv_round_result(payload: Dictionary) -> void:
 
 ## 晚部署/后加入的客户端向主机要最近一局状态（begin 或 result）。
 func request_round_state() -> void:
-	if online() and multiplayer.is_client():
+	# 注意：MultiplayerAPI 没有 is_client()，只有 is_server()。
+	# 以前这里调 multiplayer.is_client() 会直接抛脚本错误 → 客户端永远要不到小局状态。
+	if online() and not multiplayer.is_server():
 		_host_request_round_state.rpc_id(1)
 
 
@@ -516,7 +528,7 @@ func _host_request_round_state() -> void:
 ## 配件必须跟武器一起提交：主机手里没有别人的存档字典，只能就着提交内容校验。
 func submit_next_loadout(weapon_ids: Array, slot_keys: Array,
 		attachments: Dictionary = {}) -> void:
-	if online() and multiplayer.is_client():
+	if online() and not multiplayer.is_server():
 		_host_submit_loadout.rpc_id(1, weapon_ids, slot_keys, attachments)
 
 
@@ -641,6 +653,383 @@ func broadcast_support_call(kind: String, pos: Vector3, from_player: bool) -> vo
 @rpc("authority", "call_remote", "reliable")
 func _recv_support_call(kind: String, pos: Vector3, from_player: bool) -> void:
 	support_called.emit(kind, pos, from_player)
+
+
+## ---- 手持盾牌状态（主机权威）----
+## 玩家本机状态变化时调用：id 是手持道具 id（目前只有 ballistic_shield），
+## shield_up 是是否举盾，crack_stage 是裂纹档 0/1/2。
+## 主机：直接写收到上报的替身镜像再广播；客户端：先报主机，由主机统一转发。
+## 单人/还没连上时安全空转，不产生任何 RPC 报错。
+func report_gear_state(id: String, shield_up: bool, crack_stage: int) -> void:
+	if not online():
+		return
+	var stage := clampi(crack_stage, 0, 2)
+	if multiplayer.is_server():
+		# 主机自己的第一人称模型由 player.gd 负责，这里只把状态发给各客户端。
+		_broadcast_gear_state(multiplayer.get_unique_id(), id, shield_up, stage)
+		return
+	var peer := multiplayer.multiplayer_peer
+	if peer == null or peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return
+	_host_gear_state.rpc_id(1, id, shield_up, stage)
+
+
+## 客户端上报：主机先写本地替身镜像，再转发给其它已进入对局的客户端。
+@rpc("any_peer", "call_remote", "reliable")
+func _host_gear_state(id: String, shield_up: bool, crack_stage: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	var stage := clampi(crack_stage, 0, 2)
+	_apply_gear_mirror(sender, id, shield_up, stage)
+	_broadcast_gear_state(sender, id, shield_up, stage)
+
+
+## 主机广播：跳过发送者和主机自己——发送者本地已有第一人称模型。
+func _broadcast_gear_state(who: int, id: String, shield_up: bool, crack_stage: int) -> void:
+	if not online() or not multiplayer.is_server():
+		return
+	for raw_id in _runtime_peers:
+		var peer_id := int(raw_id)
+		if peer_id == who or peer_id == multiplayer.get_unique_id():
+			continue
+		_recv_gear_state.rpc_id(peer_id, who, id, shield_up, crack_stage)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_gear_state(who: int, id: String, shield_up: bool, crack_stage: int) -> void:
+	_apply_gear_mirror(who, id, shield_up, clampi(crack_stage, 0, 2))
+
+
+## 按 peer id 找到联机替身并写入状态。替身还没建好时安静跳过，
+## 下一次真实变化会再广播一次。
+func _apply_gear_mirror(who: int, id: String, shield_up: bool, crack_stage: int) -> void:
+	if who <= 0 or who == multiplayer.get_unique_id():
+		return
+	for node in get_tree().get_nodes_in_group("remote_players"):
+		if is_instance_valid(node) and int(node.get("peer_id")) == who:
+			node.call("apply_gear_state", id, shield_up, crack_stage)
+			return
+
+
+## ---- 部署物同步（主机权威）----
+## 客户端只上报"我放了什么 / 剪到哪一节"，主机校验后生成权威实例并广播；
+## 伤害、引信、剪切结算全在主机，客户端只维护 visual_only 镜像播表现。
+## net_id 由主机自增分配，映射放在 _deploy_mirrors；DeployField.clear_all() 会一起清。
+## 位置校验留到 6 米：放置距离本身约 3.4 米，余量用于容忍替身位置包络延迟。
+const DEPLOY_PLACE_RANGE := 6.0
+
+
+## 客户端放置后调用；主机自己放置时也走这里（登记本地已有节点）。
+## 返回 >0：主机已分配的 net_id；-1：已发给主机、等广播；0：未联机或校验不通过。
+func request_deploy_on_host(def_id: String, pos: Vector3, yaw: float, length: float) -> int:
+	if not online():
+		return 0
+	if not GearDefs.is_deployable(def_id):
+		return 0
+	if multiplayer.is_server():
+		# 主机自己放的：场景里已经有本地权威节点，认领它，不再生成第二份。
+		var local := _find_local_deploy(def_id, "player", pos)
+		if local == null:
+			return 0
+		var id := _alloc_deploy_id()
+		local.set("net_id", id)
+		local.set("visual_only", false)
+		local.set_meta("owner_peer", multiplayer.get_unique_id())
+		_deploy_mirrors[id] = local
+		broadcast_deploy(id, def_id, "player", pos, yaw, length)
+		return id
+	var peer := multiplayer.multiplayer_peer
+	if peer == null or peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return 0
+	_host_deploy_request.rpc_id(1, def_id, pos, yaw, length)
+	return -1
+
+
+## 客户端上报：主机校验后生成权威实例，再广播给所有客户端。
+@rpc("any_peer", "call_remote", "reliable")
+func _host_deploy_request(def_id: String, pos: Vector3, yaw: float, length: float) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	if not GearDefs.is_deployable(def_id):
+		return
+	var origin := _peer_origin(sender)
+	if origin == null or origin.global_position.distance_to(pos) > DEPLOY_PLACE_RANGE:
+		# 离放置者太远：要么包被伪造，要么替身还没建好；拒绝并让客户端撤掉本地实例。
+		_deny_deploy(sender, def_id, pos)
+		return
+	# 人类玩家统一用 player 阵营；敌方 AI 的部署物不走这条 RPC。
+	var team := "player"
+	if _count_owner_deploys(def_id, sender) >= GearDefs.max_per_round(def_id):
+		_deny_deploy(sender, def_id, pos)
+		return
+	var node := _spawn_deploy_node(def_id, team, pos, yaw, length, false)
+	if node == null:
+		return
+	var id := _alloc_deploy_id()
+	node.set("net_id", id)
+	node.set_meta("owner_peer", sender)
+	_deploy_mirrors[id] = node
+	broadcast_deploy(id, def_id, team, pos, yaw, length)
+
+
+## 主机广播：本机先按 net_id 认领/建镜像（幂等），再让客户端走同一条路径。
+func broadcast_deploy(net_id: int, def_id: String, team: String, pos: Vector3,
+		yaw: float, length: float) -> void:
+	if not online() or not multiplayer.is_server():
+		return
+	if net_id <= 0:
+		return
+	_apply_deploy_mirror(net_id, def_id, team, pos, yaw, length, false)
+	_recv_deploy.rpc(net_id, def_id, team, pos, yaw, length)
+
+
+## 客户端收到主机的部署广播：按 net_id 建纯表现镜像。
+@rpc("authority", "call_remote", "reliable")
+func _recv_deploy(net_id: int, def_id: String, team: String, pos: Vector3,
+		yaw: float, length: float) -> void:
+	_apply_deploy_mirror(net_id, def_id, team, pos, yaw, length, true)
+
+
+## 统一的镜像落点：同一 net_id 只建一次；放置端本地已有的同位置节点直接认领，
+## 避免"本地先放了一份 + 广播又建一份"造成双模型、双碰撞、注册表翻倍。
+func _apply_deploy_mirror(net_id: int, def_id: String, team: String, pos: Vector3,
+		yaw: float, length: float, visual_only := true) -> Node3D:
+	if net_id <= 0 or not GearDefs.is_deployable(def_id):
+		return null
+	var existing: Node = _deploy_mirrors.get(net_id)
+	if is_instance_valid(existing):
+		return existing as Node3D
+	_deploy_mirrors.erase(net_id)
+	var local := _find_local_deploy(def_id, team, pos)
+	if local != null:
+		local.set("net_id", net_id)
+		local.set("visual_only", visual_only)
+		_deploy_mirrors[net_id] = local
+		_deploy_spawns[net_id] = {"def_id": def_id, "team": team,
+			"pos": pos, "yaw": yaw, "length": length}
+		return local
+	var node := _spawn_deploy_node(def_id, team, pos, yaw, length, visual_only)
+	if node == null:
+		return null
+	node.set("net_id", net_id)
+	_deploy_mirrors[net_id] = node
+	_deploy_spawns[net_id] = {"def_id": def_id, "team": team,
+		"pos": pos, "yaw": yaw, "length": length}
+	return node
+
+
+## 生成一个部署物实例并挂到当前场景。先 add_child 再摆位：
+## _ready() 里会注册 DeployField、建视觉体，顺序反了会先拿到零点坐标。
+func _spawn_deploy_node(def_id: String, team: String, pos: Vector3, yaw: float,
+		length: float, visual_only: bool) -> Node3D:
+	var tree := get_tree()
+	if tree == null or tree.current_scene == null:
+		return null
+	var node: Node3D = null
+	match def_id:
+		"ap_mine":
+			node = DeployedMine.new()
+		"wire_obstacle":
+			var wire := DeployedWire.new()
+			wire.configure_distance(maxf(1.5, length))
+			node = wire
+		"security_camera":
+			node = DeployedCamera.new()
+		_:
+			return null
+	var obj := node as DeployedObject
+	if obj == null:
+		return null
+	obj.setup(def_id, team)
+	obj.visual_only = visual_only
+	tree.current_scene.add_child(node)
+	node.global_position = pos
+	node.global_rotation = Vector3(0.0, yaw, 0.0)
+	return node
+
+
+## 找"本端已经生成、还没拿到 net_id"的同款部署物。放置端本地实例、
+## 主机自己放的权威实例都靠它认领；其它端的镜像 net_id 已非 0，不会被误认。
+func _find_local_deploy(def_id: String, team: String, pos: Vector3) -> Node3D:
+	for raw in DeployField.objects():
+		var obj := raw as Node3D
+		if obj == null or not is_instance_valid(obj):
+			continue
+		if int(obj.get("net_id")) != 0:
+			continue
+		if String(obj.get("def_id")) != def_id or String(obj.get("team")) != team:
+			continue
+		if obj.global_position.distance_to(pos) <= 0.35:
+			return obj
+	return null
+
+
+## 主机查发送者位置：用联机替身，代替不存在的 Player 引用。
+func _peer_origin(peer_id: int) -> Node3D:
+	for node in get_tree().get_nodes_in_group("remote_players"):
+		if is_instance_valid(node) and int(node.get("peer_id")) == peer_id:
+			return node as Node3D
+	return null
+
+
+## 按放置者统计同类数量：上限是"每人每件"，不是全队共享，
+## 否则第二个队友连一颗雷都放不出来。
+func _count_owner_deploys(def_id: String, owner_id: int) -> int:
+	var total := 0
+	for raw in DeployField.objects():
+		if String(raw.get("def_id")) != def_id:
+			continue
+		if int(raw.get_meta("owner_peer", 1)) == owner_id:
+			total += 1
+	return total
+
+
+## 主机本地结算后调用：先写本端权威实例，再广播给客户端。
+## 客户端调用只把"剪切/武装进度"报给主机；hp 与引爆永远由主机下发，
+## 所以客户端无法靠改状态包给自己刷伤害。
+func report_deploy_state(net_id: int, hp: float, armed: bool,
+		cut_progress: float, detonated: bool, power := -1.0) -> void:
+	if not online() or net_id <= 0:
+		return
+	if multiplayer.is_server():
+		_apply_deploy_mirror_state(net_id, hp, armed, cut_progress, detonated, power)
+		_recv_deploy_object_state.rpc(net_id, hp, armed, cut_progress, detonated, power)
+		return
+	var peer := multiplayer.multiplayer_peer
+	if peer == null or peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return
+	_host_deploy_state.rpc_id(1, net_id, armed, cut_progress, power)
+
+
+## 主机收客户端上报：只接受"进度往前推"，hp/引爆不从客户端取。
+## 电量只允许客户端把已知比例报上来（比如它那端先断的信号），主机仍可覆盖。
+@rpc("any_peer", "call_remote", "reliable")
+func _host_deploy_state(net_id: int, armed: bool, cut_progress: float, power := -1.0) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_remote_sender_id() == 0:
+		return
+	var node := deploy_mirror(net_id)
+	if node == null:
+		return
+	var obj := node as DeployedObject
+	if obj == null:
+		return
+	var progress := maxf(obj.net_cut_progress(), clampf(cut_progress, 0.0, 1.0))
+	var host_power := obj.net_power()
+	obj.apply_net_state(obj.hp, obj.armed or armed, progress, false, host_power)
+	# 写回后统一广播一次，让发起端之外的其它客户端也看到同一进度。
+	_recv_deploy_object_state.rpc(net_id, obj.hp, obj.armed, progress, false, host_power)
+	if obj.hp <= 0.0:
+		_deploy_mirrors.erase(net_id)
+		_deploy_spawns.erase(net_id)
+
+
+## 名字不能叫 _recv_deploy_state：部署页的"就绪名单"已经占了那个 RPC 名。
+@rpc("authority", "call_remote", "reliable")
+func _recv_deploy_object_state(net_id: int, hp: float, armed: bool,
+		cut_progress: float, detonated: bool, power := -1.0) -> void:
+	_apply_deploy_mirror_state(net_id, hp, armed, cut_progress, detonated, power)
+
+
+## 把主机状态写回本端镜像；具体字段由 DeployedObject.apply_net_state 及各子类处理。
+func _apply_deploy_mirror_state(net_id: int, hp: float, armed: bool,
+		cut_progress: float, detonated: bool, power := -1.0) -> void:
+	var node := deploy_mirror(net_id)
+	if node == null:
+		return
+	var obj := node as DeployedObject
+	if obj == null:
+		return
+	obj.apply_net_state(hp, armed, cut_progress, detonated, power)
+	if detonated or obj.hp <= 0.0:
+		_deploy_mirrors.erase(net_id)
+		_deploy_spawns.erase(net_id)
+
+
+## 取一个镜像节点；已释放/正在释放的条目顺手清掉，避免映射越攒越多。
+func deploy_mirror(net_id: int) -> Node3D:
+	var node: Node = _deploy_mirrors.get(net_id)
+	if not is_instance_valid(node) or node.is_queued_for_deletion():
+		_deploy_mirrors.erase(net_id)
+		return null
+	return node as Node3D
+
+
+func deploy_mirror_count() -> int:
+	for raw_id in _deploy_mirrors.keys().duplicate():
+		deploy_mirror(int(raw_id))
+	return _deploy_mirrors.size()
+
+
+## 回合/重新部署时清空：映射与节点一起清。team 非空时只清该阵营（换边/重连用）。
+func clear_deploy_mirrors(team := "") -> void:
+	for raw_id in _deploy_mirrors.keys().duplicate():
+		var node: Node = _deploy_mirrors.get(raw_id)
+		if not is_instance_valid(node):
+			_deploy_mirrors.erase(raw_id)
+			continue
+		if team != "" and String(node.get("team")) != team:
+			continue
+		if not node.is_queued_for_deletion():
+			node.queue_free()
+		_deploy_mirrors.erase(raw_id)
+		_deploy_spawns.erase(raw_id)
+	if team == "":
+		_deploy_next_id = 1
+		_deploy_spawns.clear()
+
+
+## 主机拒绝某个客户端的放置：让客户端把"只有自己看得见"的本地实例清掉，
+## 否则会留一个占着位置、主机又不认的孤儿节点。
+func _deny_deploy(peer_id: int, def_id: String, pos: Vector3) -> void:
+	if not multiplayer.is_server() or peer_id <= 0:
+		return
+	_recv_deploy_denied.rpc_id(peer_id, def_id, pos)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_deploy_denied(def_id: String, pos: Vector3) -> void:
+	var local := _find_local_deploy(def_id, "player", pos)
+	if local == null or int(local.get("net_id")) != 0:
+		return
+	local.queue_free()
+
+
+## 后加入的玩家：把当前所有部署物的生成参数补发一遍，再补一次状态包。
+## 只发给新 peer，已经在场的客户端不会重复建镜像。
+func _sync_deploy_mirrors_to(peer_id: int) -> void:
+	if not multiplayer.is_server() or peer_id <= 0:
+		return
+	for raw_id in _deploy_spawns.keys().duplicate():
+		var id := int(raw_id)
+		var node := deploy_mirror(id)
+		if node == null:
+			continue
+		var spawn: Dictionary = _deploy_spawns.get(id, {})
+		if spawn.is_empty():
+			continue
+		var pos: Vector3 = spawn.get("pos", Vector3.ZERO)
+		_recv_deploy.rpc_id(peer_id, id, String(spawn.get("def_id", "")),
+			String(spawn.get("team", "player")), pos,
+			float(spawn.get("yaw", 0.0)), float(spawn.get("length", 0.0)))
+		var obj := node as DeployedObject
+		if obj == null:
+			continue
+		_recv_deploy_object_state.rpc_id(peer_id, id, obj.hp, obj.armed,
+			obj.net_cut_progress(), false, obj.net_power())
+
+
+func _alloc_deploy_id() -> int:
+	var id := _deploy_next_id
+	_deploy_next_id += 1
+	return id
 
 
 ## 无人机侦察名单：主机按 squad.enemies 的下标算好半径内的敌人，两端按同一份下标挂标。
@@ -844,6 +1233,8 @@ func _on_peer_connected(id: int) -> void:
 		# 对局已经在跑：后加入的人跳过部署界面，直接进战场。
 		if match_running:
 			rpc_id(id, "_recv_start_match")
+			# 中途加入的人看不到已经摆好的地雷/铁丝网/摄像头，这里补一遍。
+			_sync_deploy_mirrors_to(id)
 		if not scores.has(id):
 			scores[id] = _blank_score()
 		_recv_scores.rpc(scores)

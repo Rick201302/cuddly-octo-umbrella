@@ -470,6 +470,12 @@ const MIN_EQUIP_SPEED := 0.62
 const MIN_EQUIP_SPRINT := 0.5
 const MAX_STAMINA_DRAIN := 1.8
 const MIN_STAMINA_REGEN := 0.5
+## 人机功效惩罚：武器自身的 ergonomics 决定抬手快慢，携带物再从这个基础值上往下扣。
+## 每超出基准 1kg 扣 1.2%（最多 22%），盾牌/断线钳/重胸挂这类"挂身上占手"的东西另算定额。
+const ERGO_PER_KG := 0.012
+const MAX_ERGONOMICS_WEIGHT_LOSS := 0.22
+## 携带物累计最多扣掉 45% 的人机功效，避免堆满之后举镜慢到没法玩。
+const MAX_ERGONOMICS_PENALTY := 0.45
 
 
 ## 身上装备的总重量（kg）：防弹衣 + 插板 + 头盔 + 胸挂。
@@ -487,6 +493,15 @@ func total_weight() -> float:
 		weight += float(GameState.carried_ammo_weight)
 		# 背包里的备用瞄具也占重量；带三件会明显比只带枪上那一件慢。
 		weight += float(GameState.carried_optics.size()) * GameState.CARRIED_OPTIC_WEIGHT
+		# 手持道具与部署物同样压在身上：盾牌 5.5kg 不是摆设，地雷/铁丝网也算。
+		for item_id in GearDefs.equipment_ids():
+			weight += float(GameState.item_count(String(item_id))) * GearDefs.weight(String(item_id))
+		for item_id in GearDefs.deployable_ids():
+			weight += float(GameState.item_count(String(item_id))) * GearDefs.weight(String(item_id))
+		# 医疗物资也压在身上：血袋 1.2kg、急救包 0.35kg，带满胸挂明显变沉。
+		weight += GameState.medical_carry_weight()
+		# 投掷物同理：手雷 0.4kg、烟雾弹 0.5kg，八颗挂满就是额外四公斤。
+		weight += GameState.throwable_carry_weight()
 	return weight
 
 
@@ -514,6 +529,32 @@ func stamina_drain_mult() -> float:
 ## 负重带来的体力回复倍率。player.gd 在 _update_stamina() 里乘上它。
 func stamina_regen_mult() -> float:
 	return clampf(1.0 - plate_overweight() * STAMINA_REGEN_PENALTY_PER_KG, MIN_STAMINA_REGEN, 1.0)
+
+
+## 携带物让人机功效下降的比例（0 = 没扣，0.45 = 扣到底）。
+## 两个来源叠加：一是超出基准的负重，二是装备自带的 ergo_penalty 定额
+## （胸挂在 Items.RIGS，盾牌/断线钳/地雷这些在 GearDefs）。
+func ergo_penalty() -> float:
+	var loss := minf(plate_overweight() * ERGO_PER_KG, MAX_ERGONOMICS_WEIGHT_LOSS)
+	loss += float(Items.rig(rig_id).get("ergo_penalty", 0.0))
+	if GameState != null:
+		for raw_id in GearDefs.equipment_ids():
+			var id := String(raw_id)
+			var n := int(GameState.item_count(id))
+			if n > 0:
+				loss += float(n) * float(GearDefs.def(id).get("ergo_penalty", 0.0))
+		for raw_id in GearDefs.deployable_ids():
+			var did := String(raw_id)
+			var dn := int(GameState.item_count(did))
+			if dn > 0:
+				loss += float(dn) * float(GearDefs.def(did).get("ergo_penalty", 0.0))
+	return clampf(loss, 0.0, MAX_ERGONOMICS_PENALTY)
+
+
+## 实际人机功效倍率（1.0 = 完全没被携带物拖累，0.55 = 最钝）。
+## weapon_controller 用它缩放举镜速度和掏枪时长。
+func ergo_mult() -> float:
+	return clampf(1.0 - ergo_penalty(), 0.55, 1.0)
 
 
 # ================================================================ 护甲配置接口

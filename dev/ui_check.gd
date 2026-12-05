@@ -51,7 +51,8 @@ func _ready() -> void:
 	# 这里直接设置状态再截一张，不模拟按键（V 的按键路径冒烟已覆盖）。
 	GameState.owned_supports["marker_heli"] = true
 	player.support_marker = "marker_heli"
-	player._support_left = 2
+	player._support_left = {"marker_heli": 2}
+	player._support_init = true
 	await get_tree().create_timer(0.3).timeout
 	print("SUPPORT_HUD: %s" % hud_node_text_for_check(main))
 	await _capture("res://dev/ui_support_hud.png")

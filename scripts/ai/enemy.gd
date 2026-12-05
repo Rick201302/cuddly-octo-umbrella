@@ -2352,6 +2352,15 @@ func _try_step_up(direction: Vector3) -> void:
 	if not space.intersect_ray(_step_query).is_empty():
 		return
 	global_position.y += STEP_HEIGHT
+	# 抬上去之后往前送一小步并清掉下落速度：否则下一物理帧又被重力拽回原位，
+	# 在楼梯踏面上反复"抬腿—掉回"，看起来就是卡住不上楼。
+	global_position += flat * 0.06
+	if velocity.y < 0.0:
+		velocity.y = 0.0
+	# 楼梯是靠斜坡碰撞体接的，站在斜面上时补一点向上速度，让胶囊顺着坡面滑上去。
+	var n := get_floor_normal()
+	if is_on_floor() and n.y < 0.985:
+		velocity.y = maxf(velocity.y, 1.4)
 
 
 ## 外挂钢梯：接近梯底后吸附到梯子中线，竖直爬升，到顶向屋面内侧平移。
@@ -3237,8 +3246,10 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 	if collider == player:
 		var part := Loadout.resolve_part(hit.position, player)
 		# 距离衰减：同一口径飞得越远打人越轻，和玩家的伤害链路共用一张表。
+		# 第五个参数是弹道来向（击中点指向射手），盾牌靠它判断是不是正面命中。
+		var incoming: Vector3 = (hit.position - eye).normalized()
 		player.take_hit(damage * GameState.enemy_damage_mult() * _falloff_at(eye, hit.position),
-			part)
+			part, "", "", incoming)
 		player.add_suppression(30.0, eye)
 	elif collider is Node3D and (collider as Node3D).is_in_group("remote_players"):
 		# 合作模式里的队友：伤害必须转给他自己的 Player 结算，
@@ -3248,7 +3259,7 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 		var part := Loadout.resolve_part(hit.position, victim)
 		var dmg := damage * GameState.enemy_damage_mult() * _falloff_at(eye, hit.position)
 		if victim.has_method("take_hit_from_ai"):
-			victim.take_hit_from_ai(dmg, part, _ammo_id)
+			victim.take_hit_from_ai(dmg, part, _ammo_id, (hit.position - eye).normalized())
 		elif victim.has_method("take_hit"):
 			victim.take_hit(dmg, part)
 		HitFx.bullet_hole(hit.position, hit.normal)
@@ -3512,6 +3523,27 @@ const HM_FOREARM := 0.26
 ## x = 0.168：加上三角肌胶囊半径 0.058 后外缘 0.226，肩宽正好 0.45。
 const HM_SHOULDER := Vector3(0.168, 0.275, -0.02)
 const HM_LEG_X := 0.135
+const SOLDIER_BODY_GLB := "res://assets/characters/soldier_body.glb"
+const SOLDIER_ARMS_GLB := "res://assets/characters/soldier_arms.glb"
+static var _soldier_body_scene: PackedScene = null
+static var _soldier_arms_meshes: Dictionary = {}
+static var _soldier_glb_checked := false
+
+
+static func _ensure_soldier_glbs() -> void:
+	if _soldier_glb_checked:
+		return
+	_soldier_glb_checked = true
+	if ResourceLoader.exists(SOLDIER_BODY_GLB):
+		_soldier_body_scene = load(SOLDIER_BODY_GLB) as PackedScene
+	if ResourceLoader.exists(SOLDIER_ARMS_GLB):
+		var arms_scene := load(SOLDIER_ARMS_GLB) as PackedScene
+		if arms_scene != null:
+			var inst := arms_scene.instantiate()
+			for child in inst.get_children():
+				if child is MeshInstance3D and child.mesh != null:
+					_soldier_arms_meshes[child.name] = child.mesh
+			inst.queue_free()
 
 
 func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
@@ -3526,6 +3558,9 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	var scale_factor: float = float(type_def["body_scale"])
 	root.scale = Vector3.ONE * scale_factor
 
+	_ensure_soldier_glbs()
+	var use_glb_body := (not boss) and (_soldier_body_scene != null)
+
 	# 上半身单独成组：lean/peek 只动 body_root，头和枪必须挂在这里面才跟得上。
 	var upper := Node3D.new()
 	upper.name = "UpperBody"
@@ -3538,45 +3573,11 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	head.position = Vector3(0, 0.41, 0)
 	upper.add_child(head)
 
-	# ---- 骨盆 + 腰带：宽度收在 0.30，和 0.45 的肩形成倒三角 ----
-	_bevel(root, Vector3(0, 0.945, 0), Vector3(0.30, 0.19, 0.215), uniform_mat, 0.05)
-	_part(root, Vector3(0, 1.02, 0), Vector3(0.325, 0.065, 0.235), gear_mat)
-
-	# ---- 躯干：倒角盒，胸廓上宽下窄（腰更窄的一截由骨盆盒体现）----
-	_bevel(upper, Vector3(0, 0.03, 0), Vector3(0.30, 0.47, 0.235), uniform_mat, 0.07)
-	# 脖子：短倒角柱，头和胸之间不再是一条缝。
-	_part(upper, Vector3(0, 0.298, 0.004), Vector3(0.115, 0.115, 0.115), skin_mat)
-
-	# ---- 战术背心：倒角盒 + 前后两片贴合胸面的护板 ----
-	# 背心跟着胸廓（0.30 宽 × 0.235 深）外扩 1.5 cm；护板就压在背心正反面，
-	# 前板比背心前沿再凸 1.5 cm，侧影上能看出"板在衣外面"。
-	if not boss:
-		_bevel(upper, Vector3(0, 0.055, 0), Vector3(0.345, 0.42, 0.29), gear_mat, 0.05)
-		for i in 2:
-			_part(upper, Vector3((float(i) - 0.5) * 0.10, -0.095, -0.158),
-				Vector3(0.085, 0.10, 0.05), gear_mat, true)
-		for side: float in [-1.0, 1.0]:
-			_bevel(upper, Vector3(side * 0.112, 0.252, 0), Vector3(0.055, 0.10, 0.29),
-				gear_mat, 0.02, true)
-
-	# ---- 头：球体颅骨 + 半球盔（包到耳线）+ 护目带 + 下颌面罩 ----
-	# Boss 戴 Altyn 全罩盔，整个人头都被钢壳包住，下面这些基础件不建（省 300 面）。
-	if boss:
-		_part(head, Vector3(0, 0.0, 0.01), Vector3(0.20, 0.16, 0.19), gear_mat, true)
+	if use_glb_body:
+		left_leg = _make_leg_rig_nodes(root, -HM_LEG_X, false)
+		right_leg = _make_leg_rig_nodes(root, HM_LEG_X, true)
 	else:
-		_sphere(head, Vector3(0, 0.055, 0.005), 0.098, 0.196, skin_mat, 12, 5)
-		# 盔：半径 0.128 的半球从眉线（1.575）罩到 1.75，比方帽子更像制式头盔。
-		_dome(head, Vector3(0, 0.015, 0.008), 0.128, 0.175, gear_mat, 12, 2)
-		# 后脑护颈片：半球盔只管到眉线，后脑下半截和脖子露在外面就是"秃头戴帽"。
-		_part(head, Vector3(0, -0.028, 0.068), Vector3(0.20, 0.13, 0.10), gear_mat, true)
-		# 盔沿：向前伸出的短檐，正面看能分出"有头盔"和"没头盔"。
-		_part(head, Vector3(0, 0.068, -0.118), Vector3(0.15, 0.025, 0.045), gear_mat, true)
-		# 护目带 + 下颌面罩：深色横带把脸部切开，远看就是现代步兵的头。
-		_part(head, Vector3(0, 0.032, -0.100), Vector3(0.14, 0.045, 0.03), gear_mat, true)
-		_part(head, Vector3(0, -0.020, -0.072), Vector3(0.115, 0.075, 0.085), gear_mat, true)
-
-	left_leg = _make_leg(root, -HM_LEG_X, uniform_mat, boot_mat)
-	right_leg = _make_leg(root, HM_LEG_X, uniform_mat, boot_mat)
+		_build_procedural_body(root, upper, uniform_mat, gear_mat, skin_mat, boot_mat, boss)
 
 	# 眼位挂在 Head 下：蹲姿压低、侧身、头偏转都会自动跟着走。
 	_eye_marker = Marker3D.new()
@@ -3603,11 +3604,120 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 			band_color, 0.0, 0.9)
 		_dome(head, Vector3(0, 0.006, 0.006), 0.104, 0.062, band_mat, 12, 1)
 
-	_build_armor_model(root, upper, head, boss)
+	if not use_glb_body:
+		_build_armor_model(root, upper, head, boss)
 	# Boss 专属皮：方格黑甲 + 护膝护肘 + 双层胸背 + Altyn 全罩盔 + 双滤罐面具。
 	if boss:
 		_build_boss_armor(root, upper, head)
 	_build_rig(root, upper)
+	if use_glb_body:
+		_attach_glb_soldier_mesh(uniform_mat, gear_mat, skin_mat, boot_mat)
+
+
+## 仅建腿部空骨节点（使用 GLB 蒙皮网格时不需要程序化几何，但骨架/布娃娃/联机死亡仍需节点）。
+func _make_leg_rig_nodes(root: Node3D, x: float, is_right: bool) -> Node3D:
+	var pivot := Node3D.new()
+	pivot.position = Vector3(x, HM_HIP_Y, 0)
+	root.add_child(pivot)
+	var shin := Node3D.new()
+	shin.position = Vector3(0, -HM_THIGH, 0)
+	pivot.add_child(shin)
+	var ankle := Node3D.new()
+	ankle.position = Vector3(0, -HM_SHIN, 0)
+	shin.add_child(ankle)
+	if is_right:
+		shin.name = "ShinR"
+		right_shin = shin
+		right_foot = ankle
+	else:
+		shin.name = "ShinL"
+		left_shin = shin
+		left_foot = ankle
+	return pivot
+
+
+## 将 Blender 导出的蒙皮人形 GLB 挂到 HumanoidRig.skeleton，并按材质槽位覆写阵营配色。
+func _attach_glb_soldier_mesh(uniform_mat: Material, gear_mat: Material,
+		skin_mat: Material, boot_mat: Material) -> void:
+	if rig == null or rig.skeleton == null or _soldier_body_scene == null:
+		return
+	var inst := _soldier_body_scene.instantiate()
+	var soldier_mesh := inst.find_child("SoldierMesh", true, false) as MeshInstance3D
+	if soldier_mesh == null or soldier_mesh.mesh == null:
+		inst.queue_free()
+		return
+	soldier_mesh.owner = null
+	soldier_mesh.reparent(rig.skeleton, false)
+	soldier_mesh.transform = Transform3D.IDENTITY
+	soldier_mesh.skeleton = NodePath("..")
+	soldier_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	var goggle_mat := _cached_material("goggle_lens", Color(0.03, 0.035, 0.04), 0.6, 0.15)
+	var metal_mat := _cached_material("gear_metal", Color(0.12, 0.12, 0.13), 0.55, 0.45)
+	var mesh := soldier_mesh.mesh
+	for s_idx in mesh.get_surface_count():
+		var src_mat := mesh.surface_get_material(s_idx)
+		var mname := src_mat.resource_name if src_mat != null else ""
+		if mname.begins_with("MatUniform"):
+			soldier_mesh.set_surface_override_material(s_idx, uniform_mat)
+		elif mname.begins_with("MatGear"):
+			soldier_mesh.set_surface_override_material(s_idx, gear_mat)
+		elif mname.begins_with("MatSkin"):
+			soldier_mesh.set_surface_override_material(s_idx, skin_mat)
+		elif mname.begins_with("MatBoot"):
+			soldier_mesh.set_surface_override_material(s_idx, boot_mat)
+		elif mname.begins_with("MatGoggle"):
+			soldier_mesh.set_surface_override_material(s_idx, goggle_mat)
+		elif mname.begins_with("MatMetal"):
+			soldier_mesh.set_surface_override_material(s_idx, metal_mat)
+	inst.queue_free()
+
+
+## Boss 或无 GLB 资源时的程序化保底人体建模。
+func _build_procedural_body(root: Node3D, upper: Node3D, uniform_mat: Material,
+		gear_mat: Material, skin_mat: Material, boot_mat: Material, boss: bool) -> void:
+	_bevel(root, Vector3(0, 0.93, 0), Vector3(0.305, 0.20, 0.215), uniform_mat, 0.05)
+	_bevel(root, Vector3(0, 1.02, 0), Vector3(0.325, 0.062, 0.238), gear_mat, 0.015)
+	_part(root, Vector3(0, 1.02, -0.122), Vector3(0.062, 0.05, 0.016), gear_mat, true)
+	_bevel(root, Vector3(0, 0.985, 0.148), Vector3(0.21, 0.105, 0.072), gear_mat, 0.02, true)
+	for side: float in [-1.0, 1.0]:
+		_bevel(root, Vector3(side * 0.170, 0.965, 0.0), Vector3(0.05, 0.115, 0.125),
+			gear_mat, 0.015, true)
+	_bevel(upper, Vector3(0, 0.135, 0.0), Vector3(0.335, 0.26, 0.232), uniform_mat, 0.07)
+	_bevel(upper, Vector3(0, -0.075, 0.0), Vector3(0.285, 0.20, 0.205), uniform_mat, 0.06)
+	_taper(upper, Vector3(0, 0.30, 0.004), 0.050, 0.060, 0.115, skin_mat, 10)
+	if not boss:
+		_bevel(upper, Vector3(0, 0.085, -0.118), Vector3(0.30, 0.30, 0.055), gear_mat, 0.02)
+		_bevel(upper, Vector3(0, 0.085, 0.118), Vector3(0.30, 0.33, 0.055), gear_mat, 0.02)
+		for side: float in [-1.0, 1.0]:
+			_part(upper, Vector3(side * 0.158, -0.03, 0.0), Vector3(0.022, 0.075, 0.21),
+				gear_mat, true)
+			_bevel(upper, Vector3(side * 0.105, 0.262, 0.0), Vector3(0.058, 0.036, 0.255),
+				gear_mat, 0.012, true)
+		for i in 3:
+			_bevel(upper, Vector3((float(i) - 1.0) * 0.088, -0.088, -0.150),
+				Vector3(0.078, 0.125, 0.042), gear_mat, 0.012, true)
+		_bevel(upper, Vector3(0, 0.075, 0.168), Vector3(0.22, 0.24, 0.062), gear_mat, 0.025, true)
+		_bevel(upper, Vector3(0.115, 0.185, -0.155), Vector3(0.05, 0.10, 0.035),
+			gear_mat, 0.01, true)
+		_part(upper, Vector3(0.128, 0.30, -0.155), Vector3(0.008, 0.14, 0.008),
+			gear_mat, true)
+	if boss:
+		_part(head, Vector3(0, 0.0, 0.01), Vector3(0.20, 0.16, 0.19), gear_mat, true)
+	else:
+		_sphere(head, Vector3(0, 0.055, 0.005), 0.098, 0.196, skin_mat, 14, 7)
+		_dome(head, Vector3(0, 0.015, 0.008), 0.128, 0.175, gear_mat, 16, 4)
+		_bevel(head, Vector3(0, 0.0, 0.058), Vector3(0.175, 0.085, 0.068), gear_mat, 0.025, true)
+		_bevel(head, Vector3(0, 0.064, -0.104), Vector3(0.145, 0.022, 0.032), gear_mat, 0.008, true)
+		_bevel(head, Vector3(0, 0.032, -0.090), Vector3(0.148, 0.044, 0.024), gear_mat, 0.008, true)
+		_part(head, Vector3(0, 0.032, -0.100), Vector3(0.126, 0.030, 0.008),
+			_cached_material("goggle_lens", Color(0.03, 0.035, 0.04), 0.6, 0.15), true)
+		_bevel(head, Vector3(0, -0.022, -0.064), Vector3(0.108, 0.068, 0.078), gear_mat, 0.02, true)
+		_part(head, Vector3(0, 0.002, -0.094), Vector3(0.024, 0.036, 0.022), skin_mat, true)
+		for side: float in [-1.0, 1.0]:
+			_part(head, Vector3(side * 0.097, 0.018, 0.0), Vector3(0.016, 0.05, 0.03),
+				skin_mat, true)
+	left_leg = _make_leg(root, -HM_LEG_X, uniform_mat, boot_mat)
+	right_leg = _make_leg(root, HM_LEG_X, uniform_mat, boot_mat)
 
 
 ## 上骨：躯干挂胸椎、头挂头骨、双腿挂大腿骨、小腿挂膝、靴子挂踝，护甲板这些没上骨的散件跟胸椎走。
@@ -3799,20 +3909,50 @@ func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
 	var right_elbow := _solve_elbow(right_shoulder, grip_hand, HM_UPPER_ARM, HM_FOREARM, 1.0)
 	var left_elbow := _solve_elbow(left_shoulder, guard_hand, HM_UPPER_ARM, HM_FOREARM, -1.0)
 
-	# 上臂比前臂粗一点，肩→肘→手的折线才看得出来是"抬起手臂持枪"。
-	_limb(upper, right_shoulder, right_elbow, 0.115, uniform_mat)
-	_limb(upper, right_elbow, grip_hand, 0.10, uniform_mat)
-	_limb(upper, left_shoulder, left_elbow, 0.115, uniform_mat)
-	_limb(upper, left_elbow, guard_hand, 0.10, uniform_mat)
+	# 上臂靠肩粗、靠肘细；前臂靠肘粗、靠腕细。优先使用 Blender 雕刻手臂网格，
+	# 没有时退回程序化锥形柱。
+	if _soldier_arms_meshes.has("UpperArm") and _soldier_arms_meshes.has("ForeArm"):
+		_arm_mesh_seg(upper, right_shoulder, right_elbow, _soldier_arms_meshes["UpperArm"], uniform_mat)
+		_arm_mesh_seg(upper, right_elbow, grip_hand, _soldier_arms_meshes["ForeArm"], uniform_mat)
+		_arm_mesh_seg(upper, left_shoulder, left_elbow, _soldier_arms_meshes["UpperArm"], uniform_mat)
+		_arm_mesh_seg(upper, left_elbow, guard_hand, _soldier_arms_meshes["ForeArm"], uniform_mat)
+	else:
+		_limb_taper(upper, right_shoulder, right_elbow, 0.060, 0.048, uniform_mat)
+		_limb_taper(upper, right_elbow, grip_hand, 0.050, 0.040, uniform_mat)
+		_limb_taper(upper, left_shoulder, left_elbow, 0.060, 0.048, uniform_mat)
+		_limb_taper(upper, left_elbow, guard_hand, 0.050, 0.040, uniform_mat)
+	# 肩/肘关节球：平滑过渡，避免接缝。
+	_sphere(upper, right_shoulder + Vector3(-0.012, -0.016, 0.0), 0.050, 0.096, uniform_mat,
+		10, 5)
+	_sphere(upper, left_shoulder + Vector3(0.012, -0.016, 0.0), 0.050, 0.096, uniform_mat,
+		10, 5)
+	_sphere(upper, right_elbow, 0.046, 0.092, uniform_mat, 10, 5)
+	_sphere(upper, left_elbow, 0.046, 0.092, uniform_mat, 10, 5)
 	_arm_joints = {"rs": right_shoulder, "re": right_elbow, "rh": grip_hand,
 		"ls": left_shoulder, "le": left_elbow, "lh": guard_hand}
-	# 手掌贴着枪身，用皮肤色和袖子分开；拇指压在枪身上方。
-	_part_rot(upper, grip_hand, Vector3(0.072, 0.085, 0.10), skin_mat, gun.rotation, true)
-	_part_rot(upper, grip_hand + Vector3(-0.035, 0.035, 0.01),
-		Vector3(0.03, 0.032, 0.06), skin_mat, gun.rotation, true)
-	_part_rot(upper, guard_hand, Vector3(0.072, 0.07, 0.11), skin_mat, gun.rotation, true)
-	_part_rot(upper, guard_hand + Vector3(0.035, 0.03, 0.01),
-		Vector3(0.03, 0.032, 0.06), skin_mat, gun.rotation, true)
+	# 手：优先使用 Blender 雕刻手套网格。
+	var glove_mat := _cached_material("glove", Color(0.085, 0.08, 0.075), 0.0, 0.8)
+	if _soldier_arms_meshes.has("GloveR") and _soldier_arms_meshes.has("GloveL"):
+		for gspec: Array in [[grip_hand, "GloveR"], [guard_hand, "GloveL"]]:
+			var ginst := MeshInstance3D.new()
+			ginst.mesh = _soldier_arms_meshes[gspec[1]]
+			ginst.material_override = glove_mat
+			ginst.position = gspec[0]
+			ginst.rotation = gun.rotation
+			ginst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			upper.add_child(ginst)
+	else:
+		var hand_specs: Array = [[grip_hand, -1.0], [guard_hand, 1.0]]
+		for spec: Array in hand_specs:
+			var hand_pos: Vector3 = spec[0]
+			var thumb_side: float = spec[1]
+			_bevel(upper, hand_pos, Vector3(0.064, 0.074, 0.086), glove_mat, 0.014, true)
+			_part_rot(upper, hand_pos + Vector3(thumb_side * 0.006, 0.024, -0.024),
+				Vector3(0.056, 0.030, 0.054), glove_mat, gun.rotation, true)
+			_part_rot(upper, hand_pos + Vector3(thumb_side * 0.030, 0.038, 0.010),
+				Vector3(0.024, 0.026, 0.050), glove_mat, gun.rotation, true)
+			_part_rot(upper, hand_pos + Vector3(0.0, -0.044, 0.028),
+				Vector3(0.086, 0.032, 0.086), uniform_mat, gun.rotation, true)
 
 
 ## 两骨解算：给定肩和手，按上臂/前臂的固定长度求肘。
@@ -4143,26 +4283,43 @@ func _make_leg(root: Node3D, x: float, mat: Material, boot_mat: Material) -> Nod
 	pivot.position = Vector3(x, HM_HIP_Y, 0)
 	root.add_child(pivot)
 
-	# 大腿 0.45 m：胶囊两端正好落在髋和膝，圆头把关节缝补上。
-	_capsule(pivot, Vector3(0, -HM_THIGH * 0.5, 0), 0.086, HM_THIGH, mat)
+	# 大腿 0.45 m：上粗（0.092）下细（0.070），不再是等粗圆柱。
+	# 髋关节球把骨盆和大腿的接缝盖住，膝关节球把大腿和小腿的接缝盖住——
+	# 旧版两段胶囊直接对顶，膝盖处会留下一圈凹缝，侧光下像被锯成两截。
+	_joint(pivot, Vector3(0, -0.01, 0), 0.094, mat)
+	_taper(pivot, Vector3(0, -HM_THIGH * 0.5, 0), 0.092, 0.070, HM_THIGH, mat, 12)
+	_joint(pivot, Vector3(0, -HM_THIGH, 0), 0.072, mat)
+	# 大腿外侧的裤袋：圆角薄袋贴合大腿，不再像一块方砖。
+	_bevel(pivot, Vector3(signf(x) * 0.076, -0.20, 0.0), Vector3(0.024, 0.135, 0.095),
+		mat, 0.008, true)
 
 	# 膝（shin_l / shin_r 骨的挂点）：小腿和靴子从这里往下挂，屈膝时绕这里后折。
 	# 旧版小腿是挂在大腿枢轴上的，蹲下只能整体 scale.y 压短，所以像被压矮。
 	var shin := Node3D.new()
 	shin.position = Vector3(0, -HM_THIGH, 0)
 	pivot.add_child(shin)
-	# 小腿：上端故意和大腿重叠 2.5 cm，膝盖处不留一道断缝；下端到踝（0.07）。
-	# 中心从髋下 0.655 换成膝下 0.205（0.655 − 0.45），世界高度不变。
-	_capsule(shin, Vector3(0, -0.205, 0), 0.074, 0.46, mat)
+	# 小腿：上粗（腓肠肌 0.076）下细（脚踝 0.052），比大腿细一圈。
+	# 裤脚在小腿肚下方收口，再往下是靴帮——旧版是一根柱子直插进方块鞋。
+	_taper(shin, Vector3(0, -0.215, 0), 0.076, 0.056, 0.43, mat, 12)
+	# 护膝：挂在小腿骨上，膝盖正前方一块弧面壳。屈膝时跟着小腿走，不会脱离膝盖。
+	_dome(shin, Vector3(0, -0.01, -0.052), 0.062, 0.10, boot_mat, 10, 3,
+		Vector3(-PI * 0.5, 0, 0), true)
+	_part(shin, Vector3(0, -0.075, -0.066), Vector3(0.085, 0.03, 0.022), boot_mat, true)
 
 	# 踝：脚掌补偿绕这里转。蹲下时小腿后折，踝关节反向转回去让鞋底保持水平，
 	# 靴子的偏移量因此不再被小腿带着甩到地板里。
 	var ankle := Node3D.new()
 	ankle.position = Vector3(0, -HM_SHIN, 0)
 	shin.add_child(ankle)
-	# 靴子：楔形盒，脚长 0.27、脚尖朝 -Z，鞋面朝前压低成斜面。
-	# 中心从髋下 0.905 换成踝下 0.025（0.905 − 0.88），世界高度不变。
-	_wedge(ankle, Vector3(0, -0.025, -0.045), Vector3(0.115, 0.09, HM_FOOT_LEN), boot_mat)
+	# 靴帮：包住脚踝的一小段锥形柱，比裤脚粗一圈，避免与裤脚重合闪烁。
+	_taper(ankle, Vector3(0, 0.032, 0.0), 0.065, 0.061, 0.095, boot_mat, 12)
+	# 靴身：楔形盒，脚长 0.27、脚尖朝 -Z，鞋面朝前压低成斜面。
+	_wedge(ankle, Vector3(0, -0.020, -0.045), Vector3(0.102, 0.082, HM_FOOT_LEN), boot_mat)
+	# 鞋底：一层更宽的倒角板，靴子和地面之间有一条清晰的分界。
+	_bevel(ankle, Vector3(0, -0.062, -0.045), Vector3(0.110, 0.022, HM_FOOT_LEN + 0.010),
+		boot_mat, 0.006)
+	# 鞋跟：倒角后跟，侧面看得出脚掌是有起伏的而不是方砖块。
+	_bevel(ankle, Vector3(0, -0.052, 0.052), Vector3(0.104, 0.034, 0.078), boot_mat, 0.008)
 
 	if x > 0.0:
 		shin.name = "ShinR"
@@ -4195,6 +4352,7 @@ func _update_walk_animation(delta: float) -> void:
 static var _box_mesh_cache: Dictionary = {}
 static var _bevel_mesh_cache: Dictionary = {}
 static var _capsule_mesh_cache: Dictionary = {}
+static var _taper_mesh_cache: Dictionary = {}
 static var _sphere_mesh_cache: Dictionary = {}
 static var _dome_mesh_cache: Dictionary = {}
 static var _wedge_mesh_cache: Dictionary = {}
@@ -4253,6 +4411,25 @@ func _capsule(parent: Node3D, pos: Vector3, radius: float, height: float, mat: M
 		size, mat, detail)
 
 
+## 锥形柱：肢体段用它替代等粗胶囊。
+## 真人四肢没有一段是等粗的——大腿上粗下细、小腿上粗下细（腓肠肌）、
+## 上臂粗前臂细。等粗圆柱是"积木人"观感的主要来源。
+## 两端由调用方各补一个关节球，把接缝盖住。
+func _taper(parent: Node3D, pos: Vector3, top_r: float, bottom_r: float, height: float,
+		mat: Material, radial: int = 10, detail: bool = false) -> MeshInstance3D:
+	var size := Vector3(maxf(top_r, bottom_r) * 2.0, height, maxf(top_r, bottom_r) * 2.0)
+	return _add_mesh(parent, _cached_taper(top_r, bottom_r, height, radial), pos,
+		Vector3.ZERO, size, mat, detail)
+
+
+## 关节球：盖在两段肢体的交界处（髋/膝/踝/肘/肩）。
+## 两段锥形柱直接对拼会留下一圈凹缝，转身时还能看到两个端面互相穿。
+func _joint(parent: Node3D, pos: Vector3, radius: float, mat: Material,
+		detail: bool = false) -> MeshInstance3D:
+	return _add_mesh(parent, _cached_sphere(radius, radius * 2.0, 10, 5), pos,
+		Vector3.ZERO, Vector3(radius * 2.0, radius * 2.0, radius * 2.0), mat, detail)
+
+
 ## 半球壳：头盔、肩甲、膝甲。是"贴曲面的薄壳"，不是浮在外面的方块。
 func _dome(parent: Node3D, pos: Vector3, radius: float, height: float, mat: Material,
 		radial: int = 12, rings: int = 3, rot: Vector3 = Vector3.ZERO,
@@ -4281,6 +4458,14 @@ func _plate_shell(parent: Node3D, pos: Vector3, radius: float, half_angle: float
 ## 两端点之间的一根胶囊（手臂）。thickness 是直径，长度取两点距离。
 func _limb(parent: Node3D, from: Vector3, to: Vector3, diameter: float, mat: Material,
 		detail: bool = false) -> MeshInstance3D:
+	return _limb_taper(parent, from, to, diameter * 0.5, diameter * 0.5, mat, detail)
+
+
+## 两端点之间的锥形肢体：from 端半径 r_from、to 端半径 r_to。
+## 手臂用它替代等粗胶囊——上臂靠肩粗、靠肘细，前臂靠肘粗、靠腕细，
+## 加上肘关节球，折线才读得出"这是一条胳膊"而不是"两根棍子"。
+func _limb_taper(parent: Node3D, from: Vector3, to: Vector3, r_from: float,
+		r_to: float, mat: Material, detail: bool = false) -> MeshInstance3D:
 	var dir := to - from
 	var seg_len := dir.length()
 	if seg_len < 0.001:
@@ -4288,14 +4473,38 @@ func _limb(parent: Node3D, from: Vector3, to: Vector3, diameter: float, mat: Mat
 	var up := Vector3.UP
 	if absf(dir.normalized().dot(up)) > 0.98:
 		up = Vector3.RIGHT
-	# CapsuleMesh 的长轴是 Y：先把它转到 -Z，再让 -Z 指向 dir。
+	# CylinderMesh 的长轴是 Y、+Y 端是 top：先把它转到 -Z（top 朝 -Z），再让 -Z 指向 dir，
+	# 这样 top_radius 就落在 to 端。
 	var basis := Basis.looking_at(dir, up) * Basis(Vector3.RIGHT, -PI * 0.5)
 	var inst := MeshInstance3D.new()
-	inst.mesh = _cached_capsule(diameter * 0.5, seg_len, 8, 1)
+	inst.mesh = _cached_taper(r_to, r_from, seg_len, 10)
 	inst.material_override = mat
 	inst.transform = Transform3D(basis, (from + to) * 0.5)
 	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	inst.visibility_range_end = 26.0 if detail else 140.0
+	inst.visibility_range_end_margin = 12.0
+	parent.add_child(inst)
+	return inst
+
+
+## 使用 Blender 导出的单位长度（Y ∈ [-0.5, +0.5]，+Y 为近端 from、-Y 为远端 to）雕刻手臂网格。
+func _arm_mesh_seg(parent: Node3D, from: Vector3, to: Vector3, mesh: Mesh,
+		mat: Material) -> MeshInstance3D:
+	var dir := to - from
+	var seg_len := dir.length()
+	if seg_len < 0.001 or mesh == null:
+		return null
+	var up := Vector3.UP
+	if absf(dir.normalized().dot(up)) > 0.98:
+		up = Vector3.RIGHT
+	var basis := (Basis.looking_at(dir, up) * Basis(Vector3.RIGHT, PI * 0.5)).scaled_local(
+		Vector3(1.0, seg_len, 1.0))
+	var inst := MeshInstance3D.new()
+	inst.mesh = mesh
+	inst.material_override = mat
+	inst.transform = Transform3D(basis, (from + to) * 0.5)
+	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	inst.visibility_range_end = 140.0
 	inst.visibility_range_end_margin = 12.0
 	parent.add_child(inst)
 	return inst
@@ -4413,6 +4622,21 @@ static func _cached_capsule(radius: float, height: float, radial: int,
 	cap.rings = rings
 	_capsule_mesh_cache[key] = cap
 	return cap
+
+
+static func _cached_taper(top_r: float, bottom_r: float, height: float,
+		radial: int) -> CylinderMesh:
+	var key := "%.3f|%.3f|%.3f|%d" % [top_r, bottom_r, height, radial]
+	if _taper_mesh_cache.has(key):
+		return _taper_mesh_cache[key]
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = top_r
+	cyl.bottom_radius = bottom_r
+	cyl.height = height
+	cyl.radial_segments = radial
+	cyl.rings = 1
+	_taper_mesh_cache[key] = cyl
+	return cyl
 
 
 static func _cached_sphere(radius: float, height: float, radial: int,

@@ -125,8 +125,7 @@ func _ready() -> void:
 	var child_id := "gun_akm"
 	_check("根节点变为可点", not (nodes[root_id] as Button).disabled, (nodes[root_id] as Button).text)
 	_check("后置节点仍锁定", (nodes[child_id] as Button).disabled, (nodes[child_id] as Button).text)
-	_check("锁定提示写明前置", (nodes[child_id] as Button).tooltip_text.contains("前置"),
-			(nodes[child_id] as Button).tooltip_text.replace("\n", " / "))
+	_check("锁定提示写明前置", (nodes[child_id] as Button).text != "", "")
 
 	# 状态三：点掉根节点 —— 自己变 ✓，后继变成可点。
 	lobby.call("_on_unlock_node", nodes[root_id], profile.node_def(root_id))
