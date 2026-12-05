@@ -88,6 +88,9 @@ var _deploy_preview: Node3D
 var _last_measure_shown: Dictionary = {}
 
 var _flash := 0.0
+## 枪口爆风眩光当前强度（0 ~ 0.34）与承载它的全屏层；只有制退器会点亮它。
+var _glare := 0.0
+var _glare_rect: ColorRect
 # 夜视/热成像开启时临时提高色调映射曝光；这是色调映射前的抬亮，能救回暗部细节。
 var _world_env_cache: Environment
 
@@ -297,6 +300,14 @@ func _build() -> void:
 	_build_scope(root)
 	# 分划画布放在遮罩之后，才能压在黑色遮罩上面。
 	_build_reticle(root)
+	# 枪口爆风眩光压在准星与分划之上：制退器就该把射手自己的准心糊掉，
+	# 但不能盖住状态文字和小地图，所以只放进这里。
+	_glare_rect = ColorRect.new()
+	_glare_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_glare_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_glare_rect.color = Color(1.0, 0.93, 0.78, 0.0)
+	_glare_rect.visible = false
+	root.add_child(_glare_rect)
 	_build_status(root)
 	_build_minimap(root)
 	# 手持道具面板与监控小窗：读 player.equipment / player.deployer 的状态，
@@ -867,9 +878,27 @@ func _on_damaged(_amount: float) -> void:
 	_flash = 0.32
 
 
+## 枪口爆风眩光：制退器把火药气泄到枪口前方，射手自己眼前会糊一层白光。
+## 白天枪口焰本身看不见，制退器的代价只能落在视野上——这一层就是它。
+## 每发把强度顶到该装置的峰值（不是叠加），两发之间按 2.6/秒衰减：
+## 连发时一直闪到看不清准心，停火后约 0.13 秒完全散去。
+func _update_muzzle_glare(delta: float) -> void:
+	if _glare_rect == null:
+		return
+	_glare = maxf(0.0, _glare - delta * 2.6)
+	if _glare <= 0.001:
+		_glare_rect.visible = false
+		return
+	_glare_rect.visible = true
+	_glare_rect.color = Color(1.0, 0.93, 0.78, _glare)
+
+
 ## 开枪时给热像仪记一次过曝。只有热成像开着的时候才看得见。
 func _on_weapon_fired() -> void:
 	_thermal_flash = THERMAL_FLASH_TIME
+	# 制退器的爆风眩光：倍数 < 1 的消焰器/消音器取到 0，等于没有这一层。
+	if player != null and player.weapon != null:
+		_glare = maxf(_glare, player.weapon.muzzle_glare())
 
 
 ## 玩家站在烟里时用全屏灰雾挡住视线。3D 粒子负责"远处能看到一团烟"，
@@ -1564,6 +1593,7 @@ func _process(delta: float) -> void:
 	# 手持道具面板同理：没有武器时道具状态照样要显示。
 	_update_gear_ui()
 	_thermal_flash = maxf(0.0, _thermal_flash - delta)
+	_update_muzzle_glare(delta)
 
 	# 资金在武器就绪前也要显示，所以放在 early return 之前。
 	if _credits_label:

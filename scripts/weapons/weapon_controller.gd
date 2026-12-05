@@ -373,9 +373,17 @@ func noise_multiplier() -> float:
 	return clampf(_attachment_mult("noise_mult"), 0.2, 1.0)
 
 
-## 枪口焰倍率：重消音器几乎看不到焰光，夜间被"点亮"的距离也随之缩短。
+## 枪口焰倍率：重消音器几乎看不到焰光，夜间被"点亮"的距离也随之缩短；
+## 制退器反过来把倍率推到 1.6~2.1，夜间暴露距离比原厂更远。上限留到 1.6，
+## 再大也没有实际意义（AI 已经隔着 24 米就被点亮）。
 func flash_multiplier() -> float:
-	return clampf(_attachment_mult("flash_mult"), 0.0, 1.0)
+	return clampf(_attachment_mult("flash_mult"), 0.0, 1.6)
+
+
+## 自己眼里的枪口眩光强度（0 ~ 0.34）：只有制退器这类 flash_mult > 1 的装置才有。
+## 白天枪口焰本身看不见，"代价"必须落在射手自己的视野上，否则制退器等于白送。
+func muzzle_glare() -> float:
+	return Items.flash_glare(_attachment_mult("flash_mult"))
 
 
 func has_light() -> bool:
@@ -2462,11 +2470,13 @@ func _spawn_muzzle_flash(pos: Vector3) -> void:
 		return
 	var flash_mult: float = _attachment_mult("flash_mult")
 	# 枪口烟和焰光分开判：消音器能把焰压没，但枪口仍然会吐一小团烟。
-	_spawn_muzzle_smoke(pos, clampf(flash_mult, 0.35, 1.0))
+	# 制退器会把枪口前的地面浮尘一起掀起来（flash_dust 允许大于 1），白天也看得见。
+	_spawn_muzzle_smoke(pos, Items.flash_dust(flash_mult))
 	# 消焰器/消音器把枪口焰倍率压到接近 0，直接不生成这团光。
 	if flash_mult <= 0.02:
 		return
-	var flash_scale: float = clampf(flash_mult, 0.2, 2.0) * _flash_style_scale()
+	# 上限抬到 2.4：三室制退器的 2.1 才真的是一团火球，而不是比原厂大一圈的灯泡。
+	var flash_scale: float = clampf(flash_mult, 0.2, 2.4) * _flash_style_scale()
 
 	var mesh := MeshInstance3D.new()
 	var sphere := SphereMesh.new()
@@ -2481,7 +2491,9 @@ func _spawn_muzzle_flash(pos: Vector3) -> void:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.emission_enabled = true
 	mat.emission = Color(1.0, 0.6, 0.2)
-	mat.emission_energy_multiplier = 2.5 * flash_scale
+	# 能量跟着尺寸一起放大：辉光阈值 1.15，制退器要能真的把枪口烧成一团光，
+	# 而不是单纯变大的橙色球。原厂仍是 2.5 倍，和以前的观感完全一致。
+	mat.emission_energy_multiplier = 2.5 * pow(flash_scale, 1.5)
 	mesh.material_override = mat
 	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -2577,7 +2589,11 @@ func _spawn_muzzle_smoke(pos: Vector3, puff_scale: float) -> void:
 	if not is_instance_valid(p):
 		return
 	p.global_position = pos
+	# 尺寸跟着一起放大：制退器掀起的浮尘要真能挡在枪口前面，而不是只有飞得更快。
+	var dust: float = clampf(puff_scale, 0.4, 2.2)
 	p.initial_velocity_max = 1.1 * puff_scale
+	p.scale_amount_min = 0.4 * dust
+	p.scale_amount_max = 0.95 * dust
 	# one_shot 的粒子系统重启一次就是新的一团，池里的节点不重建。
 	p.restart()
 	p.emitting = true
