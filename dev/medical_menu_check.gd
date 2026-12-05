@@ -37,6 +37,21 @@ func _check_energy_drink() -> void:
 	_check("回 20 体力", int(c.get("stamina", 0)) == 20, str(c.get("stamina", 0)))
 	_check("使用 3 秒", is_equal_approx(float(c.get("use_time", 0.0)), 3.0),
 			"%.1f" % float(c.get("use_time", 0.0)))
+	_check("可叠 10 瓶", GameState.medical_stack_max("energy_drink") == 10,
+			str(GameState.medical_stack_max("energy_drink")))
+	# 医疗携带上限：胸挂 14 / 32 / 56 格，单件上限也放宽。
+	_check("急救包可叠 10", GameState.medical_stack_max("medkit") == 10)
+	_check("绷带可叠 16", GameState.medical_stack_max("bandage") == 16)
+	_check("血袋可叠 4", GameState.medical_stack_max("bloodbag") == 4)
+	GameState.set_rig("rig_heavy")
+	_check("重型胸挂 56 格", GameState.max_medical_carry() == 56,
+			str(GameState.max_medical_carry()))
+	GameState.set_rig("rig_light")
+	_check("轻型胸挂 32 格", GameState.max_medical_carry() == 32,
+			str(GameState.max_medical_carry()))
+	GameState.set_rig("rig_none")
+	_check("无胸挂 14 格", GameState.max_medical_carry() == 14,
+			str(GameState.max_medical_carry()))
 	_check("用药期移速 0.55",
 			is_equal_approx(float(c.get("use_move_mult", 0.0)), 0.55),
 			"%.2f" % float(c.get("use_move_mult", 0.0)))
@@ -109,6 +124,18 @@ func _check_menus() -> void:
 			not inv_src.contains("var bg := Color(0, 0, 0)"))
 	_check("快捷菜单也在 autoload 列表里",
 			FileAccess.get_file_as_string("res://project.godot").contains("MedicalMenu="))
+	# 键位走 InputMap：暂停菜单能改，菜单/背包/操作说明都读同一个动作。
+	_check("medical_menu 动作存在", InputMap.has_action("medical_menu"))
+	var h_default := false
+	for ev in InputMap.action_get_events("medical_menu"):
+		if ev is InputEventKey and (ev as InputEventKey).physical_keycode == KEY_H:
+			h_default = true
+	_check("默认绑定 H", h_default)
+	var pause_src := FileAccess.get_file_as_string("res://scripts/ui/pause_menu.gd")
+	_check("按键映射页可重绑医疗菜单", pause_src.contains('["medical_menu", "医疗菜单"]'))
+	var menu_src := FileAccess.get_file_as_string("res://scripts/ui/medical_menu.gd")
+	_check("菜单不再写死 KEY_H", not menu_src.contains("KEY_H"))
+	_check("背包提示读动作键名", inv_src.contains('_action_key("medical_menu"'))
 
 
 ## 头盔精简：只剩 4 顶，旧型号全部下线，映射表同步。

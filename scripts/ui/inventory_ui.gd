@@ -481,9 +481,24 @@ func _refresh() -> void:
 	_subtitle.text = "配件 %d　·　物资 %d" % [
 		GameState.equipped_attachments.size(), GameState.inventory.size()]
 	var prefix: String = "%s　·　" % _feedback if _feedback != "" else ""
-	_footer.text = prefix + "拖拽整理 · R 旋转 · G 丢弃 · H 医疗菜单 · TAB / ESC 关闭"
+	_footer.text = prefix + "拖拽整理 · R 旋转 · G 丢弃 · %s 医疗菜单 · %s / ESC 关闭" % [
+		_action_key("medical_menu", "H"), _action_key("inventory", "TAB")]
 	_restyle_cards()
 	_refresh_details()
+
+
+## 读取动作当前键名，改键后背包底部的提示跟着变。
+func _action_key(action: String, fallback: String) -> String:
+	for ev in InputMap.action_get_events(action):
+		if ev is InputEventKey:
+			var key := ev as InputEventKey
+			var code: int = key.physical_keycode
+			if code == 0:
+				code = key.keycode
+			if code != 0:
+				var text := OS.get_keycode_string(code)
+				return "Esc" if text == "Escape" else text
+	return fallback
 
 
 func _refresh_equipment(player: Player) -> void:

@@ -5,8 +5,8 @@ extends CanvasLayer
 ## 难度/弹药/护甲/头盔/配件这些能在战斗中随时改数值的入口已经移除：
 ## 配装只在部署台决定，中途不能再调整战斗平衡。
 
-## 覆盖 project.godot [input] 里的全部 20 个动作。夜视/热成像（N/T）、
-## 背包内丢弃/旋转（G/R）是固定键，不在这个列表里。
+## 覆盖 project.godot [input] 里的全部 21 个动作（含医疗快捷菜单）。
+## 夜视/热成像（N/T）、背包内丢弃/旋转（G/R）是固定键，不在这个列表里。
 const REBINDABLE := [
 	["move_forward", "前进"],
 	["move_back", "后退"],
@@ -21,6 +21,7 @@ const REBINDABLE := [
 	["fire_mode", "射击模式"],
 	["interact", "互动"],
 	["inventory", "背包"],
+	["medical_menu", "医疗菜单"],
 	["throw_grenade", "手雷"],
 	["cycle_throwable", "切换投掷物"],
 	["support_throw", "切换投掷模式"],

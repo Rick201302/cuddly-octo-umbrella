@@ -123,21 +123,21 @@ func _check_ergo_penalty() -> void:
 	_check("倍率始终在 [0.55, 1]", lo.ergo_mult() >= 0.55 and lo.ergo_mult() <= 1.0)
 
 
-## 三种胸挂的医疗格位：8 / 16 / 28，且都能实打实塞进去。
+## 三种胸挂的医疗格位：14 / 32 / 56，且都能实打实塞进去。
 func _check_medical_capacity() -> void:
 	_check_rig_fields()
 	GameState.set_rig("rig_none")
-	_check("无胸挂 8 格", GameState.max_medical_carry() == 8)
+	_check("无胸挂 14 格", GameState.max_medical_carry() == 14)
 	GameState.set_rig("rig_light")
-	_check("轻型胸挂 16 格", GameState.max_medical_carry() == 16)
+	_check("轻型胸挂 32 格", GameState.max_medical_carry() == 32)
 	GameState.set_rig("rig_heavy")
-	_check("重型胸挂 28 格", GameState.max_medical_carry() == 28)
+	_check("重型胸挂 56 格", GameState.max_medical_carry() == 56)
 
 	GameState.set_rig("rig_light")
 	for raw_id in GameState.MEDICAL_IDS:
 		GameState.deployed_medical[String(raw_id)] = 0
 	_check("轻型能塞 2 个血袋", GameState.set_medical_count("bloodbag", 2))
-	_check("还剩 8 格", GameState.medical_carry_left() == 8)
+	_check("还剩 24 格", GameState.medical_carry_left() == 24)
 	_check("还能塞 2 个急救包", GameState.set_medical_count("medkit", 2))
 	_check("占用 14 格", GameState.medical_carry_used() == 14)
 	_check("不超容量", GameState.medical_carry_used() <= GameState.max_medical_carry())
@@ -145,10 +145,10 @@ func _check_medical_capacity() -> void:
 	GameState.set_rig("rig_heavy")
 	for raw_id in GameState.MEDICAL_IDS:
 		GameState.deployed_medical[String(raw_id)] = 0
-	_check("重型能塞 6 个急救包", GameState.set_medical_count("medkit", 6))
-	_check("重型还能塞 2 个血袋", GameState.set_medical_count("bloodbag", 2))
-	_check("重型还能塞 2 条绷带", GameState.set_medical_count("bandage", 2))
-	_check("重型占用 28 格", GameState.medical_carry_used() == 28)
+	_check("重型能塞 10 个急救包", GameState.set_medical_count("medkit", 10))
+	_check("重型还能塞 4 个血袋", GameState.set_medical_count("bloodbag", 4))
+	_check("重型还能塞 10 条绷带", GameState.set_medical_count("bandage", 10))
+	_check("重型占用 56 格", GameState.medical_carry_used() == 56)
 	_check("重型格位正好用满", GameState.medical_carry_left() == 0)
 	for raw_id in GameState.MEDICAL_IDS:
 		GameState.deployed_medical[String(raw_id)] = 0

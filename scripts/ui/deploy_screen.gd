@@ -974,6 +974,7 @@ func _build_controls_section(parent: VBoxContainer) -> void:
 		["冲刺 / 蹲下 / 跳", "%s / %s / %s" % [
 			_key_text("sprint"), _key_text("crouch"), _key_text("jump")]],
 		["背包 / 暂停", "%s / %s" % [_key_text("inventory"), _key_text("pause")]],
+		["医疗菜单", _key_text("medical_menu")],
 		["投掷 / 切换 / 取消", "%s / %s / %s" % [
 			_key_text("throw_grenade"), _key_text("cycle_throwable"),
 			_key_text("cancel_throw")]],

@@ -1096,7 +1096,7 @@ func medical_stack_max(id: String) -> int:
 	return stack if stack > 0 else 6
 
 
-## 胸挂给的医疗携带总容量（按"占位格"算，不是件数）：无胸挂 8 / 轻型 16 / 重型 28。
+## 胸挂给的医疗携带总容量（按"占位格"算，不是件数）：无胸挂 14 / 轻型 32 / 重型 56。
 func max_medical_carry() -> int:
 	var rig := Items.rig(rig_id)
 	return maxi(1, int(rig.get("max_medical", 6)))

@@ -48,7 +48,8 @@ func _input(event: InputEvent) -> void:
 		return
 	var code := key_event.physical_keycode
 	if _is_open:
-		if code == KEY_H or key_event.is_action_pressed("pause"):
+		if key_event.is_action_pressed("medical_menu") \
+				or key_event.is_action_pressed("pause"):
 			close()
 			get_viewport().set_input_as_handled()
 			return
@@ -59,9 +60,23 @@ func _input(event: InputEvent) -> void:
 				_use(_rows[index])
 				get_viewport().set_input_as_handled()
 		return
-	if code == KEY_H and can_open():
+	if key_event.is_action_pressed("medical_menu") and can_open():
 		open()
 		get_viewport().set_input_as_handled()
+
+
+## 读取医疗菜单动作当前键名：玩家在暂停菜单改键后，界面提示跟着变。
+func _key_text() -> String:
+	for ev in InputMap.action_get_events("medical_menu"):
+		if ev is InputEventKey:
+			var key := ev as InputEventKey
+			var code: int = key.physical_keycode
+			if code == 0:
+				code = key.keycode
+			if code != 0:
+				var text := OS.get_keycode_string(code)
+				return "Esc" if text == "Escape" else text
+	return "H"
 
 
 func _process(_delta: float) -> void:
@@ -148,7 +163,7 @@ func _build() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
 	var close_hint := Label.new()
-	close_hint.text = "H / ESC 关闭"
+	close_hint.text = "%s / ESC 关闭" % _key_text()
 	close_hint.add_theme_font_size_override("font_size", 11)
 	close_hint.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	close_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
