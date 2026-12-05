@@ -26,7 +26,6 @@ const COLOR_BG := Color(0.02, 0.03, 0.04, 1.0)
 var _on_back := Callable()
 var _status: Label
 var _list_box: VBoxContainer
-var _path_label: Label
 
 
 ## 大厅把「返回主页」的回调交进来：模组页不认识大厅的页面表。
@@ -108,48 +107,15 @@ func _build_layout() -> void:
 	side.custom_minimum_size = Vector2(320, 0)
 	body.add_child(side)
 
-	side.add_child(_section_label("文件夹"))
 	side.add_child(_wide_button("打开文件夹", _open_mods_folder))
 	side.add_child(_wide_button("打开存档文件夹", _open_save_folder))
 	side.add_child(_wide_button("刷新列表", _refresh))
-
-	var push := Control.new()
-	push.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	push.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	side.add_child(push)
-
-	_path_label = Label.new()
-	_path_label.name = "ModsPath"
-	_path_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_path_label.add_theme_font_size_override("font_size", 12)
-	_path_label.add_theme_color_override("font_color", TacticalUI.TEXT_DIM)
-	_path_label.text = ProjectSettings.globalize_path(MODS_DIR)
-	side.add_child(_path_label)
 
 	# ---- 右栏：配装导入
 	var right := VBoxContainer.new()
 	right.add_theme_constant_override("separation", 10)
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_child(right)
-
-	var right_head := HBoxContainer.new()
-	right_head.add_theme_constant_override("separation", 12)
-	right.add_child(right_head)
-
-	var import_title := Label.new()
-	import_title.text = "配装导入"
-	import_title.add_theme_font_size_override("font_size", 17)
-	import_title.add_theme_color_override("font_color", TacticalUI.TEXT_PRIMARY)
-	right_head.add_child(import_title)
-
-	var hint := Label.new()
-	hint.text = "把 .json 配装文件放进 loadouts 文件夹，点「刷新列表」再导入"
-	hint.add_theme_font_size_override("font_size", 12)
-	hint.add_theme_color_override("font_color", TacticalUI.TEXT_FAINT)
-	hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	right_head.add_child(hint)
-
-	right.add_child(TacticalUI.hline(TacticalUI.BORDER_SUBTLE))
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -166,14 +132,6 @@ func _build_layout() -> void:
 	_status.add_theme_font_size_override("font_size", 13)
 	_status.add_theme_color_override("font_color", TacticalUI.TEXT_MUTED)
 	right.add_child(_status)
-
-
-func _section_label(text: String) -> Label:
-	var label := Label.new()
-	label.text = text
-	label.add_theme_font_size_override("font_size", 13)
-	label.add_theme_color_override("font_color", TacticalUI.TEXT_MUTED)
-	return label
 
 
 func _wide_button(text: String, on_press: Callable) -> Button:
@@ -198,13 +156,15 @@ func _ensure_dirs() -> void:
 func _open_mods_folder() -> void:
 	_ensure_dirs()
 	var err := OS.shell_open(ProjectSettings.globalize_path(MODS_DIR))
-	_set_status("已打开模组文件夹" if err == OK else "打开文件夹失败（错误 %d）" % err)
+	if err != OK:
+		_set_status("打开文件夹失败（错误 %d）" % err)
 
 
 func _open_save_folder() -> void:
 	DirAccess.make_dir_recursive_absolute(SAVE_DIR)
 	var err := OS.shell_open(ProjectSettings.globalize_path(SAVE_DIR))
-	_set_status("已打开存档文件夹" if err == OK else "打开文件夹失败（错误 %d）" % err)
+	if err != OK:
+		_set_status("打开文件夹失败（错误 %d）" % err)
 
 
 # ---------------------------------------------------------------- 配装导入
@@ -216,17 +176,8 @@ func _refresh() -> void:
 		child.queue_free()
 
 	var files := _list_loadout_files()
-	if files.is_empty():
-		var empty := Label.new()
-		empty.text = "还没有配装文件。打开文件夹，把 .json 放进 loadouts 里。"
-		empty.add_theme_font_size_override("font_size", 13)
-		empty.add_theme_color_override("font_color", TacticalUI.TEXT_FAINT)
-		_list_box.add_child(empty)
-		_set_status("")
-		return
 	for file_name in files:
 		_list_box.add_child(_make_file_row(file_name))
-	_set_status("找到 %d 个配装文件" % files.size())
 
 
 func _list_loadout_files() -> Array[String]:

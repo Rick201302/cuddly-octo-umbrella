@@ -10,7 +10,6 @@ const ModsPageScript := preload("res://scripts/ui/mods_page.gd")
 
 const LOADOUT_DIR := "user://mods/loadouts"
 const MODS_DIR := "user://mods"
-const PRESETS_PATH := "user://loadout_presets.json"
 
 const GOOD_FILE := "zz_mods_check_good.json"
 const BAD_FILE := "zz_mods_check_bad.json"
@@ -22,7 +21,11 @@ var _fail := 0
 func _ready() -> void:
 	GameState.skip_save_load = true
 	GameState._ready()
-	var backup := _read_text(PRESETS_PATH)
+	# headless 下 GameState 把配装写到 *_test.json，备份/还原要跟着用同一个文件，
+	# 否则会漏掉自己写进去的测试配装（踩过一次：测试名残留在测试文件里导致重名）。
+	var presets_path := "user://loadout_presets_test.json" \
+			if DisplayServer.get_name() == "headless" else "user://loadout_presets.json"
+	var backup := _read_text(presets_path)
 	_remove_test_files()
 	DirAccess.make_dir_recursive_absolute(LOADOUT_DIR)
 
@@ -38,9 +41,9 @@ func _ready() -> void:
 	_remove_test_files()
 	page.queue_free()
 	if backup == "":
-		DirAccess.remove_absolute(PRESETS_PATH)
+		DirAccess.remove_absolute(presets_path)
 	else:
-		_write_text(PRESETS_PATH, backup)
+		_write_text(presets_path, backup)
 	print("MODS: 失败=%d" % _fail)
 	get_tree().quit(0 if _fail == 0 else 1)
 
@@ -56,8 +59,22 @@ func _check(label: String, ok: bool) -> void:
 func _check_dirs(page: Node) -> void:
 	_check("模组文件夹已建好", DirAccess.dir_exists_absolute(MODS_DIR))
 	_check("配装文件夹已建好", DirAccess.dir_exists_absolute(LOADOUT_DIR))
-	_check("路径标签显示的是模组目录",
-			String(page.get("_path_label").text) == ProjectSettings.globalize_path(MODS_DIR))
+	# 页面上不留解释性文字：路径、操作说明、空列表提示都不该有。
+	var texts := _all_label_texts(page)
+	_check("页面上没有解释性文字",
+			not ("文件夹" in texts) and not ("配装导入" in texts)
+			and not ("打开文件夹，把" in texts) and not ("刷新列表」再导入" in texts)
+			and not ("user://" in texts))
+
+
+## 把整页所有 Label 的文字拼起来，供上面那条断言用。
+func _all_label_texts(node: Node) -> String:
+	var out := ""
+	for child in node.get_children():
+		if child is Label:
+			out += String((child as Label).text) + "\n"
+		out += _all_label_texts(child)
+	return out
 
 
 func _check_file_scan(page: Node) -> void:
