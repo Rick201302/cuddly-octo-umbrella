@@ -20,7 +20,7 @@ const EQUIPMENT := [
 		"weight": 5.5,
 		"max_per_round": 1,
 		# 挂在身上就是一个大件：拿枪、举镜都被挡着，人机功效直接扣 18%。
-		"ergo_penalty": 0.18,
+		"ergo_penalty": 0.12,
 		# 举盾过渡时间：抬手/收手各一次，期间不能开枪，避免"瞬盾"。
 		"raise_time": 0.28,
 		# 正面保护锥角（度）：超过这个夹角打进来按侧后处理，完全由护甲决定。
@@ -40,7 +40,7 @@ const EQUIPMENT := [
 		"weight": 2.4,
 		"max_per_round": 1,
 		# 长柄工具别在腰上，抬枪会磕到：扣 6% 人机功效。
-		"ergo_penalty": 0.06,
+		"ergo_penalty": 0.04,
 		# 一次完整剪切需要的按住时间与可及距离。
 		"cut_time": 2.6,
 		"reach": 2.6,
@@ -72,7 +72,7 @@ const DEPLOYABLES := [
 		"weight": 1.2,
 		"max_per_round": 1,
 		# 铁盒子塞在包侧，动起来会磕：扣 5% 人机功效。
-		"ergo_penalty": 0.05,
+		"ergo_penalty": 0.03,
 		# 放置读条时间：按住左键走完才落地，中途松手不生成。
 		"place_time": 1.1,
 		# 放下后到可触发的延迟：给布置者自己留出离开的时间。
@@ -96,7 +96,7 @@ const DEPLOYABLES := [
 		"weight": 3.4,
 		"max_per_round": 3,
 		# 卷起来背着很占身体轮廓：扣 4% 人机功效。
-		"ergo_penalty": 0.04,
+		"ergo_penalty": 0.03,
 		# 放置读条时间：铁丝网要展开，比地雷慢。
 		"place_time": 1.8,
 		# 可放置的最长跨度（米），超过就放不下，避免"一堵墙封路"。

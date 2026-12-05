@@ -104,7 +104,8 @@ func _ready() -> void:
 	lo.set_plate_parts(["chest", "chest", "chest", "chest",
 		"abdomen", "abdomen", "back", "back"] as Array[String])
 	var heavy_weight := lo.total_weight()
-	_check("插板计入总重", heavy_weight - base_weight > 20.0,
+	# 轻量化后 8 块陶瓷板 ≈ 9.6kg + 重背心 3.0kg，阈值 10kg 仍然只有堆满板才过。
+	_check("插板计入总重", heavy_weight - base_weight > 10.0,
 		"%.1f → %.1f kg" % [base_weight, heavy_weight])
 	_check("负重拖慢走路", lo.armor_penalty() < base_walk and lo.armor_penalty() < 1.0,
 		"×%.2f" % lo.armor_penalty())
@@ -165,7 +166,7 @@ func _ready() -> void:
 	lo.set_plate_material("steel")
 	lo.set_plate_level(1)
 	var heavy_w := lo.total_weight()
-	_check("材质重量差异留在负重里", heavy_w > light_w + 1.5,
+	_check("材质重量差异留在负重里", heavy_w > light_w + 0.8,
 		"pe %.1f → 钢 %.1f kg" % [light_w, heavy_w])
 
 	# ---- 5. 命中部位解析 ----

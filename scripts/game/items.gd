@@ -443,16 +443,16 @@ static func legacy_level_for_plate(id: String) -> int:
 ## durability 是 I 级板的耐久上限，等级越高板越厚（见 PLATE_LEVELS.hp_mult）。
 ## wear 是每挡下一发掉多少耐久的倍率：陶瓷一次掉得多，钢制几乎不掉。
 const PLATE_MATERIALS := [
-	{"id": "ceramic", "name": "陶瓷", "block_bonus": 0.18, "weight": 2.6, "price_mult": 1.8,
+	{"id": "ceramic", "name": "陶瓷", "block_bonus": 0.18, "weight": 1.2, "price_mult": 1.8,
 		"durability": 100.0, "wear": 1.4,
 		"desc": "挡弹率最高，但每挡一发掉耐久最快，连吃几发就碎。"},
-	{"id": "pe", "name": "聚乙烯", "block_bonus": 0.08, "weight": 1.2, "price_mult": 1.4,
+	{"id": "pe", "name": "聚乙烯", "block_bonus": 0.08, "weight": 0.7, "price_mult": 1.4,
 		"durability": 70.0, "wear": 0.85,
 		"desc": "最轻、几乎不影响机动，耐久池薄，靠轻量化取胜。"},
-	{"id": "steel", "name": "钢制", "block_bonus": 0.04, "weight": 3.8, "price_mult": 0.6,
+	{"id": "steel", "name": "钢制", "block_bonus": 0.04, "weight": 1.7, "price_mult": 0.6,
 		"durability": 190.0, "wear": 0.5,
 		"desc": "最重、挡弹率偏低，但耐久极高且几乎不磨损，能一直扛。"},
-	{"id": "composite", "name": "复合", "block_bonus": 0.10, "weight": 1.9, "price_mult": 1.0,
+	{"id": "composite", "name": "复合", "block_bonus": 0.10, "weight": 1.0, "price_mult": 1.0,
 		"durability": 130.0, "wear": 1.0,
 		"desc": "陶瓷与聚合物复合，挡弹与耐久都在中间，均衡选择。"},
 ]
@@ -512,12 +512,12 @@ const PLATE_PART_SHORT := {
 const ARMOR_CARRIERS := [
 	{"id": "carrier_none", "name": "无防弹衣", "weight": 0.0, "price": 0,
 		"parts": [], "desc": "不穿防弹衣，无法安装插板。"},
-	{"id": "carrier_light", "name": "轻型携板背心", "weight": 1.4, "price": 800,
+	{"id": "carrier_light", "name": "轻型携板背心", "weight": 1.0, "price": 800,
 		"parts": ["chest", "back"], "desc": "只能挂前后板，最轻便，适合只要正面防护的打法。"},
-	{"id": "carrier_assault", "name": "突击背心", "weight": 3.6, "price": 1800,
+	{"id": "carrier_assault", "name": "突击背心", "weight": 2.0, "price": 1800,
 		"parts": ["chest", "abdomen", "back", "left_side", "right_side"],
 		"desc": "前后加腹部与两侧，覆盖躯干主要投影，机动与防护均衡。"},
-	{"id": "carrier_heavy", "name": "重型板载背心", "weight": 6.5, "price": 2800,
+	{"id": "carrier_heavy", "name": "重型板载背心", "weight": 3.0, "price": 2800,
 		"parts": ["chest", "abdomen", "back", "left_shoulder", "right_shoulder",
 			"left_side", "right_side"],
 		"desc": "全部七个部位都能挂板，堆满后防护最全面，但机动性最差。"},
@@ -563,13 +563,13 @@ static func carrier_capacity(id: String) -> int:
 const HELMETS := [
 	{"id": "helmet_none", "name": "无头盔", "block": 0.00, "weight": 0.0, "price": 0,
 		"vision_occlusion": 0.0, "parts": [], "desc": "不戴头盔。"},
-	{"id": "helmet_steel", "name": "M1 钢盔", "block": 0.25, "weight": 1.3, "price": 400,
+	{"id": "helmet_steel", "name": "M1 钢盔", "block": 0.25, "weight": 1.0, "price": 400,
 		"vision_occlusion": 0.04, "parts": ["top"], "desc": "二战遗留钢盔，只护头顶。"},
-	{"id": "helmet_fast", "name": "FAST MT 高切", "block": 0.45, "weight": 1.15, "price": 1500,
+	{"id": "helmet_fast", "name": "FAST MT 高切", "block": 0.45, "weight": 0.9, "price": 1500,
 		"vision_occlusion": 0.09, "parts": ["top", "high_cut"], "desc": "轻量化高切盔，只压帽檐一圈，便于佩戴耳机；代表性的现代战斗盔，防护与机动平衡。"},
-	{"id": "helmet_uhmwpe", "name": "UHMWPE 低切", "block": 0.55, "weight": 1.3, "price": 2400,
+	{"id": "helmet_uhmwpe", "name": "UHMWPE 低切", "block": 0.55, "weight": 1.0, "price": 2400,
 		"vision_occlusion": 0.10, "parts": ["top", "low_cut", "ears"], "desc": "低切盔带护耳，左右和下方视野收窄，防护面积明显大于高切盔。"},
-	{"id": "helmet_altyn", "name": "Altyn 钛合金全罩", "block": 0.72, "weight": 3.8, "price": 4600,
+	{"id": "helmet_altyn", "name": "Altyn 钛合金全罩", "block": 0.72, "weight": 2.6, "price": 4600,
 		"vision_occlusion": 0.45, "parts": ["top", "low_cut", "face", "jaw", "ears"], "desc": "全罩式重型盔，脸和下巴一起护住，防护最高、负重也最大；戴着它看出去只剩一条缝。"},
 ]
 
@@ -595,7 +595,7 @@ const MASKS := [
 		"desc": "一级面罩，能挡低速碎片和部分手枪弹。"},
 	{"id": "mask_rys", "name": "Rys-T 防弹面罩", "level": 2, "block": 0.40, "weight": 0.8, "price": 1600,
 		"desc": "二级重型面罩，正面防护明显，但重量不轻。"},
-	{"id": "mask_altyn", "name": "Altyn 防弹面罩", "level": 3, "block": 0.58, "weight": 1.2, "price": 2800,
+	{"id": "mask_altyn", "name": "Altyn 防弹面罩", "level": 3, "block": 0.58, "weight": 0.85, "price": 2800,
 		"desc": "三级全罩面罩，挡弹最好，裂痕也最影响视野。"},
 ]
 
@@ -710,11 +710,11 @@ const RIGS := [
 	{"id": "rig_none", "name": "无胸挂", "max_magazines": 2, "max_throwables": 2, "max_medical": 14, "weight": 0.3, "price": 0,
 		"ergo_penalty": 0.0,
 		"desc": "两个弹匣位、两枚投掷物，医疗格位只有 14 格。"},
-	{"id": "rig_light", "name": "轻型胸挂", "max_magazines": 4, "max_throwables": 4, "max_medical": 32, "weight": 0.9, "price": 500,
-		"ergo_penalty": 0.03,
+	{"id": "rig_light", "name": "轻型胸挂", "max_magazines": 4, "max_throwables": 4, "max_medical": 32, "weight": 0.55, "price": 500,
+		"ergo_penalty": 0.02,
 		"desc": "四个弹匣位、四枚投掷物、32 格医疗位，机动性好。"},
-	{"id": "rig_heavy", "name": "重型胸挂", "max_magazines": 8, "max_throwables": 8, "max_medical": 56, "weight": 2.0, "price": 1100,
-		"ergo_penalty": 0.10,
+	{"id": "rig_heavy", "name": "重型胸挂", "max_magazines": 8, "max_throwables": 8, "max_medical": 56, "weight": 1.2, "price": 1100,
+		"ergo_penalty": 0.06,
 		"desc": "八个弹匣位、八枚投掷物、56 格医疗位，能长时间作战，代价是抬手更钝。"},
 ]
 
@@ -954,7 +954,7 @@ static func helmet_legacy_level(id: String) -> int:
 # ---------------------------------------------------------------- 消耗品
 
 const CONSUMABLES := [
-	{"id": "medkit", "name": "IFAK 单兵急救包", "price": 350, "stack_max": 10, "carry_size": 3, "weight": 0.35,
+	{"id": "medkit", "name": "IFAK 单兵急救包", "price": 350, "stack_max": 10, "carry_size": 3, "weight": 0.28,
 		"heal": 50, "stop_bleed": true, "fix_fracture": true, "stop_pain": true,
 		"limb_heal": true,
 		"use_time": 4.0,
@@ -977,7 +977,7 @@ const CONSUMABLES := [
 		"pain_block": 7.0, "morphine": true,
 		"use_time": 2.0,
 		"desc": "7 秒内完全不觉疼痛、不再吃疼痛抖动。40 分钟内打到第 3 支会心动过速，随后直接倒地。"},
-	{"id": "bloodbag", "name": "血袋", "price": 420, "stack_max": 4, "carry_size": 4, "weight": 1.20,
+	{"id": "bloodbag", "name": "血袋", "price": 420, "stack_max": 4, "carry_size": 4, "weight": 0.80,
 		"blood": 1600,
 		"use_time": 8.0,
 		"desc": "静脉回输 1600cc 血容量，不回 HP；输血要挂满 8 秒，中途移动或中弹会中断。"},
@@ -985,7 +985,7 @@ const CONSUMABLES := [
 		"heal": 5, "stop_pain": true,
 		"use_time": 1.0,
 		"desc": "压住疼痛带来的抖动和喘息，不治伤。"},
-	{"id": "splint", "name": "夹板", "price": 150, "stack_max": 8, "carry_size": 2, "weight": 0.30,
+	{"id": "splint", "name": "夹板", "price": 150, "stack_max": 8, "carry_size": 2, "weight": 0.22,
 		"fix_fracture": true, "splint_recovery": 7.0,
 		"use_time": 5.0,
 		"desc": "固定骨折的腿部，恢复正常的移动和脚步；刚绑好还有 7 秒腿发麻，移速略降且不能冲刺。"},
@@ -1005,7 +1005,7 @@ const CONSUMABLES := [
 		"desc": "爆炸瞬间致盲近距离目标，不致命，适合破门后先扔一颗。"},
 	{"id": "impact", "name": "M68 碰炸手雷", "price": 300, "stack_max": 4, "weight": 0.44,
 		"desc": "撞地即炸，几乎没有反应时间；扔进掩体比延时雷更稳妥。"},
-	{"id": "defibrillator", "name": "心脏起搏器", "price": 900, "stack_max": 1, "carry_size": 3, "weight": 0.90,
+	{"id": "defibrillator", "name": "心脏起搏器", "price": 900, "stack_max": 1, "carry_size": 3, "weight": 0.70,
 		"revive": true,
 		"desc": "只能在倒地时用：给心脏送一次电把自己拉回来。六十秒冷却，每局三次。"},
 ]

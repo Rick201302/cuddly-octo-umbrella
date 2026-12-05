@@ -167,8 +167,8 @@ func _check_clamps() -> void:
 	GameState.deployed_throwables["grenade"] = 200
 	GameState.carried_ammo_weight = 60.0
 	_check("冲刺消耗封顶 2.2", lo.stamina_drain_mult() <= 2.2001)
-	_check("回复封底 0.45", lo.stamina_regen_mult() >= 0.4499)
-	_check("体力上限封底 0.62", lo.stamina_cap_mult() >= 0.6199)
+	_check("回复封底 0.58", lo.stamina_regen_mult() >= 0.5799)
+	_check("体力上限封底 0.68", lo.stamina_cap_mult() >= 0.6799)
 	_check("移速封底 0.70", lo.armor_penalty() >= 0.6999)
 	_check("冲刺移速封底 0.62", lo.sprint_penalty() >= 0.6199)
 	_check("负重走路消耗有上限（%.1f/秒）" % lo.walk_drain_per_sec(),

@@ -93,17 +93,17 @@ func _check_ergo_penalty() -> void:
 	_check("无胸挂人机功效倍率 1.0 左右", lo.ergo_mult() <= 1.0 and lo.ergo_mult() > 0.8)
 	GameState.set_rig("rig_light")
 	var pen_light := lo.ergo_penalty()
-	_check("轻型胸挂有 3% 人机功效惩罚", pen_light > pen_none)
+	_check("轻型胸挂有 2% 人机功效惩罚", pen_light > pen_none)
 	GameState.set_rig("rig_heavy")
 	var pen_heavy := lo.ergo_penalty()
 	_check("重型胸挂比轻型更钝", pen_heavy > pen_light)
-	_check("重型胸挂扣得比 10% 多（定额+重量）", pen_heavy >= 0.10)
+	_check("重型胸挂扣得比 6% 多（定额+重量）", pen_heavy >= 0.06)
 
 	GameState.set_rig("rig_light")
 	var pen_rig := lo.ergo_penalty()
 	GameState.set_item_count("ballistic_shield", 1)
 	var pen_shield := lo.ergo_penalty()
-	_check("盾牌再扣 18% 人机功效", pen_shield >= pen_rig + 0.17)
+	_check("盾牌再扣 12% 人机功效", pen_shield >= pen_rig + 0.11)
 	GameState.set_item_count("ballistic_shield", 0)
 	_check("卸下盾牌惩罚回落", is_equal_approx(lo.ergo_penalty(), pen_rig))
 
@@ -115,7 +115,7 @@ func _check_ergo_penalty() -> void:
 	_check("八颗手雷连带拖慢抬手", lo.ergo_penalty() > pen_rig)
 	GameState.deployed_throwables["grenade"] = 0
 
-	# 三面盾牌 0.54 + 胸挂/负重，必须被 45% 上限截住，倍率停在 0.55。
+	# 三面盾牌 0.36 + 胸挂/负重，必须被 45% 上限截住，倍率停在 0.55。
 	GameState.set_item_count("ballistic_shield", 3)
 	_check("惩罚不超过 45%", lo.ergo_penalty() <= 0.4501)
 	_check("倍率不低于 0.55", lo.ergo_mult() >= 0.5499)

@@ -465,27 +465,29 @@ const BASE_KIT_WEIGHT := 2.0
 ## 移速（小头）：每超出基准 1kg 只慢 0.5%，冲刺 0.8%。
 const SPEED_PENALTY_PER_KG := 0.005
 const SPRINT_PENALTY_PER_KG := 0.008
-## 体力（大头）：冲刺每秒多掉 6%，站定回复慢 3%，超过 6kg 走路还会持续流失。
+## 体力（大头）：冲刺每秒多掉 6%，站定回复慢 1.8%，超过 6kg 走路还会持续流失。
+## 回复系数比冲刺缓和：装备再重也得回得动气，否则只能站着喘。
 const STAMINA_DRAIN_PER_KG := 0.06
-const STAMINA_REGEN_PENALTY_PER_KG := 0.030
+const STAMINA_REGEN_PENALTY_PER_KG := 0.018
 ## 体力上限（中头）：每超出基准 1kg 压 0.8%，最多压到 62%。
 const STAMINA_CAP_PENALTY_PER_KG := 0.008
-## 枪械额外压体力回复：超过 1kg 的部分每公斤再慢 2.5%，
-## 背着 8kg 机枪站定回体力只有轻装的八成，换枪就能明显感觉到。
+## 枪械额外压体力回复：超过 1kg 的部分每公斤再慢 1.5%，
+## 背着 8kg 机枪站定回体力比轻装慢一成多，换枪能感觉到但不至于回不上气。
 const WEAPON_REGEN_FREE_KG := 1.0
-const WEAPON_REGEN_PENALTY_PER_KG := 0.025
+const WEAPON_REGEN_PENALTY_PER_KG := 0.015
 ## 负重走路持续流失：超过 6kg 的部分每公斤每秒掉 1 点体力，轻装走路依旧不消耗。
 const WALK_DRAIN_FREE_KG := 6.0
 const WALK_DRAIN_PER_KG := 0.010
 const MIN_EQUIP_SPEED := 0.70
 const MIN_EQUIP_SPRINT := 0.62
 const MAX_STAMINA_DRAIN := 2.2
-const MIN_STAMINA_REGEN := 0.45
-const MIN_STAMINA_CAP := 0.62
+const MIN_STAMINA_REGEN := 0.58
+const MIN_STAMINA_CAP := 0.68
 ## 人机功效惩罚：武器自身的 ergonomics 决定抬手快慢，携带物再从这个基础值上往下扣。
-## 每超出基准 1kg 扣 1.2%（最多 22%），盾牌/断线钳/重胸挂这类"挂身上占手"的东西另算定额。
-const ERGO_PER_KG := 0.012
-const MAX_ERGONOMICS_WEIGHT_LOSS := 0.22
+## 每超出基准 1kg 扣 0.7%（最多 16%），盾牌/断线钳/重胸挂这类"挂身上占手"的东西另算定额。
+## 这一档刻意留得轻：换弹、掏枪、开镜速度掉太多就没法玩了。
+const ERGO_PER_KG := 0.007
+const MAX_ERGONOMICS_WEIGHT_LOSS := 0.16
 ## 携带物累计最多扣掉 45% 的人机功效，避免堆满之后举镜慢到没法玩。
 const MAX_ERGONOMICS_PENALTY := 0.45
 

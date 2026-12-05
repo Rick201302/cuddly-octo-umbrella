@@ -197,7 +197,8 @@ func _ready() -> void:
 	while stack_lo.covers("chest") and hits < 30:
 		stack_lo.register_block("chest", 100.0)
 		hits += 1
-	var stack_ok: bool = hits == 12 and stack_lo.total_weight() > light_weight + 10.0 \
+	# 4 块陶瓷板按现重 1.2kg/块正好 4.8kg，阈值放到 4.5kg 就不会因为轻量化调参误报。
+	var stack_ok: bool = hits == 12 and stack_lo.total_weight() > light_weight + 4.5 \
 		and stack_lo.armor_penalty() < walk_light \
 		and stack_lo.sprint_penalty() < stack_lo.armor_penalty()
 	if not stack_ok:
