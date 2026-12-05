@@ -2129,9 +2129,10 @@ func _apply_fall_damage(speed: float) -> void:
 
 # ================================================================ 体力
 
-## 当前体力上限：基础上限 × 支援标记弹携带量的同一倍率。
+## 当前体力上限：基础上限 × 支援标记弹携带量 × 装备重量（超重会压低上限）。
 func stamina_cap() -> float:
-	return max_stamina * GameState.support_carry_load_mult() * GameState.medical_load_mult()
+	return max_stamina * GameState.support_carry_load_mult() * GameState.medical_load_mult() \
+			* GameState.player_loadout.stamina_cap_mult()
 
 
 func _update_stamina(delta: float, sprinting: bool) -> void:
@@ -2148,12 +2149,16 @@ func _update_stamina(delta: float, sprinting: bool) -> void:
 		var drain := STAMINA_SPRINT_COST * delta * (1.0 + (LEG_SPRINT_COST_MULT - 1.0) * leg_hurt)
 		drain *= GameState.player_loadout.stamina_drain_mult()
 		drain_stamina(drain)
-	elif leg_hurt > 0.0 and flat_speed > 0.5 and is_on_floor():
-		# 腿伤后走路也是在硬撑：每一步都在掉体力（正常走路本来不消耗）。
-		drain_stamina(LEG_WALK_STAMINA_COST * leg_hurt * delta)
+	elif flat_speed > 0.5 and is_on_floor():
+		# 走路本来不消耗，但两种情况例外：腿伤硬撑，或者背着一身重装备。
+		# 负重惩罚的主要出口就在这——越沉，走路每秒掉得越多（轻装为 0）。
+		var walk_drain := LEG_WALK_STAMINA_COST * leg_hurt
+		walk_drain += GameState.player_loadout.walk_drain_per_sec()
+		if walk_drain > 0.0:
+			drain_stamina(walk_drain * delta)
 	elif flat_speed < 0.5 and is_on_floor():
-		# 只有站定才回体力：走路既不消耗也不回复，冲刺是持续支出。
-		# 负重越大回得越慢：头盔、胸挂和每块插板都算在内。
+		# 站定才回体力：走路只在负重/腿伤时扣，冲刺是持续支出。
+		# 负重越大回得越慢：头盔、胸挂、每块插板和三把枪都算在内。
 		if _stamina_delay <= 0.0:
 			var regen := STAMINA_REGEN * GameState.player_loadout.stamina_regen_mult()
 			# 多带标记弹同样拖慢回复，与移速、体力上限同一个倍率。
@@ -2165,7 +2170,7 @@ func _update_stamina(delta: float, sprinting: bool) -> void:
 
 
 func drain_stamina(amount: float) -> void:
-	# 体力由冲刺、跳跃、开枪和肾上腺素药效结束消耗，普通走路不扣。
+	# 体力由冲刺、跳跃、开枪、负重行走和肾上腺素药效结束消耗；轻装走路不扣。
 	# 肾上腺素期间完全不掉体力；调试面板的无限体力同样直接跳过。
 	if amount <= 0.0 or adrenaline > 0.0 or GameState.test_infinite_stamina:
 		return

@@ -62,6 +62,7 @@ const DATA := [
 		"mag": 30, "reserve": 180, "reload": 1.9,
 		"hip": 0.022, "ads": 0.003, "range": 300.0,
 		"optic": "reddot_tube", "style": "rifle", "sfx": "m4a1", "price": 3300,
+		"weight": 3.3,
 	},
 	{
 		# SteelTide akm：rpm 600 / mag 30 / spread_hip 1.30 / MOA 4.5 / range 300。
@@ -71,6 +72,7 @@ const DATA := [
 		"mag": 30, "reserve": 240, "reload": 2.15,
 		"hip": 0.0336, "ads": 0.00265, "range": 300.0,
 		"optic": "reddot_tube", "style": "rifle", "sfx": "akm", "price": 4900,
+		"weight": 3.9,
 	},
 	{
 		# SteelTide 无 AK-74，按 5.45 口径与 AKM 同族推算：rpm 650 / MOA 4.0。
@@ -80,6 +82,7 @@ const DATA := [
 		"mag": 30, "reserve": 240, "reload": 2.0,
 		"hip": 0.0318, "ads": 0.0028, "range": 350.0,
 		"optic": "reddot_tube", "style": "rifle", "sfx": "ak74", "price": 3500,
+		"weight": 3.6,
 	},
 	{
 		# SteelTide 只有 SCAR-H；SCAR-L 按同平台 5.56 版推算，MOA 2.8。
@@ -89,6 +92,7 @@ const DATA := [
 		"mag": 30, "reserve": 270, "reload": 2.05,
 		"hip": 0.0312, "ads": 0.0022, "range": 450.0,
 		"optic": "reddot_tube", "style": "rifle", "len": 1.06, "sfx": "scar", "price": 4200,
+		"weight": 3.6,
 	},
 	{
 		# SteelTide 无 G36C，按 5.56 短枪管推算：rpm 750 / MOA 3.0 / 射程 350。
@@ -98,6 +102,7 @@ const DATA := [
 		"mag": 30, "reserve": 270, "reload": 2.1,
 		"hip": 0.0318, "ads": 0.0038, "range": 250.0,
 		"optic": "reddot_tube", "style": "rifle", "len": 0.96, "sfx": "g36", "price": 2900,
+		"weight": 3.2,
 	},
 	{
 		# 原 dmr：改名 MK14；改为可连发，400 rpm 兼顾可控性与 DMR 定位。
@@ -107,6 +112,7 @@ const DATA := [
 		"mag": 20, "reserve": 80, "reload": 2.4,
 		"hip": 0.05, "ads": 0.0016, "range": 280.0,
 		"optic": "scope4x", "style": "sniper", "len": 1.06, "sfx": "m14", "price": 6200,
+		"weight": 4.6,
 	},
 	{
 		# SteelTide 无 SVD，按 7.62x54R 半自动狙击推算：MOA 1.2 / 射程 700。
@@ -116,6 +122,7 @@ const DATA := [
 		"mag": 10, "reserve": 80, "reload": 2.6,
 		"hip": 0.0492, "ads": 0.00364, "range": 700.0,
 		"optic": "scope4x", "style": "sniper", "len": 1.14, "sfx": "svd", "price": 4800,
+		"weight": 4.3,
 	},
 	{
 		# M110 SASS：7.62x51 半自动精确射手步枪。射速比 SVD 快，单发伤害更低，
@@ -126,6 +133,7 @@ const DATA := [
 		"mag": 20, "reserve": 100, "reload": 2.3,
 		"hip": 0.046, "ads": 0.00065, "range": 480.0,
 		"optic": "scope4x", "style": "sniper", "len": 1.08, "sfx": "m14", "price": 4600,
+		"weight": 4.5,
 	},
 	{
 		# 内部 id 仍是 m24（旧存档/配装兼容）；显示名改为 AW50。
@@ -137,6 +145,7 @@ const DATA := [
 		"mag": 5, "reserve": 40, "reload": 3.1,
 		"hip": 0.05, "ads": 0.00376, "range": 800.0,
 		"optic": "scope4x", "style": "sniper", "len": 1.12, "sfx": "m24", "price": 8200,
+		"weight": 12,
 	},
 	{
 		# SteelTide m249：mag 100 / rpm 750 / 换弹 5.2s；8.5kg 枪重把 5.56 的后坐压得很低。
@@ -146,6 +155,7 @@ const DATA := [
 		"mag": 100, "reserve": 300, "reload": 5.2,
 		"hip": 0.0432, "ads": 0.0025, "range": 500.0,
 		"optic": "reddot_tube", "style": "lmg", "sfx": "m249", "price": 7000,
+		"weight": 8,
 	},
 	{
 		# RPK：AKM 重枪管轻机枪，40 发弹匣，射速与 AKM 相同但后坐更低。
@@ -155,6 +165,7 @@ const DATA := [
 		"mag": 40, "reserve": 240, "reload": 2.6,
 		"hip": 0.04, "ads": 0.003, "range": 450.0,
 		"optic": "reddot_tube", "style": "lmg", "len": 1.16, "sfx": "akm", "price": 5500,
+		"weight": 6,
 	},
 	{
 		# HK416：5.56 高端短行程活塞步枪，射速与精度都高于 M4A1，是 5.56 步枪里最贵的一把。
@@ -164,6 +175,7 @@ const DATA := [
 		"mag": 30, "reserve": 240, "reload": 1.85,
 		"hip": 0.021, "ads": 0.0025, "range": 350.0,
 		"optic": "reddot_tube", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 4800,
+		"weight": 3.5,
 	},
 	{
 		# FN FAL：7.62×51 战斗步枪。单发 120 高于 AKM/MK14，后坐 0.20 与 AKM 同级，
@@ -174,6 +186,7 @@ const DATA := [
 		"mag": 20, "reserve": 100, "reload": 2.35,
 		"hip": 0.036, "ads": 0.0014, "range": 500.0,
 		"optic": "reddot_tube", "style": "rifle", "len": 1.08, "sfx": "m14", "price": 6600,
+		"weight": 4.3,
 	},
 
 	# ============================================================ 主武器（原副武器）
@@ -185,6 +198,7 @@ const DATA := [
 		"mag": 35, "reserve": 210, "reload": 1.6,
 		"hip": 0.03, "ads": 0.008, "range": 90.0,
 		"optic": "holo_sq", "style": "smg", "sfx": "mp5", "price": 1800,
+		"weight": 2.8,
 	},
 	{
 		# SteelTide 无 MP7A1，按 4.6x30 PDW 推算：rpm 950 / MOA 5.5 / 射程 200。
@@ -194,6 +208,7 @@ const DATA := [
 		"mag": 40, "reserve": 240, "reload": 2.1,
 		"hip": 0.03, "ads": 0.00235, "range": 200.0,
 		"optic": "holo_sq", "style": "smg", "len": 0.9, "sfx": "mp7", "price": 2000,
+		"weight": 2.4,
 	},
 	{
 		# SteelTide 无 UMP45，.45 口径参考 Vector：rpm 600 / mag 25 / MOA 5.0。
@@ -203,6 +218,7 @@ const DATA := [
 		"mag": 25, "reserve": 200, "reload": 2.2,
 		"hip": 0.0324, "ads": 0.0025, "range": 120.0,
 		"optic": "holo_sq", "style": "smg", "len": 0.98, "sfx": "ump45", "price": 2300,
+		"weight": 2.9,
 	},
 	{
 		# Benelli M4：唯一的霰弹枪。半自动、7 发管仓，射速快但单发后坐与散布都比
@@ -214,6 +230,7 @@ const DATA := [
 		"shell": true, "pellets": 9,
 		"hip": 0.07, "ads": 0.042, "range": 45.0,
 		"optic": "iron_ak", "style": "shotgun", "len": 0.98, "sfx": "m870", "price": 5200,
+		"weight": 3.6,
 	},
 
 	# ============================================================ 手枪
@@ -225,6 +242,7 @@ const DATA := [
 		"mag": 12, "reserve": 72, "reload": 1.5,
 		"hip": 0.025, "ads": 0.006, "range": 100.0,
 		"optic": "iron_pistol", "style": "pistol", "sfx": "m9", "price": 350,
+		"weight": 0.95,
 	},
 	{
 		# SteelTide glock17：rpm 400 / mag 17 / MOA 5.0 / range 50；原数据免费初始枪。
@@ -234,6 +252,7 @@ const DATA := [
 		"mag": 17, "reserve": 136, "reload": 1.55,
 		"hip": 0.0312, "ads": 0.0025, "range": 50.0,
 		"optic": "iron_pistol", "style": "pistol", "len": 0.96, "sfx": "g17", "price": 0,
+		"weight": 0.9,
 	},
 	{
 		# SteelTide 无 M1911A1，按 .45 手枪推算：rpm 300 / mag 7 / MOA 5.5。
@@ -243,6 +262,7 @@ const DATA := [
 		"mag": 7, "reserve": 56, "reload": 2.1,
 		"hip": 0.0342, "ads": 0.00235, "range": 50.0,
 		"optic": "iron_pistol", "style": "pistol", "len": 1.02, "sfx": "m1911", "price": 650,
+		"weight": 1.1,
 	},
 	{
 		# SIG P320：击针平移击发的聚合物手枪，17 发弹匣、带皮卡汀尼导轨，
@@ -253,6 +273,7 @@ const DATA := [
 		"mag": 17, "reserve": 102, "reload": 1.45,
 		"hip": 0.0305, "ads": 0.0028, "range": 60.0,
 		"optic": "iron_pistol", "style": "pistol", "len": 0.98, "sfx": "p320", "price": 1200,
+		"weight": 0.95,
 	},
 	{
 		# Desert Eagle：.50 AE 导气式手枪，7 发弹匣。弹头重、膛压高，
@@ -264,6 +285,7 @@ const DATA := [
 		"mag": 7, "reserve": 42, "reload": 2.3,
 		"hip": 0.047, "ads": 0.0032, "range": 90.0,
 		"optic": "iron_pistol", "style": "pistol", "len": 1.06, "sfx": "deagle", "price": 2600,
+		"weight": 1.7,
 	},
 ]
 
@@ -346,6 +368,8 @@ static func _make(raw: Dictionary) -> WeaponDef:
 	w.model_len = float(raw.get("len", 1.0))
 	w.price = int(raw["price"])
 	w.ergonomics = float(ERGO.get(w.id, 1.0))
+	# 枪重直接影响负重与体力：换把重枪，走路更费体力、站定回复也更慢。
+	w.weight = float(raw.get("weight", 3.0))
 
 	# 散布统一在这里收紧；后坐直接取 DATA 最终值（见上方按口径的排序说明）。
 	w.spread_hip = float(raw["hip"])

@@ -814,19 +814,30 @@ func _ready() -> void:
 			else:
 				print("SMOKE: AI 压制撤退 OK")
 
-	# 体力：走路不消耗也不回复；冲刺消耗；只有站定回复。
+	# 体力：轻装走路不消耗；负重超过 6kg 走路持续掉；冲刺消耗；只有站定回复。
 	if player:
+		var walk_drain := GameState.player_loadout.walk_drain_per_sec()
 		player.stamina = 60.0
 		player.velocity = Vector3(0, 0, 4.0)
 		player._stamina_delay = 0.0
 		var stamina_before: float = player.stamina
 		player._update_stamina(1.0, false)
-		if not is_equal_approx(player.stamina, stamina_before):
-			push_error("SMOKE: 走路体力应当不变 (%.1f -> %.1f)" % [
+		if walk_drain > 0.0:
+			# 背着重装备走路：每秒按 Loadout.walk_drain_per_sec() 掉体力。
+			var walk_expect: float = stamina_before - walk_drain
+			if not is_equal_approx(player.stamina, walk_expect):
+				push_error("SMOKE: 负重走路应当按 %.2f/秒 掉体力 (%.1f -> %.1f)" % [
+					walk_drain, stamina_before, player.stamina])
+				_fail()
+			else:
+				print("SMOKE: 负重走路消耗体力 OK (%.1f -> %.1f, %.2f/秒)" % [
+					stamina_before, player.stamina, walk_drain])
+		elif not is_equal_approx(player.stamina, stamina_before):
+			push_error("SMOKE: 轻装走路体力应当不变 (%.1f -> %.1f)" % [
 				stamina_before, player.stamina])
 			_fail()
 		else:
-			print("SMOKE: 走路不消耗体力 OK")
+			print("SMOKE: 轻装走路不消耗体力 OK")
 		player.stamina = 60.0
 		player._update_stamina(1.0, true)
 		if player.stamina >= 59.0:

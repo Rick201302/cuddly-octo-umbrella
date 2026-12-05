@@ -469,6 +469,8 @@ func _add_weapons() -> void:
 			["有效射程", "%d 米" % range_m],
 			["单发伤害", "%d" % int(round(w.damage))],
 			["人机功效", "%.2f" % w.ergonomics],
+			["重量", "%.1f kg" % w.weight],
+			["携带代价", _weapon_carry_hint(w)],
 			["价格", "%d" % w.price],
 		]
 		if w.pellets > 1:
@@ -479,6 +481,17 @@ func _add_weapons() -> void:
 			w.caliber, WeaponDefs.slot_label(w.slot), w.mag_size, rpm, range_m]
 		_add_entry("weapon", w.display_name, w.caliber, desc, specs,
 				"%s %s %s" % [w.id, w.caliber_id, w.ammo_id])
+
+
+## 一把枪单独压在背上会带来多少体力代价：超过 1kg 的部分按 Loadout 的系数拖慢站定回复。
+## 整身负重（插板、弹药、胸挂）另算，这里只说明"换把更重的枪会怎样"。
+func _weapon_carry_hint(w: WeaponDef) -> String:
+	var free_kg := Loadout.WEAPON_REGEN_FREE_KG
+	var per_kg := Loadout.WEAPON_REGEN_PENALTY_PER_KG
+	var loss := maxf(0.0, w.weight - free_kg) * per_kg
+	if loss < 0.01:
+		return "轻，几乎不拖体力"
+	return "站定回复 -%d%%" % int(round(loss * 100.0))
 
 
 func _mode_label(mode: String) -> String:

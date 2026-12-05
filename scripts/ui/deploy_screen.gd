@@ -1527,14 +1527,16 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 	parent.add_child(_small_label(
 		"已装 %d / %d 块 ｜ 单块挡弹 %d%%" % [used, GameState.max_plates(), summary_pct]))
 	parent.add_child(_small_label(
-		"总负重 %.1fkg（防弹衣 %.1f + 插板 %.1f）" % [
-			lo.total_weight(),
+		"总负重 %.1fkg（枪 %.1f + 防弹衣 %.1f + 插板 %.1f）" % [
+			lo.total_weight(), lo.weapon_weight(),
 			float(Items.armor_carrier(lo.carrier_id).get("weight", 0.0)),
 			float(used) * float(Items.plate_material(material_id).get("weight", 0.0))]))
 	parent.add_child(_small_label(
-		"走路 ×%.2f ｜ 冲刺 ×%.2f ｜ 冲刺耐力消耗 ×%.2f ｜ 站定体力回复 ×%.2f" % [
-			lo.armor_penalty(), lo.sprint_penalty(), lo.stamina_drain_mult(),
-			lo.stamina_regen_mult()]))
+		"走路 ×%.2f ｜ 冲刺 ×%.2f ｜ 体力上限 ×%.2f" % [
+			lo.armor_penalty(), lo.sprint_penalty(), lo.stamina_cap_mult()]))
+	parent.add_child(_small_label(
+		"冲刺体力消耗 ×%.2f ｜ 站定回复 ×%.2f ｜ 负重走路 -%.1f/秒" % [
+			lo.stamina_drain_mult(), lo.stamina_regen_mult(), lo.walk_drain_per_sec()]))
 	parent.add_child(_small_label("人机功效 ×%.2f（举镜 / 掏枪）" % lo.ergo_mult()))
 	parent.add_child(_small_label("插板整备费 ¥%d" % total_fee))
 
@@ -2836,11 +2838,14 @@ func _rebuild_summary() -> void:
 
 	_summary_box.add_child(_summary_heading("机动"))
 	var lo := GameState.player_loadout
-	_summary_box.add_child(_summary_kv("总负重", "%.1f kg" % lo.total_weight()))
+	_summary_box.add_child(_summary_kv("总负重", "%.1f kg（枪 %.1f）" % [
+		lo.total_weight(), lo.weapon_weight()]))
 	_summary_box.add_child(_summary_kv("走路 / 冲刺", "×%.2f / ×%.2f" % [
 		lo.armor_penalty(), lo.sprint_penalty()]))
+	_summary_box.add_child(_summary_kv("体力上限", "×%.2f" % lo.stamina_cap_mult()))
 	_summary_box.add_child(_summary_kv("体力消耗 / 回复", "×%.2f / ×%.2f" % [
 		lo.stamina_drain_mult(), lo.stamina_regen_mult()]))
+	_summary_box.add_child(_summary_kv("负重走路", "-%.1f /秒" % lo.walk_drain_per_sec()))
 	_summary_box.add_child(_summary_kv("人机功效", "×%.2f" % lo.ergo_mult()))
 
 	if GameState.economy_enabled and not GameState.infinite_funds:

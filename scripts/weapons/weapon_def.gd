@@ -32,6 +32,9 @@ extends Resource
 @export var shell_reload := false   # 霰弹枪逐发装填
 # 人机功效：1.0 为基准；越高切枪与举镜越快，重型机枪/反器材枪明显更低。
 @export var ergonomics := 1.0
+# 空枪含默认配件的公斤数。枪越重，背着它走路越费体力、站定回体力也越慢，
+# 负重与体力结算统一走 Loadout.total_weight() / weapon_weight()。
+@export var weight := 3.0
 @export var optic := "iron_ar"
 ## 组合瞄具当前档位（0 = 第一档）。只建当前档，避免大镜挡在小镜后面。
 @export var optic_mode := 0      # 瞄具 id，见 Optics 数据库

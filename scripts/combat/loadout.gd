@@ -457,19 +457,31 @@ static func _ammo_armor_pen(ammo_id: String) -> float:
 	return 0.0
 
 
-## 负重基准：武器、衣物和随身工具约 4 kg，超出部分才开始拖慢移动。
-## 头盔、胸挂、防弹衣和每一块插板都计入总重，所以多带一块板就实打实变慢。
-const BASE_KIT_WEIGHT := 4.0
-const SPEED_PENALTY_PER_KG := 0.014
-## 冲刺惩罚比走路更陡：重甲可以靠走得动，但很难持续冲刺。
-const SPRINT_PENALTY_PER_KG := 0.022
-## 耐力消耗随负重线性上升（冲刺每秒多掉体力），站定回复另算。
-const STAMINA_DRAIN_PER_KG := 0.02
-const STAMINA_REGEN_PENALTY_PER_KG := 0.015
-const MIN_EQUIP_SPEED := 0.62
-const MIN_EQUIP_SPRINT := 0.5
-const MAX_STAMINA_DRAIN := 1.8
-const MIN_STAMINA_REGEN := 0.5
+## 负重基准：衣物、耳机和随身小件约 2 kg，武器与所有装备物资都实打实压在背上。
+## 总负重 = 枪 + 身上装备 + 背包物资（见 weapon_weight() / carried_weight()）。
+## 惩罚按三档分配：大部分变成体力消耗（冲刺更掉、站定回得慢、负重走路持续掉），
+## 中等部分压低体力上限，移动速度只吃一小部分。
+const BASE_KIT_WEIGHT := 2.0
+## 移速（小头）：每超出基准 1kg 只慢 0.5%，冲刺 0.8%。
+const SPEED_PENALTY_PER_KG := 0.005
+const SPRINT_PENALTY_PER_KG := 0.008
+## 体力（大头）：冲刺每秒多掉 6%，站定回复慢 3%，超过 6kg 走路还会持续流失。
+const STAMINA_DRAIN_PER_KG := 0.06
+const STAMINA_REGEN_PENALTY_PER_KG := 0.030
+## 体力上限（中头）：每超出基准 1kg 压 0.8%，最多压到 62%。
+const STAMINA_CAP_PENALTY_PER_KG := 0.008
+## 枪械额外压体力回复：超过 1kg 的部分每公斤再慢 2.5%，
+## 背着 8kg 机枪站定回体力只有轻装的八成，换枪就能明显感觉到。
+const WEAPON_REGEN_FREE_KG := 1.0
+const WEAPON_REGEN_PENALTY_PER_KG := 0.025
+## 负重走路持续流失：超过 6kg 的部分每公斤每秒掉 1 点体力，轻装走路依旧不消耗。
+const WALK_DRAIN_FREE_KG := 6.0
+const WALK_DRAIN_PER_KG := 0.010
+const MIN_EQUIP_SPEED := 0.70
+const MIN_EQUIP_SPRINT := 0.62
+const MAX_STAMINA_DRAIN := 2.2
+const MIN_STAMINA_REGEN := 0.45
+const MIN_STAMINA_CAP := 0.62
 ## 人机功效惩罚：武器自身的 ergonomics 决定抬手快慢，携带物再从这个基础值上往下扣。
 ## 每超出基准 1kg 扣 1.2%（最多 22%），盾牌/断线钳/重胸挂这类"挂身上占手"的东西另算定额。
 const ERGO_PER_KG := 0.012
@@ -478,9 +490,22 @@ const MAX_ERGONOMICS_WEIGHT_LOSS := 0.22
 const MAX_ERGONOMICS_PENALTY := 0.45
 
 
-## 身上装备的总重量（kg）：防弹衣 + 插板 + 头盔 + 胸挂。
+## 三把枪的总重量（kg）：主武器 1/2 与手枪一起压在背上。
+## 只在部署后由 GameState.deployed_weapon_ids 结算，大厅里还没拿枪所以是 0。
+func weapon_weight() -> float:
+	var weight := 0.0
+	if GameState == null:
+		return weight
+	for raw_id in GameState.deployed_weapon_ids:
+		var def := WeaponDefs.by_id(String(raw_id))
+		if def != null:
+			weight += def.weight
+	return weight
+
+
+## 身上装备与背包物资的重量（kg）：防弹衣 + 插板 + 头盔 + 胸挂 + 弹药 + 物资，不含枪。
 ## 每块插板单独计重：同一部位叠 4 块就是 4 份重量。
-func total_weight() -> float:
+func carried_weight() -> float:
 	var weight := float(Items.armor_carrier(carrier_id).get("weight", 0.0))
 	weight += float(plate_parts.size()) \
 			* float(Items.plate_material(plate_material).get("weight", 0.0))
@@ -505,30 +530,51 @@ func total_weight() -> float:
 	return weight
 
 
-## 插板只计"超出基准"的那部分重量，界面和计算共用同一口径。
-func plate_overweight() -> float:
+## 全身总负重（kg）：枪 + 装备 + 物资，界面与所有惩罚共用这一个口径。
+func total_weight() -> float:
+	return weapon_weight() + carried_weight()
+
+
+## 超出基准的那部分重量，界面和计算共用同一口径。
+func overweight() -> float:
 	return maxf(0.0, total_weight() - BASE_KIT_WEIGHT)
 
 
-## 负重带来的普通移动速度倍率（1.0 = 无惩罚）。
-## player.gd 已经把它乘到 WALK/CROUCH 速度上，插板数量直接改变它。
+## 旧名字保留：早期只有插板算重，现在全身都算，语义等同 overweight()。
+func plate_overweight() -> float:
+	return overweight()
+
+
+## 负重带来的普通移动速度倍率（1.0 = 无惩罚）。三档里这一档最轻。
 func armor_penalty() -> float:
-	return clampf(1.0 - plate_overweight() * SPEED_PENALTY_PER_KG, MIN_EQUIP_SPEED, 1.0)
+	return clampf(1.0 - overweight() * SPEED_PENALTY_PER_KG, MIN_EQUIP_SPEED, 1.0)
 
 
-## 负重带来的冲刺速度倍率。比走路更陡：插板堆满时冲刺损失最明显。
+## 负重带来的冲刺速度倍率。比走路略陡，但依旧是小头。
 func sprint_penalty() -> float:
-	return clampf(1.0 - plate_overweight() * SPRINT_PENALTY_PER_KG, MIN_EQUIP_SPRINT, 1.0)
+	return clampf(1.0 - overweight() * SPRINT_PENALTY_PER_KG, MIN_EQUIP_SPRINT, 1.0)
 
 
-## 负重带来的冲刺耐力消耗倍率（>1 = 更快掉体力）。
+## 冲刺时每秒体力消耗倍率（>1 = 更快掉体力）。负重惩罚的主要出口。
 func stamina_drain_mult() -> float:
-	return clampf(1.0 + plate_overweight() * STAMINA_DRAIN_PER_KG, 1.0, MAX_STAMINA_DRAIN)
+	return clampf(1.0 + overweight() * STAMINA_DRAIN_PER_KG, 1.0, MAX_STAMINA_DRAIN)
 
 
-## 负重带来的体力回复倍率。player.gd 在 _update_stamina() 里乘上它。
+## 站定回体力的倍率：先按总重扣，再按枪的重量补一刀。player.gd 在 _update_stamina() 里乘上它。
 func stamina_regen_mult() -> float:
-	return clampf(1.0 - plate_overweight() * STAMINA_REGEN_PENALTY_PER_KG, MIN_STAMINA_REGEN, 1.0)
+	var mult := 1.0 - overweight() * STAMINA_REGEN_PENALTY_PER_KG
+	mult -= maxf(0.0, weapon_weight() - WEAPON_REGEN_FREE_KG) * WEAPON_REGEN_PENALTY_PER_KG
+	return clampf(mult, MIN_STAMINA_REGEN, 1.0)
+
+
+## 体力上限倍率：负重主要压这里的中档惩罚，最多压到六成。
+func stamina_cap_mult() -> float:
+	return clampf(1.0 - overweight() * STAMINA_CAP_PENALTY_PER_KG, MIN_STAMINA_CAP, 1.0)
+
+
+## 负重走路每秒流失的体力（0 = 轻装，走路不消耗）。player.gd 在 _update_stamina() 里按帧扣。
+func walk_drain_per_sec() -> float:
+	return maxf(0.0, overweight() - WALK_DRAIN_FREE_KG) * WALK_DRAIN_PER_KG
 
 
 ## 携带物让人机功效下降的比例（0 = 没扣，0.45 = 扣到底）。
