@@ -7,14 +7,14 @@ extends CanvasLayer
 ## 贴图交给 GearHoldView 的测距仪目镜屏。准星、测距读数、测距读条全都画在
 ## 这块画中画里，所以永远跟目镜屏幕对齐。
 ##
-## 倍率 2/4/8 可用滚轮切换；按右键手持测距仪时生效。
+## 倍率 4/8/16 可用滚轮切换，默认 8 倍；按右键手持测距仪时生效。
 
 const VIEW_SIZE := Vector2i(1024, 768)
 const RED := Color(1.0, 0.28, 0.22, 1.0)
-const ZOOM_LEVELS := [2.0, 4.0, 8.0]
+const ZOOM_LEVELS := [4.0, 8.0, 16.0]
 
 var player: Player = null
-var zoom := 4.0
+var zoom := 8.0
 
 var _active := false
 var _viewport: SubViewport
@@ -91,7 +91,7 @@ func is_active() -> bool:
 	return _active
 
 
-## 滚轮换倍率：上滚拉近，下滚放远，到 2/8 两端就停住。
+## 滚轮换倍率：上滚拉近，下滚放远，到 4/16 两端就停住。
 func _input(event: InputEvent) -> void:
 	if not _active:
 		return

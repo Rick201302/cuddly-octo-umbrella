@@ -1,6 +1,6 @@
 extends Node
 
-## 一次性自检：盾牌尺寸/贴近镜头、测距仪画中画、2/4/8 倍率、3 秒测距读条与打断。
+## 一次性自检：盾牌尺寸/贴近镜头、测距仪画中画、4/8/16 倍率、3 秒测距读条（必须按住）与打断。
 ## 用法: godot --path . res://dev/rangefinder_measure_check.tscn
 
 const MAIN_SCENE := "res://scenes/main.tscn"
@@ -44,7 +44,9 @@ func _ready() -> void:
 	await _check_equipped()
 	await _check_measure_interrupts()
 	await _check_measure_completes()
+	_check_failure_is_silent()
 
+	Input.action_release("fire")
 	Input.action_release("aim")
 	print("RANGEFINDER: 失败=%d" % _fail)
 	get_tree().quit(0 if _fail == 0 else 1)
@@ -71,17 +73,18 @@ func _check_geometry() -> void:
 	_check("测距仪抬起位置在眼前", absf(GearHoldView.RF_ADS_POS.z) < absf(GearHoldView.RF_REST_POS.z))
 
 
-## 倍率表就是 2 / 4 / 8，滚轮到两端停住。
+## 倍率表就是 4 / 8 / 16（整体调大一档），滚轮到两端停住。
 func _check_zoom_table() -> void:
-	_check("倍率档位 2/4/8", RangefinderScope.ZOOM_LEVELS == [2.0, 4.0, 8.0])
+	_check("倍率档位 4/8/16", RangefinderScope.ZOOM_LEVELS == [4.0, 8.0, 16.0])
 	var scope := RangefinderScope.new()
-	scope.zoom = 4.0
-	_check("上滚拉近到 8", _close(scope.step_zoom(1), 8.0))
-	_check("8 倍再上滚仍停 8", _close(scope.step_zoom(1), 8.0))
-	_check("下滚回到 4", _close(scope.step_zoom(-1), 4.0))
-	_check("再下滚到 2", _close(scope.step_zoom(-1), 2.0))
-	_check("2 倍再下滚仍停 2", _close(scope.step_zoom(-1), 2.0))
+	scope.zoom = 8.0
+	_check("上滚拉近到 16", _close(scope.step_zoom(1), 16.0))
+	_check("16 倍再上滚仍停 16", _close(scope.step_zoom(1), 16.0))
+	_check("下滚回到 8", _close(scope.step_zoom(-1), 8.0))
+	_check("再下滚到 4", _close(scope.step_zoom(-1), 4.0))
+	_check("4 倍再下滚仍停 4", _close(scope.step_zoom(-1), 4.0))
 	scope.free()
+	_check("测距仪模型放大系数 1.35", _close(Player.RF_VIEW_SCALE, 1.35))
 
 
 ## 拿着道具时右键不该开镜；断线钳有自己的模型；测距仪模型留了替换接口。
@@ -109,7 +112,7 @@ func _check_gear_ads_and_models() -> void:
 	_check("屏面尺寸对外可查", _close(GearHoldView.RF_SCREEN_SIZE.x, 0.15))
 
 
-## 拿起测距仪、右键抬起：模型出现、屏面接上画中画、视野进入 4 倍。
+## 拿起测距仪、右键抬起：模型出现、屏面接上画中画、视野进入 8 倍。
 func _check_equipped() -> void:
 	_prepare("laser_rangefinder")
 	_player.equipment.equip("laser_rangefinder")
@@ -131,18 +134,21 @@ func _check_equipped() -> void:
 	_check("画中画相机剔除了枪模与测距仪机身",
 			(cam.cull_mask & (1 << 2)) == 0 and (cam.cull_mask & (1 << 1)) == 0)
 	_check("画中画视场是主相机除以倍率",
-			_close(cam.fov, clampf(float(GameState.fov_setting) / 4.0, 1.2, 60.0)))
-	_check("默认 4 倍", _close(scope.zoom, 4.0))
+			_close(cam.fov, clampf(float(GameState.fov_setting) / 8.0, 1.2, 60.0)))
+	_check("默认 8 倍", _close(scope.zoom, 8.0))
 	var ev := InputEventMouseButton.new()
 	ev.button_index = MOUSE_BUTTON_WHEEL_UP
 	ev.pressed = true
 	scope._input(ev)
-	_check("滚轮上滚到 8 倍", _close(scope.zoom, 8.0))
+	_check("滚轮上滚到 16 倍", _close(scope.zoom, 16.0))
+	_check("模型整体被放大", _close(gear.get("_rf").scale.x, Player.RF_VIEW_SCALE))
 
 
 ## 3 秒读条：中途不发力，移动与受击都打断，且打断后不产生读数。
 func _check_measure_interrupts() -> void:
 	var equip = _player.equipment
+	# 真按住左键：玩家每帧看到 fire 没按下就会 release_use()，不按住会被立刻取消。
+	Input.action_press("fire")
 	_check("左键开始读条", bool(equip.start_measure().get("started", false)))
 	_check("刚开始读条 0%", _close(equip.measure_progress(), 0.0))
 	await get_tree().create_timer(0.9).timeout
@@ -168,10 +174,37 @@ func _check_measure_interrupts() -> void:
 			String((equip.state().get("last_measure", {}) as Dictionary).get("reason", "")) == "hit")
 	_check("受击打断后进度归零", _close(equip.measure_progress(), 0.0))
 
+	# 必须一直按住：松手就断，读数攒不满。
+	_check("松开左键后可以重新开始", bool(equip.start_measure().get("started", false)))
+	await get_tree().create_timer(0.3).timeout
+	Input.action_release("fire")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("松手打断读条", not equip.is_measuring())
+	_check("松手打断原因 released",
+			String((equip.state().get("last_measure", {}) as Dictionary).get("reason", "")) == "released")
+	_check("松手后进度归零", _close(equip.measure_progress(), 0.0))
+	_check("松手打断没出读数",
+			not bool((equip.state().get("last_measure", {}) as Dictionary).get("ok", false)))
+
+
+## 测距失败一律不给文字：HUD 不许再弹"测距失败：…"，读数只在镜内。
+func _check_failure_is_silent() -> void:
+	var f := FileAccess.open("res://scripts/ui/hud.gd", FileAccess.READ)
+	_check("能读到 hud.gd", f != null)
+	if f == null:
+		return
+	var src := f.get_as_text()
+	f.close()
+	_check("HUD 不再提示测距失败", not src.contains("测距失败"))
+	_check("HUD 仍按结果去重", src.contains("_last_measure_shown"))
+
 
 ## 站定 3 秒才真正打出激光，读数就在画中画里显示。
 func _check_measure_completes() -> void:
 	var equip = _player.equipment
+	# 再来一次：按住左键，站定不动攒满 3 秒。
+	Input.action_press("fire")
 	_check("第三次开始读条", bool(equip.start_measure().get("started", false)))
 	await get_tree().create_timer(2.6).timeout
 	_check("2.6 秒还没出读数", equip.is_measuring())

@@ -328,6 +328,9 @@ var weapon: WeaponController
 ## 界面层只读它们的 state()/can_place()，输入入口在 _unhandled_input 里分发。
 var equipment: EquipmentController
 var deployer: DeployController
+## 测距仪模型的整体放大系数：机身太小在视野里只剩一个黑方块，
+## 放大 1.35 倍后目镜屏和机身轮廓都清楚，取景画面也跟着变大。
+const RF_VIEW_SCALE := 1.35
 ## 第一人称手持道具模型（举盾时挡在镜头前）。
 var _gear_view: GearHoldView
 ## 测距仪画中画瞄准镜。
@@ -1665,6 +1668,10 @@ func _update_gear_view() -> void:
 	var ranger_ads := mouse_ready and equipment.can_ads() and Input.is_action_pressed("aim")
 	if _gear_view != null and is_instance_valid(_gear_view):
 		_gear_view.update_from(state, equipment.shield_raise(), ranger_ads)
+		# 模型可以由别的模块整体替换，所以每帧把缩放补上（换模型后仍是同一个大小）。
+		var rf_model := _gear_view.rangefinder_model()
+		if rf_model != null and is_instance_valid(rf_model):
+			rf_model.scale = Vector3.ONE * RF_VIEW_SCALE
 		if _ranger_scope != null and is_instance_valid(_ranger_scope):
 			_gear_view.set_rangefinder_feed(_ranger_scope.feed_texture())
 		if weapon != null and is_instance_valid(weapon):

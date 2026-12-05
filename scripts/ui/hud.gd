@@ -1148,13 +1148,10 @@ func _collect_deploy_state(check: Dictionary) -> Dictionary:
 	return data
 
 
-## 报一次测距结果：成功只记状态（读数显示在测距镜里），失败给一条中文原因。
+## 报一次测距结果：只记状态。成功读数在测距镜里，失败（挡住/超距/松手打断）
+## 一律静默——玩家要的是"按住就有数"，不该被一行失败原因打断视线。
 func _show_measure(measure: Dictionary) -> void:
 	_last_measure_shown = measure.duplicate(true)
-	if bool(measure.get("ok", false)):
-		return
-	_note("测距失败：%s" % GearPanelScript.measure_reason(
-			String(measure.get("reason", ""))), 2.6)
 
 
 ## 轮询后端存下来的测距结果：玩家那边先测到时，这里补一条提示。

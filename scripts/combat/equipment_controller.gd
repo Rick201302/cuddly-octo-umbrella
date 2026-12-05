@@ -110,13 +110,16 @@ func press_use() -> void:
 			start_measure()
 
 
-## 左键松开：盾牌放下 / 断线钳松手取消（剪到一半不保留进度）。
+## 左键松开：盾牌放下 / 断线钳松手取消（剪到一半不保留进度）/
+## 测距仪松手即断——读数必须"按住不放"才攒得满，避免点一下就自动测完。
 func release_use() -> void:
 	match current_id:
 		"ballistic_shield":
 			shield_up = false
 		"bolt_cutter":
 			cancel_cut()
+		"laser_rangefinder":
+			interrupt_measure("released")
 
 
 ## 只有激光测距仪能进瞄准镜（用户要求，其它道具不行）。
@@ -219,8 +222,8 @@ func shield_crack_stage() -> int:
 # ================================================================ 测距仪
 
 ## 射线测距：不穿墙，打不到就返回 ok=false + reason，界面层必须给反馈。
-## 左键按下：开始 3 秒测距读条。中途松手不取消（用户要的是"按住视线稳定"），
-## 移动/被打断才取消。
+## 左键按住：开始 3 秒测距读条，期间必须一直按住（松手见 release_use）；
+## 移动/受击/换手同样会打断。
 func start_measure() -> Dictionary:
 	if current_id != "laser_rangefinder":
 		return {"ok": false, "reason": "not_holding"}
