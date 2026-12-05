@@ -6,6 +6,8 @@ extends Node
 const Recoil := preload("res://scripts/weapons/recoil_model.gd")
 
 
+var failures := 0
+
 func _ready() -> void:
 	# 新关卡出生点就在开放街道上，敌人 2.5 秒内就能开火；
 	# 必须在主场景加载前开无敌，否则后续武器测试会对着尸体跑。
@@ -20,22 +22,22 @@ func _ready() -> void:
 	add_child(main)
 	await get_tree().create_timer(2.5).timeout
 
-	var failures := 0
+
 
 	# L 键动作必须在 InputMap 里，暂停菜单才能重绑。
 	if not InputMap.has_action("toggle_light"):
 		push_error("SMOKE: 缺少 toggle_light 输入动作")
-		failures += 1
+		_fail()
 	elif not InputMap.has_action("heal"):
 		print("SMOKE: 手电/激光输入动作 OK（heal 已移除）")
 
 	var level = main.get_node_or_null("Level")
 	if level == null:
 		push_error("SMOKE: 缺少 Level 节点")
-		failures += 1
+		_fail()
 	elif level.navigation_mesh == null or level.navigation_mesh.get_polygon_count() == 0:
 		push_error("SMOKE: 导航网格为空")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 导航多边形=%d 顶点=%d 掩体点=%d" % [
 			level.navigation_mesh.get_polygon_count(),
@@ -44,7 +46,7 @@ func _ready() -> void:
 		])
 		if level.play_bounds.size.x < 129.0 or level.play_bounds.size.y < 179.0:
 			push_error("SMOKE: 地图没有扩到 130×180")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 地图尺寸 %.0f×%.0f OK" % [
 				level.play_bounds.size.x, level.play_bounds.size.y])
@@ -54,19 +56,19 @@ func _ready() -> void:
 			nearest_spawn = minf(nearest_spawn, p.distance_to(level.player_spawn))
 		if nearest_spawn < 44.9:
 			push_error("SMOKE: 敌人出生点离玩家太近 (%.1f 米)" % nearest_spawn)
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 敌人出生最近 %.1f 米 OK" % nearest_spawn)
 
 	var squad = main.get_node_or_null("Squad")
 	if squad == null:
 		push_error("SMOKE: 缺少 Squad 节点")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 敌人=%d 存活=%d" % [squad.total_count(), squad.alive_count()])
 		if squad.total_count() == 0:
 			push_error("SMOKE: 没有生成敌人")
-			failures += 1
+			_fail()
 
 		var kinds := {}
 		for e in squad.enemies:
@@ -74,15 +76,15 @@ func _ready() -> void:
 		print("SMOKE: 兵种=%s" % str(kinds))
 		if kinds.size() < 5:
 			push_error("SMOKE: 兵种不足 (%d)" % kinds.size())
-			failures += 1
+			_fail()
 		if commander_missing(squad):
 			push_error("SMOKE: 指挥官缺失或指挥链未激活")
-			failures += 1
+			_fail()
 
 	var player = main.get_node_or_null("Player")
 	if player == null:
 		push_error("SMOKE: 缺少 Player 节点")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 玩家位置=%s" % str(player.global_position))
 		# 冒烟里玩家会被反复打伤；关掉随机倒地，否则 35% 概率会把血量断言搅成随机失败。
@@ -96,31 +98,31 @@ func _ready() -> void:
 		Input.action_release("move_right")
 		if player.global_position.y < 0.18:
 			push_error("SMOKE: 小台阶无法自动登上 (y=%.2f)" % player.global_position.y)
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 路缘自动登步 OK (y=%.2f)" % player.global_position.y)
 		player.global_position = level.player_spawn
 		if player.weapon == null or player.weapon.defs.size() != 3:
 			push_error("SMOKE: 武器未初始化")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 武器=%d 当前=%s" % [player.weapon.defs.size(), player.weapon.def.display_name])
 
 	var sfx = get_node_or_null("/root/Sfx")
 	if sfx == null:
 		push_error("SMOKE: 缺少 Sfx autoload")
-		failures += 1
+		_fail()
 	elif sfx._streams.size() < 8:
 		push_error("SMOKE: 音效生成不足 (%d)" % sfx._streams.size())
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 合成音效=%d 实录音效组=%d" % [sfx._streams.size(), sfx._real.size()])
 		if not sfx._real.has("rifle"):
 			push_error("SMOKE: 实录音效未加载")
-			failures += 1
+			_fail()
 		if not sfx._real.has("breath_heavy") or not sfx._real.has("whiz"):
 			push_error("SMOKE: 真实喘气/子弹掠空音效未加载")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 真实喘气/子弹掠空音效 OK")
 
@@ -136,7 +138,7 @@ func _ready() -> void:
 		and Loadout.block_chance(pvp_loadout.level_for("torso"), "ammo_9mm_fmj") > 0.8
 	if not pvp_armor_ok:
 		push_error("SMOKE: PVP 粗部位没有命中插板/头盔")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: PVP 躯干/头部护甲判定 OK")
 
@@ -159,7 +161,7 @@ func _ready() -> void:
 	if not dura_ok:
 		push_error("SMOKE: 插板材质耐久特化异常 (陶瓷=%.0f 钢=%.0f)" % [
 			dura_lo.plate_hp("chest"), steel_lo.plate_hp("chest")])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 插板材质耐久特化 OK (陶瓷碎 / 钢 %.0f)" % steel_lo.plate_hp("chest"))
 
@@ -178,7 +180,7 @@ func _ready() -> void:
 		push_error("SMOKE: 分部位插板容量/覆盖异常 (胸%d 腹%d 背%s)" % [
 			part_lo.part_count("chest"), part_lo.part_count("abdomen"),
 			str(part_lo.covers("back"))])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 分部位插板容量与覆盖 OK (胸 4 / 腹 2)")
 
@@ -201,7 +203,7 @@ func _ready() -> void:
 	if not stack_ok:
 		push_error("SMOKE: 叠板耐久/重量异常 (挡弹 %d 次 / 负重 %.1f→%.1f)" % [
 			hits, light_weight, stack_lo.total_weight()])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 叠板耐久与负重 OK (4 块胸板挡 12 发 / %.1fkg)" % stack_lo.total_weight())
 
@@ -214,7 +216,7 @@ func _ready() -> void:
 	var mask_ok: bool = mask_lo.covers("face") and mask_lo.mask_crack_stage() == 2
 	if not mask_ok:
 		push_error("SMOKE: 面罩挡弹/裂痕错误 (stage=%d)" % mask_lo.mask_crack_stage())
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 面罩挡弹与 2 级裂痕 OK")
 
@@ -223,16 +225,16 @@ func _ready() -> void:
 	var block_ap: float = Loadout.block_chance(2, "ap")
 	if absf(block_fmj - 0.5) > 0.01:
 		push_error("SMOKE: 2 级甲 vs 普通弹挡弹率错误 (%f)" % block_fmj)
-		failures += 1
+		_fail()
 	elif block_ap >= block_fmj:
 		push_error("SMOKE: 穿甲弹未降低挡弹率")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 护甲挡弹 OK (普通 %d%% / 穿甲 %d%%)" % [int(block_fmj * 100), int(block_ap * 100)])
 
 	if Loadout.ammo_damage_mult("hp") <= 1.0:
 		push_error("SMOKE: 达姆弹伤害倍率错误")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 弹药倍率 OK (达姆 %.1fx)" % Loadout.ammo_damage_mult("hp"))
 
@@ -249,7 +251,7 @@ func _ready() -> void:
 			push_error("SMOKE: 霰弹枪逐发装填异常 (ammo=%d reloading=%s)" % [
 				player.weapon.ammo, str(player.weapon.reloading)
 			])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 霰弹枪逐发装填 OK (按一次 +1 发)")
 
@@ -265,7 +267,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 霰弹备弹丢弃/拾回异常 (before=%d dropped=%d)" % [
 				shell_before, int(shell_drop.get("count", 0))])
-			failures += 1
+			_fail()
 		player.weapon.switch_to(0)
 
 	# 霰弹枪不能再额外带散装弹药：备弹只由部署台“备弹”挡位决定。
@@ -279,7 +281,7 @@ func _ready() -> void:
 		print("SMOKE: 霰弹不额外带散装弹 OK (步枪上限 %d 发)" % rifle_loose)
 	else:
 		push_error("SMOKE: 霰弹散装弹上限异常 (霰弹=%d 步枪=%d)" % [shell_loose, rifle_loose])
-		failures += 1
+		_fail()
 
 	# 弹匣：换弹是整匣替换并保留旧匣余弹；背包里能把散弹装入/取出弹匣。
 	if player and player.weapon and not player.weapon.mags.is_empty():
@@ -309,7 +311,7 @@ func _ready() -> void:
 		if not swap_ok or not io_ok:
 			push_error("SMOKE: 弹匣系统异常 (swap=%s io=%s loaded=%d unloaded=%d loose %d->%d)" % [
 				str(swap_ok), str(io_ok), loaded_rounds, unloaded, loose_before, loose_after])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 弹匣换弹与装卸 OK")
 
@@ -332,7 +334,7 @@ func _ready() -> void:
 			push_error("SMOKE: 弹匣存档往返异常 (restored=%s loaded=%d ammo=%d/%d mags=%d/%d)" % [
 				str(restored), loaded_back, w.ammo, snapshot_rounds,
 				w.mags.size(), snapshot_mags])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 弹匣存档往返 OK")
 
@@ -342,7 +344,7 @@ func _ready() -> void:
 		SaveSystem._apply({"magazines": saved_for_apply})
 		if w.ammo != snapshot_rounds:
 			push_error("SMOKE: 读档未恢复弹匣 (ammo=%d 期望 %d)" % [w.ammo, snapshot_rounds])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 读档恢复弹匣 OK")
 
@@ -351,7 +353,7 @@ func _ready() -> void:
 		GameState.clear_loose_ammo()
 		if GameState.item_count(ammo_id) != 0:
 			push_error("SMOKE: 散装弹清理失败 (剩余 %d)" % GameState.item_count(ammo_id))
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 部署清理散装弹 OK")
 
@@ -359,14 +361,14 @@ func _ready() -> void:
 	if player and player.weapon and player.weapon.def.automatic:
 		if not InputMap.has_action("fire_mode"):
 			push_error("SMOKE: 缺少 fire_mode 输入动作")
-			failures += 1
+			_fail()
 		var rebind_ok := false
 		for entry in PauseMenu.REBINDABLE:
 			if String(entry[0]) == "fire_mode":
 				rebind_ok = true
 		if not rebind_ok:
 			push_error("SMOKE: 暂停菜单按键设置里缺少射击模式")
-			failures += 1
+			_fail()
 		var mode_before: String = player.weapon.fire_mode
 		player.weapon.toggle_fire_mode()
 		var mode_ok: bool = player.weapon.fire_mode != mode_before \
@@ -377,7 +379,7 @@ func _ready() -> void:
 		if not mode_ok:
 			push_error("SMOKE: 射击模式切换异常 (%s -> %s)" % [
 				mode_before, player.weapon.fire_mode])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 射击模式切换 OK")
 
@@ -386,7 +388,7 @@ func _ready() -> void:
 	var m14 := WeaponDefs.by_id("dmr")
 	if aw50 == null or m14 == null or Items.ammo_def(aw50.ammo_id).is_empty():
 		push_error("SMOKE: AW50/MK14 武器或弹种数据缺失")
-		failures += 1
+		_fail()
 	else:
 		var aw50_damage: float = Items.caliber_damage(aw50.caliber_id) \
 			* Loadout.ammo_damage_mult(aw50.ammo_id) * aw50.damage_scale
@@ -397,7 +399,7 @@ func _ready() -> void:
 				or m14.display_name != "MK14":
 			push_error("SMOKE: AW50/MK14 数值错误 (名字=%s 弹=%s %.1f 伤害 / MK14 %d 发)" % [
 				aw50.display_name, ammo_name, aw50_damage, m14.mag_size])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: AW50 12.99mm / 175 伤害、12.99标准弹、MK14 20 发 OK")
 
@@ -407,7 +409,7 @@ func _ready() -> void:
 	if not caliber_ok:
 		push_error("SMOKE: 口径基础伤害错误 (556=%.1f 127x99=%.1f)" % [
 			Items.caliber_damage("556"), Items.caliber_damage("127x99")])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 口径基础伤害 OK (5.56=45 / 12.99=175)")
 
@@ -424,7 +426,7 @@ func _ready() -> void:
 			smg.fire_interval if smg != null else -1.0,
 			m14.fire_interval if m14 != null else -1.0,
 			str(m14.automatic) if m14 != null else "null"])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: M14 可连发 / 射速表 OK")
 
@@ -434,7 +436,7 @@ func _ready() -> void:
 	if m14 == null or m14_pitch < 3.0 or m14_pitch > 4.5 or m14.price < 6200:
 		push_error("SMOKE: M14 数值错误 (抬枪=%.2f° price=%d)" % [
 			m14_pitch, m14.price if m14 != null else -1])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: M14 抬枪 %.2f° / 价格 ¥%d OK" % [m14_pitch, m14.price])
 
@@ -450,7 +452,7 @@ func _ready() -> void:
 			fal.damage if fal != null else -1.0, fal_pitch,
 			fal.price if fal != null else -1,
 			fal.mag_size if fal != null else -1])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: FN FAL 数值 OK (伤害 %.0f / 抬枪 %.2f° / 20 发 / ¥%d)" % [
 			fal.damage, fal_pitch, fal.price])
@@ -460,7 +462,7 @@ func _ready() -> void:
 		var fal_model := WeaponModel.build(fal)
 		if fal_model == null or fal_model.get_node_or_null("Muzzle") == null:
 			push_error("SMOKE: FN FAL 模型构建失败")
-			failures += 1
+			_fail()
 		else:
 			fal_model.free()
 			print("SMOKE: FN FAL 模型 OK")
@@ -487,7 +489,7 @@ func _ready() -> void:
 		if not mag_ok:
 			push_error("SMOKE: 弹匣容量错误 (M4A1 %s MK14 %s)" % [
 				str(m4_caps), str(dmr_caps)])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 弹匣容量 OK (M4A1 30/20/35/45/60, MK14 20/10/25/30/40)")
 
@@ -507,7 +509,7 @@ func _ready() -> void:
 	if not mag_rule_ok or not shotgun_force_ok:
 		push_error("SMOKE: 配件枪型兼容错误 (rule=%s force=%s)" % [
 			str(mag_rule_ok), str(shotgun_force_ok)])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 配件枪型兼容 OK (霰弹枪无 mag / 栓动无扩容)")
 
@@ -525,7 +527,7 @@ func _ready() -> void:
 	GameState.ammo_per_slot = saved_slot_ammo
 	if shotgun_reserve != 56:
 		push_error("SMOKE: 霰弹枪备弹错误 (8 挡 = %d 发)" % shotgun_reserve)
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 霰弹枪 8 挡备弹 OK (56 发)")
 
@@ -548,7 +550,7 @@ func _ready() -> void:
 	if not fee_ok:
 		push_error("SMOKE: 部署费显示不一致 (M4A1 整备 %d, M14 差额 %d / 显示 %d)" % [
 			ar_fee, fee_diff, dmr_fee])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 部署费显示口径 OK (M4A1 ¥%d / M14 ¥%d)" % [ar_fee, dmr_fee])
 
@@ -566,7 +568,7 @@ func _ready() -> void:
 	GameState.equip_attachment("ar15", "barrel", "barrel_std")
 	if not barrel_ok:
 		push_error("SMOKE: 枪管配件无法购买/装备")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 枪管配件购买与装备 OK")
 
@@ -582,7 +584,7 @@ func _ready() -> void:
 	])
 	if plan.size() != 2 or plan[0].name != "seek_cover" or plan[1].name != "attack":
 		push_error("SMOKE: GOAP 规划结果错误")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: GOAP 规划 OK (%s -> %s)" % [plan[0].name, plan[1].name])
 
@@ -593,7 +595,7 @@ func _ready() -> void:
 		probe.take_hit(10.0, "head")
 		if absf((hp_before - probe.health) - 25.0) > 0.1:
 			push_error("SMOKE: 头部伤害倍率错误")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 部位伤害 OK (头部 %.0f)" % (hp_before - probe.health))
 
@@ -602,7 +604,7 @@ func _ready() -> void:
 		probe.take_hit(10.0, "legs")
 		if probe.limb_leg >= probe.LIMB_MAX:
 			push_error("SMOKE: 腿部伤害未扣掣肢血")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 腿部伤害扣掣肢血 OK (%.1f)" % probe.limb_leg)
 		probe.limb_leg = probe.LIMB_MAX
@@ -620,7 +622,7 @@ func _ready() -> void:
 		if not delayed_ok or player.health <= hp_hurt:
 			push_error("SMOKE: 医疗条/结算异常 (started=%s hp %.0f -> %.0f)" % [
 				str(started), hp_hurt, player.health])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 医疗走条后结算 OK (hp %.0f -> %.0f)" % [hp_hurt, player.health])
 
@@ -638,7 +640,7 @@ func _ready() -> void:
 		player.interrupt_healing()
 		if not interrupted_ok:
 			push_error("SMOKE: 受击没有打断治疗")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 受击打断治疗 OK")
 		player.health = hp_before_heal
@@ -646,7 +648,7 @@ func _ready() -> void:
 	# 医疗现在只能走 TAB 背包：H 菜单必须移除，背包点击必须能用药。
 	if main.get_node_or_null("MedicalMenu") != null:
 		push_error("SMOKE: H 医疗菜单仍然存在")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: H 医疗菜单已移除 OK")
 	if player:
@@ -656,7 +658,7 @@ func _ready() -> void:
 		InventoryUI.close()
 		if inventory_paused:
 			push_error("SMOKE: 打开背包仍然暂停游戏")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 背包打开不暂停 OK")
 
@@ -667,7 +669,7 @@ func _ready() -> void:
 		var delayed_heal_ok: bool = player.healing and is_equal_approx(player.health, 80.0)
 		if not delayed_heal_ok:
 			push_error("SMOKE: 背包点击医疗物品没有开条或提前结算")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 背包点击医疗物品 OK")
 		player.interrupt_healing()
@@ -690,7 +692,7 @@ func _ready() -> void:
 		if not med_stock_ok:
 			push_error("SMOKE: 医疗库存扣除时机错误 (start=%s 开始后=%d 打断后=%d 完成=%d)" % [
 				str(med_started), med_after_start, med_after_interrupt, med_after_finish])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 医疗品打断保留 / 完成扣除 OK")
 	GameState.deployed_medical["medkit"] = 0
@@ -701,7 +703,7 @@ func _ready() -> void:
 	if med_unit <= 0 or cost_with_med - cost_no_med != med_unit * 2:
 		push_error("SMOKE: 医疗物资没有计入部署费 (unit=%d diff=%d)" % [
 			med_unit, cost_with_med - cost_no_med])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 医疗物资部署计费 OK (急救包 ¥%d/个)" % med_unit)
 
@@ -714,7 +716,7 @@ func _ready() -> void:
 		and float(bandage.get("bleed_stop_ratio", 1.0)) < 1.0
 	if not hemo_ok:
 		push_error("SMOKE: 止血粉/绷带数据错误")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 止血粉 OK (%.1f 秒全止 / 绷带部分止血)" % float(hemo.get("use_time", 0.0)))
 
@@ -734,7 +736,7 @@ func _ready() -> void:
 		if not bleed_ok:
 			push_error("SMOKE: 失血没有按血容量结算 (blood=%.0f hp=%.0f)" % [
 				player.blood, player.health])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 隐藏血容量失血 OK (%.0f cc/秒)" % player.BLEED_BLOOD_PER_SEC)
 
@@ -764,7 +766,7 @@ func _ready() -> void:
 		if not adr_ok or not adr_free_ok or not adr_crash_ok:
 			push_error("SMOKE: 肾上腺素异常 (used=%s remain=%.1f free=%s crash=%s)" % [
 				str(adr_used), adr_remain, str(adr_free_ok), str(adr_crash_ok)])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 肾上腺素 OK (15 秒加速 / 免体力 / 结束清空)")
 
@@ -781,7 +783,7 @@ func _ready() -> void:
 		player.suppression = 0.0
 		if not press_ok or not decay_ok:
 			push_error("SMOKE: 玩家压制累积/衰减异常")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 玩家压制 OK")
 
@@ -808,7 +810,7 @@ func _ready() -> void:
 			if not ai_press_ok or not under_fire_ok:
 				push_error("SMOKE: AI 压制没有触发撤退 (suppress=%.0f retreat=%.2f)" % [
 					captured_suppress, captured_retreat])
-				failures += 1
+				_fail()
 			else:
 				print("SMOKE: AI 压制撤退 OK")
 
@@ -822,21 +824,21 @@ func _ready() -> void:
 		if not is_equal_approx(player.stamina, stamina_before):
 			push_error("SMOKE: 走路体力应当不变 (%.1f -> %.1f)" % [
 				stamina_before, player.stamina])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 走路不消耗体力 OK")
 		player.stamina = 60.0
 		player._update_stamina(1.0, true)
 		if player.stamina >= 59.0:
 			push_error("SMOKE: 冲刺没有消耗体力 (%.1f)" % player.stamina)
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 冲刺消耗体力 OK (60.0 -> %.1f)" % player.stamina)
 		player.stamina = 5.0
 		player._update_stamina(1.0, true)
 		if player.stamina > 0.0:
 			push_error("SMOKE: 冲刺没有一路消耗到 0 (%.1f)" % player.stamina)
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 冲刺可消耗到 0 OK")
 		player.velocity = Vector3.ZERO
@@ -845,7 +847,7 @@ func _ready() -> void:
 		player._update_stamina(1.0, false)
 		if player.stamina <= 60.0:
 			push_error("SMOKE: 站定没有回复体力")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 站定回复体力 OK (60.0 -> %.1f)" % player.stamina)
 
@@ -856,7 +858,7 @@ func _ready() -> void:
 	if not smoke_blocked or smoke_density < 0.9:
 		push_error("SMOKE: 烟幕判定异常 (blocked=%s density=%.2f)" % [
 			str(smoke_blocked), smoke_density])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 烟幕遮断 OK (density=%.2f)" % smoke_density)
 
@@ -873,7 +875,7 @@ func _ready() -> void:
 	if deploy_cost <= 0 or not paid or GameState.credits != credits_before - deploy_cost:
 		push_error("SMOKE: 部署费没有正确扣除 (cost=%d before=%d after=%d)" % [
 			deploy_cost, credits_before, GameState.credits])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 部署扣费 OK (花费 %d)" % deploy_cost)
 
@@ -897,7 +899,7 @@ func _ready() -> void:
 		if not blocked or not unchanged:
 			push_error("SMOKE: 资金不足仍能部署 (blocked=%s unchanged=%s)" % [
 				str(blocked), str(unchanged)])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 资金不足无法部署 OK")
 
@@ -909,7 +911,7 @@ func _ready() -> void:
 		flash_probe.blinded = 0.0
 		if not blind_ok:
 			push_error("SMOKE: 闪光致盲没有生效")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 闪光致盲 OK")
 
@@ -933,7 +935,7 @@ func _ready() -> void:
 			if not hazard_ok or not flee_ok:
 				push_error("SMOKE: AI 没有对手雷反应 (hazard=%s flee=%s)" % [
 					str(hazard_ok), str(flee_ok)])
-				failures += 1
+				_fail()
 			else:
 				print("SMOKE: AI 手雷规避 OK")
 
@@ -944,7 +946,7 @@ func _ready() -> void:
 		react.take_hit(0.0, "chest")
 		if react.state == 0:
 			push_error("SMOKE: 中弹后仍停留在巡逻状态")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 中弹即脱离巡逻 OK (state=%d)" % react.state)
 
@@ -969,13 +971,13 @@ func _ready() -> void:
 			await get_tree().create_timer(gunner._reload_duration + 0.4).timeout
 			if not reload_ok:
 				push_error("SMOKE: 人机打空弹匣没有换弹")
-				failures += 1
+				_fail()
 			elif gunner.ammo <= 0:
 				push_error("SMOKE: 人机换弹后弹匣仍为空")
-				failures += 1
+				_fail()
 			elif not support_ok:
 				push_error("SMOKE: 换弹时没有队友被指派掩护")
-				failures += 1
+				_fail()
 			else:
 				print("SMOKE: 人机换弹与掩护 OK (弹匣 %d)" % gunner.ammo)
 
@@ -993,7 +995,7 @@ func _ready() -> void:
 			or GameState.credits != credits_before_device - GameState.device_price("thermal"):
 		push_error("SMOKE: 热成像购买失败 (owned=%s credits=%d)" % [
 			str(GameState.device_owned("thermal")), GameState.credits])
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 设备购买 OK (热成像 ¥%d)" % GameState.device_price("thermal"))
 	GameState.unlock_all = saved_unlock_all
@@ -1003,13 +1005,13 @@ func _ready() -> void:
 	var preset_weapons := {"large1": "akm", "large2": "m24", "sidearm": "glock"}
 	if not GameState.save_loadout_preset(preset_weapons):
 		push_error("SMOKE: 配装保存失败")
-		failures += 1
+		_fail()
 	else:
 		var loaded := GameState.load_loadout_preset()
 		if String(loaded.get("large1", "")) != "akm" \
 				or String(loaded.get("large2", "")) != "m24":
 			push_error("SMOKE: 配装读取结果错误")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 配装保存读取 OK")
 
@@ -1029,7 +1031,7 @@ func _ready() -> void:
 	GameState.delete_loadout_preset("冒烟甲")
 	if not named_ok:
 		push_error("SMOKE: 多套命名配装保存/读取/删除失败")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 多套命名配装 OK")
 
@@ -1039,7 +1041,7 @@ func _ready() -> void:
 	var debug_console = main.get_node_or_null("DebugConsole")
 	if test_mode == null and debug_console == null:
 		push_error("SMOKE: 缺少调试图层")
-		failures += 1
+		_fail()
 	elif test_mode == null:
 		print("SMOKE: 调试图层 OK (调试终端，无靶子生成)")
 	else:
@@ -1048,14 +1050,14 @@ func _ready() -> void:
 		var dummies := get_tree().get_nodes_in_group("target_dummies").size()
 		if dummies != 5:
 			push_error("SMOKE: 靶子生成数量错误 (%d)" % dummies)
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 测试模式 OK (靶子 %d)" % dummies)
 
 	var pause_menu = main.get_node_or_null("PauseMenu")
 	if pause_menu == null:
 		push_error("SMOKE: 缺少暂停菜单")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 暂停菜单 OK")
 
@@ -1074,7 +1076,7 @@ func _ready() -> void:
 				break
 		if player.grenades != grenades_before - 1 or not found_grenade:
 			push_error("SMOKE: 手雷投掷失败")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 手雷投掷 OK")
 
@@ -1096,7 +1098,7 @@ func _ready() -> void:
 		if not impact_found or not hud_ok:
 			push_error("SMOKE: 碰炸雷投掷或 HUD 显示异常 (spawn=%s hud=%s)" % [
 				str(impact_found), str(hud_ok)])
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 碰炸雷与投掷物显示 OK")
 		player.throw_slot = 0
@@ -1113,7 +1115,7 @@ func _ready() -> void:
 		var trigger_ok: bool = trigger.contact_monitor and trigger._exploded
 		if not trigger_ok:
 			push_error("SMOKE: 碰炸引信没有起爆")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 碰炸引信 OK")
 
@@ -1126,7 +1128,7 @@ func _ready() -> void:
 		var after: float = player.rotation.y
 		if absf(after - before) < 0.001:
 			push_error("SMOKE: 鼠标视角无响应")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 鼠标视角 OK (%.4f)" % (after - before))
 
@@ -1157,13 +1159,13 @@ func _ready() -> void:
 				has_flank_or_advance = true
 		if not has_suppress or not has_flank_or_advance or ordered == 0:
 			push_error("SMOKE: 指挥官职责分配异常")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 指挥命令 OK (%d 人)" % ordered)
 
 	if player and player.weapon and player.weapon.hand == null:
 		push_error("SMOKE: 换弹手部模型缺失")
-		failures += 1
+		_fail()
 
 	# 指挥链测试：击杀指挥官后必须停止共享并各自为战。
 	if squad and squad.commander:
@@ -1172,10 +1174,10 @@ func _ready() -> void:
 		await get_tree().process_frame
 		if squad.is_leader_alive():
 			push_error("SMOKE: 指挥官死亡后指挥链未断开")
-			failures += 1
+			_fail()
 		elif not squad.get_order().is_empty() or not squad.get_shared_contact().is_empty():
 			push_error("SMOKE: 指挥链断开后仍在共享情报")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: 指挥链断开 OK")
 
@@ -1195,7 +1197,7 @@ func _ready() -> void:
 			])
 			if probe._goap_action == "patrol":
 				push_error("SMOKE: 指挥官死后敌人不攻击")
-				failures += 1
+				_fail()
 			else:
 				print("SMOKE: 战后敌人仍可交战 OK (action=%s)" % probe._goap_action)
 
@@ -1269,7 +1271,7 @@ func _ready() -> void:
 				print("SMOKE: AI 上楼 OK (y=%.1f)" % climber.global_position.y)
 			else:
 				push_error("SMOKE: AI 没有上二楼 (y=%.1f)" % climber.global_position.y)
-				failures += 1
+				_fail()
 
 	# 导航连通性：从梯口地面到二层平台必须有通路，否则 AI 永远上不了楼。
 	if level:
@@ -1294,7 +1296,7 @@ func _ready() -> void:
 			print("SMOKE: 导航可通二楼 OK")
 		else:
 			push_error("SMOKE: 导航网格没有连通二楼，AI 上不了楼")
-			failures += 1
+			_fail()
 
 	# 楼梯：把玩家放到楼梯底部，按住前进 2.6 秒，必须真的走到二层。
 	# 旧楼梯洞深度不够，玩家爬到一半会撞到楼板底，这条断言就是为它写的。
@@ -1330,7 +1332,7 @@ func _ready() -> void:
 			print("SMOKE: 楼梯可上二楼 OK")
 		else:
 			push_error("SMOKE: 二楼楼梯上不去")
-			failures += 1
+			_fail()
 
 	# 空投：死亡竞赛唯一的补给来源，内容按「时间档」逐级解锁。
 	# 这里只压最关键的几条，完整的分档审计在 dev/airdrop_check.tscn 里跑：
@@ -1360,14 +1362,14 @@ func _ready() -> void:
 			print("SMOKE: 空投首箱低档 OK（至少 1 枪 1 镜 / 两口径各 %d 发 / 无夜视无进阶弹）" % early_rounds)
 		else:
 			push_error("SMOKE: 空投首箱内容越档 (%s)" % str(early))
-			failures += 1
+			_fail()
 		# 5 分钟后才允许出夜视仪：这是本次审计堵的洞（旧逻辑 60 秒就掉夜视）。
 		var late := _airdrop_snapshot(manager, two_calibers, 310.0)
 		if int(late["nvg"]) == 1 and int(late["max_weapon_price"]) > airdrop_script.WEAPON_MID_MAX:
 			print("SMOKE: 空投后期解锁 OK（夜视仪 1 件 / 贵枪 %d）" % int(late["max_weapon_price"]))
 		else:
 			push_error("SMOKE: 空投后期没有解锁夜视/贵枪 (%s)" % str(late))
-			failures += 1
+			_fail()
 		# 完整落地流程：箱子下落后散成可拾取物品，箱体本身消失。
 		manager.setup(player, level)
 		add_child(manager)
@@ -1401,7 +1403,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 空投落地散落异常 (新增 %d 件 / 期望 %d)" % [
 				scattered, crate_loot.size()])
-			failures += 1
+			_fail()
 		manager.queue_free()
 		await get_tree().process_frame
 	GameState.supply_value = old_value
@@ -1423,7 +1425,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 掉落背心拾取失败 (%s / %d 板，期望 %d)" % [
 				wear.carrier_id, wear.plate_parts.size(), expect_plates])
-			failures += 1
+			_fail()
 
 	# 敌人阵亡掉落：每个兵种必须掉一把枪和配套弹药，且弹药箱可以整叠拾取。
 	var corpse = null
@@ -1454,7 +1456,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 敌人掉落异常 (%s / %s / +%d / 拾取 %d)" % [
 				weapon_id, ammo_id, after_drop - before_drop, picked])
-			failures += 1
+			_fail()
 
 	# 满配三把枪时捡枪应替换手持枪位，而不是永远拒绝。
 	if player != null and player.weapon != null:
@@ -1467,7 +1469,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 满配捡枪失败 (%s / %d -> %d)" % [
 				replaced, before_slots, player.loadout_ids.size()])
-			failures += 1
+			_fail()
 
 	# 头盔遮挡：钢盔只挡上下；全罩必须明显强于高切，且按型号各不相同。
 	var steel_view := Items.helmet_view_profile("helmet_steel")
@@ -1486,7 +1488,7 @@ func _ready() -> void:
 			float(altyn_view.get("side"))])
 	else:
 		push_error("SMOKE: 头盔遮挡分布异常 (%s / %s)" % [steel_view, altyn_view])
-		failures += 1
+		_fail()
 
 	# 空投时间档：0 / 200 / 310 秒三档的散装弹发数必须跟着涨（60 / 90 / 120），
 	# 并且「物资价值」只封顶档位、不能提前解锁——这两条合起来就是"越往后越高级"。
@@ -1518,7 +1520,7 @@ func _ready() -> void:
 			print("SMOKE: 空投时间档递进 OK (60 / 90 / 120 发)")
 		else:
 			push_error("SMOKE: 空投时间档没有递进 (%s)" % str(stamp_bad))
-			failures += 1
+			_fail()
 		# 价值只封顶：同样 600 秒，价值「高」能出贵枪，价值「低」只能停在 T1 池子。
 		GameState.supply_value = 3
 		var capped := _airdrop_snapshot(time_manager, stamp_calibers, 600.0)
@@ -1529,7 +1531,7 @@ func _ready() -> void:
 				int(capped["max_weapon_price"]), int(low_cap["max_weapon_price"])])
 		else:
 			push_error("SMOKE: 物资价值没有封顶档位 (%s / %s)" % [str(capped), str(low_cap)])
-			failures += 1
+			_fail()
 		GameState.supply_value = 2
 		time_manager.free()
 
@@ -1538,7 +1540,7 @@ func _ready() -> void:
 	GameState.infinite_funds = true
 	if not GameState.can_afford(99999999):
 		push_error("SMOKE: 无限资金未生效")
-		failures += 1
+		_fail()
 	else:
 		print("SMOKE: 无限资金 OK")
 	GameState.infinite_funds = old_infinite
@@ -1552,14 +1554,14 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: HUD 重复绑定叠加节点 (%d -> %d)" % [
 				hud_children, main.hud.get_child_count()])
-			failures += 1
+			_fail()
 		# HP 显示、血容量隐藏：血条可见，玩家有独立 blood 字段且不显示。
 		if main.hud._health_bar == null or not main.hud._health_bar.visible:
 			push_error("SMOKE: HP 血条应当可见")
-			failures += 1
+			_fail()
 		elif player == null or player.get("blood") == null:
 			push_error("SMOKE: 缺少隐藏血容量字段")
-			failures += 1
+			_fail()
 		else:
 			print("SMOKE: HP 显示 / 隐藏血容量 OK (%.0f cc)" % player.blood)
 
@@ -1578,7 +1580,7 @@ func _ready() -> void:
 			push_error("SMOKE: 阵亡爆装备异常 (绷带 %d / 头盔 %s / %d -> %d)" % [
 				GameState.item_count("bandage"), GameState.player_loadout.helmet_id,
 				before_death, after_death])
-			failures += 1
+			_fail()
 
 	# 激光并入“配件”槽：两个激光仍可选，腰射倍率不变，且不会被误判成手电。
 	if player != null and player.weapon != null:
@@ -1604,7 +1606,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 激光并入配件错误 (red=%s ir=%s laser=%s)" % [
 				str(light_has_red), str(light_has_ir), str(laser_ok)])
-			failures += 1
+			_fail()
 
 	# 夜视/热成像闪光规则：热像免疫，夜视白屏翻倍且强闪很短。
 	if player != null:
@@ -1632,7 +1634,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 夜视闪光规则错误 (thermal=%s mono=%s nvg=%s)" % [
 				str(thermal_immune), str(mono_one_sec), str(nvg_long)])
-			failures += 1
+			_fail()
 
 	# 路灯：白天全灭、夜间按登记亮度点亮。
 	if main != null:
@@ -1657,7 +1659,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 夜间路灯错误 (共 %d / 亮 %d / 白天全灭=%s)" % [
 				street_lights.size(), lit, str(off)])
-			failures += 1
+			_fail()
 
 	# 失血致死必须真正落地：health 归零、出血停止，下一帧不能再触发一次死亡。
 	var death_probe := Player.new()
@@ -1676,7 +1678,7 @@ func _ready() -> void:
 	else:
 		push_error("SMOKE: 失血死亡重复触发 (count=%d health=%.1f blood=%.1f bleeding=%s)" % [
 			death_hits[0], death_probe.health, death_probe.blood, str(death_probe.bleeding)])
-		failures += 1
+		_fail()
 	death_probe.free()
 
 	# 弹药表必须只有真实弹种：旧 id 别名不再出现在背包/空投/掉落里。
@@ -1689,7 +1691,7 @@ func _ready() -> void:
 	else:
 		push_error("SMOKE: 弹药表仍混有旧 id (all=%d defs=%d)" % [
 			Items.all_ammo().size(), Items.AMMO_DEFS.size()])
-		failures += 1
+		_fail()
 
 	# 死亡竞赛敌人掉枪率固定 8%，空投 3 档必须能抽到进阶散装弹。
 	var dm_loot_ok: bool = is_equal_approx(EnemyAgent.DM_LOOT_CHANCE, 0.08)
@@ -1712,7 +1714,7 @@ func _ready() -> void:
 	else:
 		push_error("SMOKE: 死亡竞赛掉率或进阶散装弹异常 (dm=%s high=%s)" % [
 			str(dm_loot_ok), str(high_ammo_seen)])
-		failures += 1
+		_fail()
 
 	# 旧弹药 id 与真实弹种 id 必须并成同一堆，库存/弹匣统一按真实 id 记账。
 	GameState.set_item_count("ammo_m43", 0)
@@ -1727,7 +1729,7 @@ func _ready() -> void:
 		push_error("SMOKE: 弹药 id 未归一化 (count=%d legacy_key=%s)" % [
 			GameState.item_count("ammo_762x39_m43"),
 			str(GameState.inventory.has("ammo_m43"))])
-		failures += 1
+		_fail()
 
 	# 捡枪槽位：从手枪局捡两把大枪后，手枪必须留在 sidearm 位，大枪占 large1/2。
 	var slot_keys_backup: Array[String] = []
@@ -1747,7 +1749,7 @@ func _ready() -> void:
 	else:
 		push_error("SMOKE: 捡枪槽位错乱 (ids=%s keys=%s)" % [
 			str(player.loadout_ids), str(GameState.deployed_slot_keys)])
-		failures += 1
+		_fail()
 
 	# 背包物品超过胸挂网格时必须扩行并可滚动，而不是把卡片变成 cell=-1 丢掉。
 	for ammo_entry: Dictionary in Items.all_ammo():
@@ -1764,7 +1766,7 @@ func _ready() -> void:
 	else:
 		push_error("SMOKE: 背包溢出仍丢卡片 (rows=%d base=%d)" % [
 			InventoryUI._rows, InventoryUI._base_rows])
-		failures += 1
+		_fail()
 
 	# AI 同层进楼：玩家站在楼内时，敌人应返回 walk 目标而不是只找地面掩体。
 	var probe_enemy: EnemyAgent = null
@@ -1788,7 +1790,7 @@ func _ready() -> void:
 			print("SMOKE: AI 同层进楼 OK")
 		else:
 			push_error("SMOKE: AI 不进楼 (target=%s)" % str(ai_target))
-			failures += 1
+			_fail()
 
 	# 后坐直接写进视角，不再靠临时偏移衰减回正。
 	var recoil_probe := Player.new()
@@ -1799,7 +1801,7 @@ func _ready() -> void:
 		print("SMOKE: 后坐不回正 OK (pitch=%.3f)" % recoil_probe._pitch)
 	else:
 		push_error("SMOKE: 后坐回正异常 (pitch=%.3f)" % recoil_probe._pitch)
-		failures += 1
+		_fail()
 	recoil_probe.free()
 
 	# 任务时段三态 + 昼夜过渡：cycle 从白天开始，过渡期间冻结，结束后解冻。
@@ -1833,7 +1835,7 @@ func _ready() -> void:
 		push_error("SMOKE: 任务时段异常 (night=%s cycle=%s freeze=%s thaw=%s countdown=%s active=%s transition=%s)" % [
 			str(night_state_ok), str(cycle_state_ok), str(freeze_ok), str(thaw_ok),
 			str(countdown_ok), str(cycle_active_ok), str(transition_ok)])
-		failures += 1
+		_fail()
 
 	# 肢体血量：两档 severity、伤害折算 0.35、绷带 +20、急救包回满、夹板 7 秒禁冲刺
 	var limb_state := {
@@ -1846,23 +1848,31 @@ func _ready() -> void:
 		"fracture": player.fracture,
 		"debuff": player.splint_debuff,
 	}
-	var limbs_ok: bool = is_equal_approx(player.limb_severity(Player.LIMB_MAX), 0.0) \
-			and is_equal_approx(player.limb_severity(Player.LIMB_MAX * 0.5), 0.5) \
-			and is_equal_approx(player.limb_severity(0.0), 1.0) \
-			and player.limb_kind_for("arms") == "arm" \
-			and player.limb_kind_for("upper_arms") == "arm" \
-			and player.limb_kind_for("thighs") == "leg" \
-			and player.limb_kind_for("chest") == ""
+	var limb_fails: Array[String] = []
+	if not is_equal_approx(player.limb_severity(Player.LIMB_MAX), 0.0):
+		limb_fails.append("severity(满血)=0")
+	if not is_equal_approx(player.limb_severity(Player.LIMB_MAX * 0.5), 0.5):
+		limb_fails.append("severity(半血)=0.5")
+	if not is_equal_approx(player.limb_severity(0.0), 1.0):
+		limb_fails.append("severity(归零)=1")
+	if player.limb_kind_for("arms") != "arm":
+		limb_fails.append("arms→arm")
+	if player.limb_kind_for("upper_arms") != "arm":
+		limb_fails.append("upper_arms→arm")
+	if player.limb_kind_for("thighs") != "leg":
+		limb_fails.append("thighs→leg")
+	if player.limb_kind_for("chest") != "":
+		limb_fails.append("chest→空")
 	# 45 点伤害打手臂：50 - 45 × 0.35 = 34.25
 	player.limb_arm = Player.LIMB_MAX
 	player.damage_limb(player.limb_kind_for("arms"), 45.0)
 	if not is_equal_approx(player.limb_arm, Player.LIMB_MAX - 45.0 * Player.LIMB_HIT_SCALE):
-		limbs_ok = false
+		limb_fails.append("45 伤折算 0.35 (实际 %.3f)" % player.limb_arm)
 	# 摔落同样扣腿：40 点摔落伤害 → 腿 -14（这是直接砸在腿上，不走部位映射）
 	player.limb_leg = Player.LIMB_MAX
 	player._apply_fall_damage(Player.FALL_SAFE_SPEED + 8.0)
 	if not is_equal_approx(player.limb_leg, Player.LIMB_MAX - 40.0 * Player.LIMB_HIT_SCALE):
-		limbs_ok = false
+		limb_fails.append("摔落扣腿 (实际 %.3f)" % player.limb_leg)
 	# 绷带：手和腿各回 20，各自封顶
 	player.limb_arm = 10.0
 	player.limb_leg = 0.0
@@ -1870,9 +1880,12 @@ func _ready() -> void:
 	player.healing = false
 	var bandage_used: bool = player.use_medical("bandage")
 	player._finish_medical()
-	if not bandage_used or not is_equal_approx(player.limb_arm, 30.0) \
-			or not is_equal_approx(player.limb_leg, 20.0):
-		limbs_ok = false
+	if not bandage_used:
+		limb_fails.append("绷带 use_medical 被拒 (healing=%s downed=%s)" % [str(player.healing), str(player.downed)])
+	if not is_equal_approx(player.limb_arm, 30.0):
+		limb_fails.append("绷带回手臂 30 (实际 %.3f)" % player.limb_arm)
+	if not is_equal_approx(player.limb_leg, 20.0):
+		limb_fails.append("绷带回腿 20 (实际 %.3f)" % player.limb_leg)
 	# 急救包：两条直接回满
 	player.limb_arm = 3.0
 	player.limb_leg = 4.0
@@ -1880,35 +1893,41 @@ func _ready() -> void:
 	player.healing = false
 	var medkit_used: bool = player.use_medical("medkit")
 	player._finish_medical()
-	if not medkit_used or not is_equal_approx(player.limb_arm, Player.LIMB_MAX) \
-			or not is_equal_approx(player.limb_leg, Player.LIMB_MAX):
-		limbs_ok = false
+	if not medkit_used:
+		limb_fails.append("急救包 use_medical 被拒")
+	if not is_equal_approx(player.limb_arm, Player.LIMB_MAX):
+		limb_fails.append("急救包回满手臂 (实际 %.3f)" % player.limb_arm)
+	if not is_equal_approx(player.limb_leg, Player.LIMB_MAX):
+		limb_fails.append("急救包回满腿 (实际 %.3f)" % player.limb_leg)
 	# 夹板：使用结束后才开始 7 秒恢复期，期间禁冲刺
 	GameState.add_item("splint", 1)
 	player.healing = false
 	var splint_used: bool = player.use_medical("splint")
 	player._finish_medical()
-	if not splint_used or not player.sprint_blocked() \
-			or player.splint_debuff < Player.SPLINT_DEBUFF_TIME - 0.01:
-		limbs_ok = false
+	if not splint_used:
+		limb_fails.append("夹板 use_medical 被拒")
+	if not player.sprint_blocked():
+		limb_fails.append("夹板后应禁冲刺 (debuff=%.3f)" % player.splint_debuff)
+	if player.splint_debuff < Player.SPLINT_DEBUFF_TIME - 0.01:
+		limb_fails.append("夹板恢复期不足 (debuff=%.3f)" % player.splint_debuff)
 	# 移速倍率：完好 1.0，半伤 0.875，归零 0.75，夹板恢复期再 ×0.85
 	player.splint_debuff = 0.0
 	player.limb_leg = Player.LIMB_MAX
 	if not is_equal_approx(player.limb_speed_mult(), 1.0):
-		limbs_ok = false
+		limb_fails.append("移速 满腿应为 1.0 (实际 %.4f)" % player.limb_speed_mult())
 	player.limb_leg = Player.LIMB_MAX * 0.5
 	if not is_equal_approx(player.limb_speed_mult(), 0.875):
-		limbs_ok = false
+		limb_fails.append("移速 半腿应为 0.875 (实际 %.4f)" % player.limb_speed_mult())
 	player.limb_leg = 0.0
 	if not is_equal_approx(player.limb_speed_mult(), 0.75):
-		limbs_ok = false
+		limb_fails.append("移速 断腿应为 0.75 (实际 %.4f)" % player.limb_speed_mult())
 	player.splint_debuff = Player.SPLINT_DEBUFF_TIME
 	if not is_equal_approx(player.limb_speed_mult(), 0.75 * Player.SPLINT_DEBUFF_SPEED_MULT):
-		limbs_ok = false
+		limb_fails.append("移速 夹板再 ×0.85 (实际 %.4f)" % player.limb_speed_mult())
 	# 倒计时走完自动解除
 	player._update_splint_debuff(Player.SPLINT_DEBUFF_TIME)
 	if player.sprint_blocked():
-		limbs_ok = false
+		limb_fails.append("恢复期走完应解除禁冲刺")
 	# 还原现场：后面的结算只看 failures，不要把测试值留给别处
 	player.limb_arm = limb_state["arm"]
 	player.limb_leg = limb_state["leg"]
@@ -1918,11 +1937,11 @@ func _ready() -> void:
 	player.bleeding = limb_state["bleeding"]
 	player.fracture = limb_state["fracture"]
 	player.splint_debuff = limb_state["debuff"]
-	if limbs_ok:
+	if limb_fails.is_empty():
 		print("SMOKE: 肢体血量/绷带 20/急救包回满/夹板禁冲刺 OK")
 	else:
-		push_error("SMOKE: 肢体血量异常")
-		failures += 1
+		push_error("SMOKE: 肢体血量异常 " + ", ".join(limb_fails))
+		_fail()
 
 	# 敌人掣肢血：同一套 0.35 折算与两档倍率（归零移速 ×0.5，半档 0.75）
 	if squad and not squad.enemies.is_empty():
@@ -1948,7 +1967,7 @@ func _ready() -> void:
 			print("SMOKE: 敌人掣肢血/折算/踩行倍率 OK")
 		else:
 			push_error("SMOKE: 敌人掣肢血异常")
-			failures += 1
+			_fail()
 
 	# ---- 任务行动导演（Phase B：目标落地 / 撤离 / 结算）----
 	var MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
@@ -1979,12 +1998,12 @@ func _ready() -> void:
 			MissionDefsScript.OBJECTIVE_TYPES.size(),
 			mission_b_types.size(),
 			MissionDefsScript.types_for_phase("C").size()])
-		failures += 1
+		_fail()
 
 	# 任务道具：只能局内拿、占负重、有明确用途。
 	if Items.mission_item("c4_charge").is_empty() or not Items.is_mission_item("recon_cam"):
 		push_error("SMOKE: 任务道具表异常")
-		failures += 1
+		_fail()
 	else:
 		GameState.add_mission_item("intel_case", 1)
 		var carry_mult: float = GameState.mission_carry_speed_mult()
@@ -1994,13 +2013,13 @@ func _ready() -> void:
 			print("SMOKE: 任务道具负重 OK（情报箱 8kg → 移速 ×%.2f）" % carry_mult)
 		else:
 			push_error("SMOKE: 任务道具负重异常 (mult=%.2f)" % carry_mult)
-			failures += 1
+			_fail()
 
 	var director = main.get_node_or_null("MissionDirector")
 	var encounter_director = main.get_node_or_null("EncounterDirector")
 	if director == null or encounter_director == null:
 		push_error("SMOKE: 缺少任务/遭遇导演节点")
-		failures += 1
+		_fail()
 	else:
 		# 默认关闭：没开任务行动时 start() 必须拒绘，避免误调用改变默认清剿模式。
 		GameState.mission_op = false
@@ -2043,14 +2062,14 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 任务行动启动异常 (rejected=%s started=%s active=%s placed=%s)" % [
 				str(mission_rejected), str(mission_started), str(state_active), str(placed_ok)])
-			failures += 1
+			_fail()
 		# 遭遇导演只订信号：任务开始时置位，不改变敌人数量。
 		var enemy_before: int = squad.enemies.size()
 		if bool(encounter_director.get("_active")) and squad.enemies.size() == enemy_before:
 			print("SMOKE: 遭遇导演订阅任务信号 OK")
 		else:
 			push_error("SMOKE: 遭遇导演未进入激活态")
-			failures += 1
+			_fail()
 		# 小地图：任务里要能看到楼块与目标点，关卡必须绑定成功。
 		if main.hud != null:
 			main.hud.call("_update_minimap")
@@ -2062,7 +2081,7 @@ func _ready() -> void:
 				push_error("SMOKE: 小地图未绑定关卡 (minimap=%s level=%s main_level=%s)" % [
 					str(minimap != null), str(minimap.get("level") if minimap != null else null),
 					str(main.get("level"))])
-				failures += 1
+				_fail()
 
 		# 任务模式去"找东西按 F"化：hold 目标圈里有活敌时必须禁止交互。
 		# 用一个确定的活敌做基准：身边 0 米 → 挡住；60 米外 → 不挡。
@@ -2081,7 +2100,7 @@ func _ready() -> void:
 				print("SMOKE: hold 目标清场判定 OK（18 米内有活敌即禁止交互）")
 			else:
 				push_error("SMOKE: hold 目标清场判定异常")
-				failures += 1
+				_fail()
 
 		# 撤离闭环：必做目标全完成 → EXTRACTION → 圈内驻留达标 → DONE + mission_ended(true)。
 		var mission_ended_flag := [false]
@@ -2113,7 +2132,7 @@ func _ready() -> void:
 				str(GameState.world_frozen),
 				str(encounter_director.call("_pick_spawn")),
 			])
-			failures += 1
+			_fail()
 		# 取回/护送类第一次只是"拿到手"，要把玩家挪到撤离区再调一次才算真完成。
 		var extraction_pos: Vector3 = director.get("_extraction_pos")
 		player.global_position = extraction_pos
@@ -2147,7 +2166,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 撤离闭环异常 (extraction=%s done=%s ended=%s)" % [
 				str(extraction_ok), str(mission_done), str(mission_ended_flag[0])])
-			failures += 1
+			_fail()
 		# 收尾：复位任务与标志，不把任务状态留给后续与场景重建。
 		director.call("reset")
 		GameState.mission_op = false
@@ -2155,7 +2174,7 @@ func _ready() -> void:
 			print("SMOKE: 任务中止复位遭遇导演 OK")
 		else:
 			push_error("SMOKE: 任务中止后遭遇导演仍在激活")
-			failures += 1
+			_fail()
 
 	# ---- Boss 战：兵种/派系参数 + 二阶段召唤 + 死亡清支援 ----
 	# 参数表：by_kind / by_id 必须能命中，否则部署时 _resolve_faction_id()
@@ -2173,7 +2192,7 @@ func _ready() -> void:
 			float(boss_def["health"]), float(boss_def["damage"]), str(boss_faction["composition"])])
 	else:
 		push_error("SMOKE: Boss 参数表不合法")
-		failures += 1
+		_fail()
 
 	if squad and player and level:
 		# 二阶段：血量压到 50%，跑几帧，应在 Boss 旁边刷出 2 名 support_of 指向它的敌人。
@@ -2200,7 +2219,7 @@ func _ready() -> void:
 				"OK" if supports_ok else "异常", before, squad.enemies.size(), supports])
 			if not supports_ok:
 				push_error("SMOKE: Boss 二阶段没有刷出 2 名支援")
-				failures += 1
+				_fail()
 			# 专属皮：面具滤罐（2 黑罐 + 2 灰圈，共 4 个圆柱）+ 专属机枪必须在场。
 			# 上骨（attach_loose_meshes）后节点路径会变，直接用 EnemyAgent 暴露的 head / _muzzle_marker 引用。
 			var canisters := 0
@@ -2209,7 +2228,7 @@ func _ready() -> void:
 						canisters += 1
 			if canisters < 4:
 				push_error("SMOKE: Boss 面具滤罐不足（%d 个圆柱）" % canisters)
-				failures += 1
+				_fail()
 			# 护甲覆盖：打上臂/身侧必须挡弹。旧表只护胸背肩腿，
 			# 正面对枪时胳膊和身侧占目标一大半，所以 300 血也会“一碰就碎”。
 			var boss_loadout = boss.get_loadout()
@@ -2221,7 +2240,7 @@ func _ready() -> void:
 				print("SMOKE: Boss 护甲覆盖 OK（胸/背/上臂/身侧/大腿）")
 			else:
 				push_error("SMOKE: Boss 护甲没覆盖 %s" % str(uncovered))
-				failures += 1
+				_fail()
 			# 拟真强化件：电台背包 + 2 根天线 + 弹链。这三件是剪影上的识别特征。
 			var radios: Array = boss.find_children("BossRadio", "MeshInstance3D", true, false)
 			var antennas: Array = boss.find_children("BossAntenna*", "MeshInstance3D", true, false)
@@ -2231,21 +2250,21 @@ func _ready() -> void:
 			else:
 				push_error("SMOKE: Boss 强化件缺失（电台 %d / 天线 %d / 弹链 %d）" % [
 					radios.size(), antennas.size(), belts.size()])
-				failures += 1
+				_fail()
 			var boss_muzzle: Marker3D = boss._muzzle_marker
 			if boss_muzzle == null or not is_instance_valid(boss_muzzle):
 				push_error("SMOKE: Boss 专属机枪缺失（找不到 Muzzle）")
-				failures += 1
+				_fail()
 			else:
 				# 专属枪 L = weapon_len + 0.25，枪口在 L*0.62 ≈ 0.59m；步枪只 0.42m，取 0.5 作分界。
 				var gun_root := boss_muzzle.get_parent()
 				var reach := boss_muzzle.global_position.distance_to(gun_root.global_position)
 				if reach < 0.5:
 					push_error("SMOKE: Boss 枪口伸出异常（%.2f m）" % reach)
-					failures += 1
+					_fail()
 		else:
 			push_error("SMOKE: 无法创建 Boss")
-			failures += 1
+			_fail()
 
 		# 死亡：支援必须跟着消失，不能留残兵在地图上。
 		if boss != null and supports_ok:
@@ -2260,7 +2279,7 @@ func _ready() -> void:
 				print("SMOKE: Boss 死亡清支援 OK")
 			else:
 				push_error("SMOKE: Boss 死后仍有 %d 名支援残留" % leftover)
-				failures += 1
+				_fail()
 
 	# Boss 二阶段的迫击炮是异步的（读条 1.2 秒 + 前摇 4.5 秒 + 落地 0.6 秒）：
 	# 等它落完再去测支援计数器，否则那 3 团烟会落进后面「2×3」的采样窗口。
@@ -2305,7 +2324,7 @@ func _ready() -> void:
 			print("SMOKE: 人形骨骼绑定 OK (%d 个角色 / 7 根骨)" % rig_checked)
 		else:
 			push_error("SMOKE: 骨骼绑定异常（%s）" % rig_detail)
-			failures += 1
+			_fail()
 
 		# 真屈膝：强制一个角色全蹲，大腿前摆要过 40°、小腿相对后折、鞋底还得贴地。
 		# 只测一个角色（全量跑会把一屋子人的姿态都改掉），测完立刻还原。
@@ -2348,7 +2367,7 @@ func _ready() -> void:
 			else:
 				push_error("SMOKE: 蹲姿关节异常（大腿 %.1f° / 小腿 %.1f° / 鞋底离地 %.3f 米）" % [
 					thigh_deg, shin_deg, sole_gap])
-				failures += 1
+				_fail()
 			knee_test._crouch = old_crouch
 			knee_test._apply_crouch_pose()
 
@@ -2366,7 +2385,7 @@ func _ready() -> void:
 			print("SMOKE: 替身上骨后躯干高度 OK (y=%.2f)" % upper_y)
 		else:
 			push_error("SMOKE: 替身躯干高度异常 (y=%.2f，应为 1.15)" % upper_y)
-			failures += 1
+			_fail()
 		proxy.queue_free()
 
 	# ---- 呼叫式支援：六发呼叫一次发完，效果沿一条时间线并发验收 ----
@@ -2418,7 +2437,7 @@ func _ready() -> void:
 			print("SMOKE: 黄烟标记呼叫迫击炮 OK")
 		else:
 			push_error("SMOKE: 黄烟标记没有触发迫击炮 (kind=%s)" % Support.last_call_kind)
-			failures += 1
+			_fail()
 
 		# 导弹落点抬到玩家头顶 30 米：地面 16 米内没有别的目标，友伤遍历不会先撞上
 		# 签名不兼容的 take_hit（TargetDummy 只收 2 个参数），玩家也在 30 米外，
@@ -2443,7 +2462,7 @@ func _ready() -> void:
 			print("SMOKE: 红外标记呼叫导弹 OK")
 		else:
 			push_error("SMOKE: 红外标记没有触发导弹 (kind=%s)" % Support.last_call_kind)
-			failures += 1
+			_fail()
 
 		# 冷却：玩家侧第一次受理，紧接着第二次必须被拒。
 		# 标记弹的 from_player 是 false（AI/Boss 也走这条路），不吃玩家冷却，所以这里必然受理。
@@ -2453,7 +2472,7 @@ func _ready() -> void:
 			print("SMOKE: 支援呼叫冷却 OK (%.0f 秒)" % Support.PLAYER_COOLDOWN)
 		else:
 			push_error("SMOKE: 支援冷却失效 (first=%s second=%s)" % [str(first_ok), str(second_ok)])
-			failures += 1
+			_fail()
 
 		# 物资：绿烟 → 空投箱。
 		var supply := Grenade.new()
@@ -2466,7 +2485,7 @@ func _ready() -> void:
 			print("SMOKE: 绿烟标记呼叫物资增援 OK")
 		else:
 			push_error("SMOKE: 绿烟标记没有触发物资增援 (kind=%s)" % Support.last_call_kind)
-			failures += 1
+			_fail()
 
 		# 直升机：蓝烟 → 绕着落点盘旋扫射，满 100 发（0.06 秒一发，8 秒上限）。
 		var heli_mark := Grenade.new()
@@ -2479,7 +2498,7 @@ func _ready() -> void:
 			print("SMOKE: 蓝烟标记呼叫直升机扫射 OK")
 		else:
 			push_error("SMOKE: 蓝烟标记没有触发直升机 (kind=%s)" % Support.last_call_kind)
-			failures += 1
+			_fail()
 		var heli_before: int = Support.heli_rounds
 
 		# 侦察：红外频闪标记 → 频闪器落地 10 秒，每 0.6 秒给 18 米内敌人打标。
@@ -2493,7 +2512,7 @@ func _ready() -> void:
 			print("SMOKE: 红外侦察标记呼叫频闪器 OK")
 		else:
 			push_error("SMOKE: 侦察标记没有触发频闪器 (kind=%s)" % Support.last_call_kind)
-			failures += 1
+			_fail()
 		# 落点光柱已删：六发呼叫都已经进了前摇，场景里不许出现 SupportBeam。
 		# 这里就在同一帧查（旧的 _spawn_marker_beam 是同步建节点），比等 0.3 秒更严。
 		var beam_after_call = get_tree().current_scene.find_child("SupportBeam", true, false)
@@ -2501,7 +2520,7 @@ func _ready() -> void:
 			print("SMOKE: 支援落点不生成光柱 OK (六发呼叫都没有 SupportBeam)")
 		else:
 			push_error("SMOKE: 支援呼叫仍然生成了 SupportBeam")
-			failures += 1
+			_fail()
 
 		var recon_start := Time.get_ticks_msec()
 		var smokes_before_mortar: int = Support.mortar_smokes
@@ -2522,7 +2541,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 迫击炮烟雾异常 (烟 %d 团 / 期望 2×%d，伤害结算 %d)" % [
 				smokes_made, Support.MORTAR_SHELLS, strikes_made])
-			failures += 1
+			_fail()
 
 		# 3) 无人机侦察：从地图边外进场 4 秒、入圈转向 0.9 秒之后才开始打标，
 		#    不能再用固定等待，直接等第一个亮标出现（窗口 10 秒是六发里最长的一条）。
@@ -2534,7 +2553,7 @@ func _ready() -> void:
 				Support.recon_mark_count(), Support.drone_marks])
 		else:
 			push_error("SMOKE: 无人机没有标出任何敌人 (亮标 %d)" % Support.recon_mark_count())
-			failures += 1
+			_fail()
 		# 宽限：饵走出去（40 米 > 18 米半径）后 3 秒内标记必须还挂着，过了 3 秒才摘。
 		recon_bait.global_position = drone_pos + Vector3(40, 0, 0)
 		await get_tree().create_timer(1.2).timeout
@@ -2546,7 +2565,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 无人机宽限异常 (1.2 秒后仍挂=%s，3.7 秒后已摘=%s)" % [
 				str(grace_kept), str(grace_dropped)])
-			failures += 1
+			_fail()
 
 		# 4) 收队：饵走回圈内重新挂标，窗口到期时亮标必须全清。
 		recon_bait.global_position = drone_pos
@@ -2562,7 +2581,7 @@ func _ready() -> void:
 				Support.DRONE_DURATION, str(re_marked)])
 		else:
 			push_error("SMOKE: 侦察窗口到期后仍有 %d 个亮标" % Support.recon_mark_count())
-			failures += 1
+			_fail()
 
 		# 5) 同一趟直升机：100 发打光 + 无 AoE（近弹 2 米的旁观者一滴血都不掉）。
 		#    炮手循环是 0.06 秒一发，帧率抖动时可能还没打完：等到打满（或机体离场）再断言。
@@ -2585,21 +2604,21 @@ func _ready() -> void:
 				heli_fired, Support.HELI_MAX_TIME])
 		else:
 			push_error("SMOKE: 直升机只打出 %d/%d 发" % [heli_fired, Support.HELI_ROUNDS])
-			failures += 1
+			_fail()
 		if heli_fired > 0 and is_equal_approx(heli_health_after, heli_health_before):
 			print("SMOKE: 直升机无 AoE OK (落弹 %d 发 / 近弹处旁观者 %.0f → %.0f)" % [
 				heli_fired, heli_health_before, heli_health_after])
 		else:
 			push_error("SMOKE: 直升机 AoE 判定异常 (%d 发落弹 / 旁观者 %.0f → %.0f)" % [
 				heli_fired, heli_health_before, heli_health_after])
-			failures += 1
+			_fail()
 
 		# 6) 物资增援：补给箱 5.5 秒前摇，走到这里早该落箱了。
 		if Support.supply_count > 0:
 			print("SMOKE: 物资增援掉箱 OK (%d 箱)" % Support.supply_count)
 		else:
 			push_error("SMOKE: 物资增援没有生成空投箱")
-			failures += 1
+			_fail()
 
 		# 7) 走到前摇结束也不许冒出 SupportBeam（有人把光柱加回来的话这里会红）。
 		var residue_beam = get_tree().current_scene.find_child("SupportBeam", true, false)
@@ -2607,7 +2626,7 @@ func _ready() -> void:
 			print("SMOKE: 支援全程无光柱 OK (前摇结束后仍无 SupportBeam)")
 		else:
 			push_error("SMOKE: 支援落点出现了 SupportBeam 节点")
-			failures += 1
+			_fail()
 
 		# 8) 导弹友伤：红外标记那发导弹落在替身 6 米内，替身必须掉血（旧实现只打 enemies 组）。
 		var ff_taken: float = ff_before - ff_dummy.health
@@ -2615,7 +2634,7 @@ func _ready() -> void:
 			print("SMOKE: 导弹友伤 OK (6 米内替身掉 %.0f 血)" % ff_taken)
 		else:
 			push_error("SMOKE: 导弹没有伤到 6 米内的替身 (血量 %.0f)" % ff_dummy.health)
-			failures += 1
+			_fail()
 
 		recon_bait.queue_free()
 		ff_dummy.queue_free()
@@ -2642,14 +2661,14 @@ func _ready() -> void:
 			print("SMOKE: Boss 阵亡发信号 OK")
 		else:
 			push_error("SMOKE: 击毙 Boss 没有发出 boss_killed 信号")
-			failures += 1
+			_fail()
 		# 主场景已经结算过（比如前面的任务测试）就不再断言结算，只验信号。
 		if not settled_before and victory_ok:
 			if bool(main._settled):
 				print("SMOKE: Boss 击毙即胜利 OK")
 			else:
 				push_error("SMOKE: 击毙 Boss 后没有结算")
-				failures += 1
+				_fail()
 		GameState.boss_wars = was_boss_mode
 
 	# ---- 支援强化：携带上限看胸挂 / 携带扣速 / 投掷扣数 / 前摇各不相同 / HUD 有显示 ----
@@ -2667,7 +2686,7 @@ func _ready() -> void:
 			print("SMOKE: 支援携带上限随胸挂 OK (无 1 / 轻 4 / 重 8)")
 		else:
 			push_error("SMOKE: 携带上限与胸挂不一致 %s" % str(limits))
-			failures += 1
+			_fail()
 
 		# 带得多三项一起降：每多一枚 -4%，8 枚为 0.72；1 枚不罚。
 		var sp1 := 0.0
@@ -2682,7 +2701,7 @@ func _ready() -> void:
 			print("SMOKE: 支援携带扣速 OK (1 枚 %.2f / 8 枚 %.2f)" % [sp1, sp8])
 		else:
 			push_error("SMOKE: 携带扣速异常 (1 枚 %.2f / 8 枚 %.2f)" % [sp1, sp8])
-			failures += 1
+			_fail()
 
 		# 按弹种分别扣减：投一枚只少那一种，别种不受影响。
 		GameState.set_support_carry(2)
@@ -2698,7 +2717,7 @@ func _ready() -> void:
 			print("SMOKE: 支援投掷按弹种扣携带数 OK (heli 仍 1，投完归 0)")
 		else:
 			push_error("SMOKE: 携带数扣减异常 (heli %d / 合 %d)" % [after_one, total_left])
-			failures += 1
+			_fail()
 
 		# 前摇：每种支援必须各不相同，否则「每种前摇不一样」就没落地。
 		# 数量跟着 LEAD_TIMES 走，以后加支援不用再回来改这个数字。
@@ -2709,7 +2728,7 @@ func _ready() -> void:
 			print("SMOKE: %d 种支援前摇各不相同 OK (%s)" % [Support.LEAD_TIMES.size(), str(Support.LEAD_TIMES)])
 		else:
 			push_error("SMOKE: 支援前摇有重复 %s" % str(Support.LEAD_TIMES))
-			failures += 1
+			_fail()
 
 		# HUD 必须能显示当前选中的是哪一种。
 		var hud_node = main.get_node_or_null("HUD")
@@ -2725,7 +2744,7 @@ func _ready() -> void:
 				print("SMOKE: HUD 显示当前支援弹 OK (%s)" % hud_text)
 			else:
 				push_error("SMOKE: HUD 没显示当前支援弹 (%s)" % hud_text)
-				failures += 1
+				_fail()
 			player.support_marker = ""
 
 	# ---- 支援升级：3 发迫击炮 / 五种标记弹模型 / 导弹模型尾烟 / 配弹守恒 ----
@@ -2745,7 +2764,7 @@ func _ready() -> void:
 		var mortar_ok: bool = Support.request_support("mortar", mortar_pos, false)
 		if not mortar_ok:
 			push_error("SMOKE: 迫击炮呼叫被拒")
-			failures += 1
+			_fail()
 		# 等这一发迫击炮的 3 团烟全部落地：前摇 4.5 + 空中 0.64 + 弹间 2×0.85 ≈ 6.9 秒。
 		# 此刻导弹还没呼叫，strike_count 的增量只可能来自别处，判"0 伤害结算"是干净的。
 		var mortar_deadline := Time.get_ticks_msec() + 12000
@@ -2760,7 +2779,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 迫击炮烟团数不对 (烟 %d / 期望 %d，伤害结算 %d)" % [
 				smokes, Support.MORTAR_SHELLS, mortar_strikes])
-			failures += 1
+			_fail()
 
 		# 2) 导弹：飞行中出现模型 + 尾烟，落点引爆；顺手验冲击波（友伤在上一段验过）。
 		#    落点压到玩家 5 米内：只有 16 米半径内的本地玩家才吃「HUD 模糊 + 降音」。
@@ -2781,7 +2800,7 @@ func _ready() -> void:
 			else:
 				push_error("SMOKE: 导弹模型/尾烟缺失 (missile=%s trail=%s)" % [
 					str(missile != null), str(trail != null)])
-				failures += 1
+				_fail()
 			# 引爆：轮询 strike_count 增加。以前用「duck 掉下 1.0」当起爆信号，
 			# 但上一段那发导弹的残余压低会让循环一进去就退出，于是判定成没引爆。
 			var boom_deadline := Time.get_ticks_msec() + 12000
@@ -2791,7 +2810,7 @@ func _ready() -> void:
 				print("SMOKE: 导弹落点引爆 OK")
 			else:
 				push_error("SMOKE: 导弹没有引爆")
-				failures += 1
+				_fail()
 			# 冲击波：落点 5 米内的本地玩家必须被压低音量（HUD 模糊走同一条距离衰减）。
 			# 起爆与 _apply_shockwave 是同一次同步调用，这里再等一帧让音量刷新落地。
 			await get_tree().process_frame
@@ -2800,7 +2819,7 @@ func _ready() -> void:
 				print("SMOKE: 导弹冲击波压低音量 OK (duck %.2f)" % duck_on_hit)
 			else:
 				push_error("SMOKE: 导弹起爆没有产生冲击波 (duck %.2f)" % duck_on_hit)
-				failures += 1
+				_fail()
 			# 恢复靠 Sfx._process 线性回 1.0（headless 也跑）：压多久由距离决定，
 			# 5 米处约 1.1 秒。给 4 秒窗口轮询，证明它不是永久压低
 			# （上一发导弹的残余压低可能正好叠在窗口开头，固定 2 秒会偶发误判）。
@@ -2813,10 +2832,10 @@ func _ready() -> void:
 				print("SMOKE: 冲击波音量恢复 OK (duck %.2f)" % duck_back)
 			else:
 				push_error("SMOKE: 冲击波压低没有恢复 (4 秒后 duck %.2f)" % duck_back)
-				failures += 1
+				_fail()
 		else:
 			push_error("SMOKE: 导弹呼叫被拒")
-			failures += 1
+			_fail()
 		# 还原玩家状态：后面还要用这个玩家跑 V 模式等用例。
 		player.health = minf(saved_health, player.MAX_HEALTH)
 		player.blood = saved_blood
@@ -2860,7 +2879,7 @@ func _ready() -> void:
 			else:
 				push_error("SMOKE: 补给箱配弹异常 (caliber_ok=%s 单人=%d 双人=%d)" % [
 					str(caliber_matched), solo_rounds, duo_rounds])
-				failures += 1
+				_fail()
 			supply_mgr.free()
 			GameState.deployed_weapon_ids = old_ids
 
@@ -2876,7 +2895,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 支援弹切换异常 (owned=%s current=%s)" % [
 				str(owned_list), current])
-			failures += 1
+			_fail()
 
 		# 6) 支援重做后的回归：旧 id 清干净 / 直升机无 AoE / 导弹有友伤 / V 两套池来回切。
 		# a) 侦察弹改名 marker_ir_recon 后，三个引用它的文件里不许再出现旧 id。
@@ -2895,7 +2914,7 @@ func _ready() -> void:
 			print("SMOKE: 旧标记弹 id 无残留 OK (marker_drone 已从 3 个文件清除)")
 		else:
 			push_error("SMOKE: 还有文件在引用 marker_drone (%s)" % str(stale_refs))
-			failures += 1
+			_fail()
 
 		# e) V 模式：手雷模式返回的是 THROW_IDS 里的东西；支援模式返回的必须是
 		#    已买断的标记弹，且 _toggle_throw_mode() 能来回切不串池。
@@ -2922,7 +2941,7 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: V 模式切换异常 (手雷池=%s 手雷=%s 支援=%s 支援模式=%s 已拥有=%s)" % [
 				str(throwable_in_pool), back_id, support_id, str(in_support), str(owned_now)])
-			failures += 1
+			_fail()
 		player.support_marker = orig_marker
 		player.throw_mode = orig_mode
 
@@ -3067,3 +3086,24 @@ func _mesh_bottom(node: Node3D) -> float:
 			if child is Node3D:
 				low = minf(low, _mesh_bottom(child as Node3D))
 	return low
+
+func _fail() -> void:
+	failures += 1
+	var st := get_stack()
+	var line := -1
+	if st.size() > 1:
+		line = int(st[1].get("line", -1))
+	var cond := ""
+	if line > 0:
+		var f := FileAccess.open("res://dev/smoke.gd", FileAccess.READ)
+		if f != null:
+			var all := f.get_as_text().split("\n")
+			var parts: Array[String] = []
+			var i := maxi(0, line - 4)
+			while i < mini(all.size(), line - 1):
+				var s := all[i].strip_edges()
+				if s != "":
+					parts.append(s)
+				i += 1
+			cond = " / ".join(parts)
+	print("SMOKE: 失败点 第%d行: %s" % [line, cond])
