@@ -33,6 +33,13 @@ func _ready() -> void:
 	print("SHOT: menu open=%s rows=%d" % [
 		str(MedicalMenu.is_open()), (MedicalMenu.get("_rows") as Array).size()])
 	await _shot("res://dev/medical_menu.png")
+	# 指针挪到轮盘右侧扇区：确认高亮跟着鼠标走。
+	var motion := InputEventMouseMotion.new()
+	motion.position = get_viewport().get_visible_rect().size * 0.5 + Vector2(160.0, 0.0)
+	get_viewport().push_input(motion)
+	await get_tree().create_timer(0.25).timeout
+	print("SHOT: hover=%d" % int(MedicalMenu.get("_hover")))
+	await _shot("res://dev/medical_menu_hover.png")
 	MedicalMenu.close()
 
 	# 喝一瓶：看体力变化与用药读条。

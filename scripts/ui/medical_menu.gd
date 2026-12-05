@@ -1,9 +1,10 @@
 extends CanvasLayer
 
-## 医疗快捷菜单（H 键）。
+## 医疗快捷菜单（H 键）——转轮式。
 ##
 ## 作为 autoload 常驻，和背包（TAB）一样不暂停游戏：补药的那几秒敌人仍在逼近。
-## 只列出背包里现在有库存的医疗品，点一行或按数字键 1-9 立刻开始用药，
+## 打开后屏幕中央是一圈半透明轮盘，背包里现在有库存的医疗品按扇区排开，
+## 鼠标扫到哪个扇区就高亮哪个，点一下立刻开始用药；数字键 1-9 仍然可用。
 ## 用药读条与药效完全交给 Player.use_medical 处理，这里只是快捷入口。
 ## 心脏起搏器不在这里：它只能在倒地时按 F 自救。
 
@@ -12,12 +13,23 @@ const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 ## 不列进快捷菜单的医疗品（起搏器有独立的倒地自救流程）。
 const EXCLUDED := ["defibrillator"]
 
+## 轮盘几何：整块 560x560，扇区从内圈 84 伸到外圈 244，文字摆在半径 168 上。
+const WHEEL_SIZE := 560.0
+const OUTER_R := 244.0
+const INNER_R := 84.0
+const LABEL_R := 168.0
+const LABEL_W := 200.0
+const LABEL_H := 40.0
+
 var _is_open := false
 var _root: Control
-var _list: VBoxContainer
+var _wheel: Control
 var _hint: Label
+var _labels: Array[Label] = []
 ## 当前列表的 id 顺序，数字键按这个下标取。
 var _rows: Array[String] = []
+## 鼠标所在的扇区下标，-1 = 没指向任何扇区。
+var _hover := -1
 
 
 func _ready() -> void:
@@ -65,20 +77,6 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## 读取医疗菜单动作当前键名：玩家在暂停菜单改键后，界面提示跟着变。
-func _key_text() -> String:
-	for ev in InputMap.action_get_events("medical_menu"):
-		if ev is InputEventKey:
-			var key := ev as InputEventKey
-			var code: int = key.physical_keycode
-			if code == 0:
-				code = key.keycode
-			if code != 0:
-				var text := OS.get_keycode_string(code)
-				return "Esc" if text == "Escape" else text
-	return "H"
-
-
 func _process(_delta: float) -> void:
 	if not _is_open:
 		return
@@ -104,12 +102,14 @@ func open() -> void:
 	visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_hint.text = ""
+	_hover = -1
 	_refresh()
 
 
 func close() -> void:
 	_is_open = false
 	visible = false
+	_hover = -1
 	var player := _player()
 	if player != null and player.is_alive():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -130,8 +130,9 @@ func _build() -> void:
 	_root.theme = TacticalUIScript.get_theme()
 	add_child(_root)
 
+	# 只压一层很淡的暗色：轮盘本身才是主体，底下的战场要能看见。
 	var dim := ColorRect.new()
-	dim.color = TacticalUIScript.BG_DIM
+	dim.color = Color(0.02, 0.03, 0.04, 0.32)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_root.add_child(dim)
@@ -141,59 +142,138 @@ func _build() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(center)
 
-	var panel := PanelContainer.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	panel.add_theme_stylebox_override("panel",
-		TacticalUIScript.make_box(TacticalUIScript.SURFACE, TacticalUIScript.BORDER,
-				0, 1, 22, 18))
-	center.add_child(panel)
+	_wheel = Control.new()
+	_wheel.custom_minimum_size = Vector2(WHEEL_SIZE, WHEEL_SIZE)
+	_wheel.size = Vector2(WHEEL_SIZE, WHEEL_SIZE)
+	_wheel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_wheel.draw.connect(_draw_wheel)
+	_wheel.gui_input.connect(_on_wheel_input)
+	_wheel.mouse_exited.connect(_on_wheel_exit)
+	center.add_child(_wheel)
 
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 10)
-	box.custom_minimum_size = Vector2(560, 0)
-	panel.add_child(box)
-
-	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 12)
-	box.add_child(head)
-	var title := Label.new()
-	title.text = "医疗物资"
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(title)
-	var close_hint := Label.new()
-	close_hint.text = "%s / ESC 关闭" % _key_text()
-	close_hint.add_theme_font_size_override("font_size", 11)
-	close_hint.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
-	close_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	head.add_child(close_hint)
-
-	box.add_child(TacticalUIScript.hline(TacticalUIScript.ACCENT_DIM))
-
-	_list = VBoxContainer.new()
-	_list.add_theme_constant_override("separation", 6)
-	box.add_child(_list)
-
+	# 失败提示（例如已经用完 / 正在用药）。正常打开时是空的，不算说明文字。
 	_hint = Label.new()
 	_hint.text = ""
-	_hint.add_theme_font_size_override("font_size", 11)
-	_hint.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
-	box.add_child(_hint)
+	_hint.add_theme_font_size_override("font_size", 13)
+	_hint.add_theme_color_override("font_color", TacticalUIScript.DANGER)
+	_hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	_hint.offset_left = 0.0
+	_hint.offset_right = 0.0
+	_hint.offset_top = -160.0
+	_hint.offset_bottom = -120.0
+	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_hint)
 
-	var footer := Label.new()
-	footer.text = "数字键 1-9 或点击使用 · 用药期间不能冲刺、移速下降"
-	footer.add_theme_font_size_override("font_size", 11)
-	footer.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
-	box.add_child(footer)
+
+# ================================================================ 轮盘绘制
+
+func _draw_wheel() -> void:
+	if _wheel == null:
+		return
+	var c := Vector2(WHEEL_SIZE, WHEEL_SIZE) * 0.5
+	var n := _rows.size()
+
+	# 外圈底：半透明，战场要能透出来，但暗到文字仍清楚。
+	_wheel.draw_circle(c, OUTER_R + 14.0, Color(0.02, 0.03, 0.04, 0.34))
+	_wheel.draw_arc(c, OUTER_R + 14.0, 0.0, TAU, 96,
+			Color(TacticalUIScript.BORDER.r, TacticalUIScript.BORDER.g,
+					TacticalUIScript.BORDER.b, 0.55), 1.0, true)
+
+	if n > 0:
+		var step := TAU / float(n)
+		for i in n:
+			var a0 := -PI * 0.5 + step * float(i)
+			# 每个扇区自己铺一层底，隔一个稍亮一点，扇区边界才分得开。
+			# 往亮里做而不是往暗里做：底下的战场本来就黑，暗底铺上去等于看不见。
+			var plate_alpha := 0.40 if i % 2 == 0 else 0.30
+			_wheel.draw_colored_polygon(_sector(c, a0, a0 + step),
+					Color(0.13, 0.15, 0.18, plate_alpha))
+			if i == _hover:
+				_wheel.draw_colored_polygon(_sector(c, a0, a0 + step),
+						Color(TacticalUIScript.ACCENT.r, TacticalUIScript.ACCENT.g,
+								TacticalUIScript.ACCENT.b, 0.28))
+				_wheel.draw_arc(c, OUTER_R - 1.5, a0, a0 + step, 28,
+						Color(TacticalUIScript.ACCENT.r, TacticalUIScript.ACCENT.g,
+								TacticalUIScript.ACCENT.b, 0.95), 2.0, true)
+			var dir := Vector2(cos(a0), sin(a0))
+			_wheel.draw_line(c + dir * INNER_R, c + dir * OUTER_R,
+					Color(TacticalUIScript.BORDER.r, TacticalUIScript.BORDER.g,
+							TacticalUIScript.BORDER.b, 0.6), 1.0, true)
+		_wheel.draw_arc(c, OUTER_R, 0.0, TAU, 96,
+				Color(TacticalUIScript.BORDER.r, TacticalUIScript.BORDER.g,
+						TacticalUIScript.BORDER.b, 0.7), 1.0, true)
+
+	# 内圈：也半透明，中心留空不写字。
+	_wheel.draw_circle(c, INNER_R, Color(0.10, 0.12, 0.15, 0.55))
+	_wheel.draw_arc(c, INNER_R, 0.0, TAU, 64,
+			Color(TacticalUIScript.ACCENT_DIM.r, TacticalUIScript.ACCENT_DIM.g,
+					TacticalUIScript.ACCENT_DIM.b, 0.8), 1.0, true)
+
+
+## 一个扇区的多边形：先沿内圈画弧，再沿外圈倒着回来。
+func _sector(c: Vector2, a0: float, a1: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var steps := 16
+	for i in steps + 1:
+		var a := lerpf(a0, a1, float(i) / float(steps))
+		pts.append(c + Vector2(cos(a), sin(a)) * INNER_R)
+	for i in range(steps, -1, -1):
+		var a := lerpf(a0, a1, float(i) / float(steps))
+		pts.append(c + Vector2(cos(a), sin(a)) * OUTER_R)
+	return pts
+
+
+# ================================================================ 指针
+
+func _on_wheel_input(event: InputEvent) -> void:
+	if not (event is InputEventMouse):
+		return
+	var mouse := event as InputEventMouse
+	_hover = _index_at(mouse.position)
+	for i in _labels.size():
+		_labels[i].add_theme_color_override("font_color",
+				TacticalUIScript.ACCENT if i == _hover else TacticalUIScript.TEXT_PRIMARY)
+	_wheel.queue_redraw()
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
+			if _hover >= 0 and _hover < _rows.size():
+				_use(_rows[_hover])
+
+
+func _on_wheel_exit() -> void:
+	if _hover == -1:
+		return
+	_hover = -1
+	for label in _labels:
+		label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
+	_wheel.queue_redraw()
+
+
+## 指针在哪个扇区：按角度切，半径范围之外一律算没指着。
+func _index_at(local: Vector2) -> int:
+	var n := _rows.size()
+	if n <= 0:
+		return -1
+	var c := Vector2(WHEEL_SIZE, WHEEL_SIZE) * 0.5
+	var offset := local - c
+	var dist := offset.length()
+	if dist < INNER_R * 0.6 or dist > OUTER_R + 14.0:
+		return -1
+	var ang := atan2(offset.y, offset.x) + PI * 0.5
+	if ang < 0.0:
+		ang += TAU
+	return int(ang / (TAU / float(n))) % n
 
 
 # ================================================================ 列表
 
 func _refresh() -> void:
-	for child in _list.get_children():
-		_list.remove_child(child)
-		child.queue_free()
+	for label in _labels:
+		_wheel.remove_child(label)
+		label.queue_free()
+	_labels.clear()
 	_rows.clear()
 
 	for raw_id in GameState.MEDICAL_IDS:
@@ -207,62 +287,37 @@ func _refresh() -> void:
 		if item.is_empty():
 			continue
 		_rows.append(id)
-		_list.add_child(_make_row(_rows.size(), id, item, count))
+		_labels.append(_make_label(_rows.size(), id, item, count))
 
-	if _rows.is_empty():
-		var empty := Label.new()
-		empty.text = "背包里没有医疗物资"
-		empty.add_theme_font_size_override("font_size", 13)
-		empty.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
-		_list.add_child(empty)
+	_layout_labels()
+	_wheel.queue_redraw()
 
 
-## 一行 = 序号 + 名字 + 余量 + 效果摘要。整行是按钮，点哪都能用。
-func _make_row(index: int, id: String, item: Dictionary, count: int) -> Button:
-	var btn := Button.new()
-	btn.text = "%d　%s　×%d　　　%s" % [
-		index, String(item.get("name", id)), count, _effect_text(item)]
-	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn.custom_minimum_size = Vector2(560, 36)
-	btn.add_theme_font_size_override("font_size", 13)
-	btn.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
-	btn.add_theme_color_override("font_hover_color",
-		TacticalUIScript.ACCENT_HOVER)
-	btn.add_theme_stylebox_override("normal",
-		TacticalUIScript.make_box(TacticalUIScript.SURFACE_CARD,
-				TacticalUIScript.BORDER_SUBTLE, 0, 1, 12, 8))
-	btn.add_theme_stylebox_override("hover",
-		TacticalUIScript.make_box(TacticalUIScript.SURFACE_HOVER,
-				TacticalUIScript.BORDER, 0, 1, 12, 8))
-	btn.add_theme_stylebox_override("pressed",
-		TacticalUIScript.make_box(TacticalUIScript.SURFACE_PRESSED,
-				TacticalUIScript.ACCENT, 0, 1, 12, 8))
-	btn.pressed.connect(_use.bind(id))
-	return btn
+## 一项 = 一句「序号 名字 ×余量」，摆在扇区正中间那圈上。
+func _make_label(index: int, id: String, item: Dictionary, count: int) -> Label:
+	var label := Label.new()
+	label.text = "%d　%s ×%d" % [index, String(item.get("name", id)), count]
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 13)
+	label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.size = Vector2(LABEL_W, LABEL_H)
+	_wheel.add_child(label)
+	return label
 
 
-## 把数据表里的效果字段拼成一行短说明，和背包/图鉴用的是同一套字段。
-func _effect_text(item: Dictionary) -> String:
-	var parts: Array[String] = []
-	if item.has("heal"):
-		parts.append("+%d 生命" % int(item["heal"]))
-	if bool(item.get("stop_bleed", false)):
-		parts.append("止血")
-	if bool(item.get("fix_fracture", false)):
-		parts.append("固定骨折")
-	if bool(item.get("stop_pain", false)):
-		parts.append("止痛")
-	if bool(item.get("pain_block", false)):
-		parts.append("镇痛 %.0f 秒" % float(item["pain_block"]))
-	if item.has("stamina"):
-		parts.append("+%d 体力" % int(item["stamina"]))
-	if item.has("blood"):
-		parts.append("补血")
-	if bool(item.get("adrenaline", false)):
-		parts.append("短时加速")
-	if item.has("use_time"):
-		parts.append("%.1f 秒" % float(item["use_time"]))
-	return " · ".join(parts)
+func _layout_labels() -> void:
+	var n := _labels.size()
+	if n <= 0:
+		return
+	var c := Vector2(WHEEL_SIZE, WHEEL_SIZE) * 0.5
+	var step := TAU / float(n)
+	for i in n:
+		# 单个医疗品就摆在正上方，不然摆到正下方会挡住准星。
+		var angle := -PI * 0.5 if n == 1 else -PI * 0.5 + step * (float(i) + 0.5)
+		var pos := c + Vector2(cos(angle), sin(angle)) * LABEL_R
+		_labels[i].position = pos - Vector2(LABEL_W, LABEL_H) * 0.5
 
 
 func _use(id: String) -> void:
@@ -273,5 +328,4 @@ func _use(id: String) -> void:
 		# 关掉菜单才能看到 HUD 底部的读条；读条本身在 Player 里继续推进。
 		close()
 		return
-	_hint.text = "现在不能用 %s（倒地、正在用药或已用完）" % \
-			String(Items.consumable(id).get("name", id))
+	_hint.text = "现在不能用 %s" % String(Items.consumable(id).get("name", id))

@@ -136,6 +136,36 @@ func _check_menus() -> void:
 	var menu_src := FileAccess.get_file_as_string("res://scripts/ui/medical_menu.gd")
 	_check("菜单不再写死 KEY_H", not menu_src.contains("KEY_H"))
 	_check("背包提示读动作键名", inv_src.contains('_action_key("medical_menu"'))
+	# 转轮式：靠扇区角度定位，不再是一行行的按钮列表。
+	_check("菜单是转轮（有扇区多边形）", menu_src.contains("_sector("))
+	_check("菜单按角度取扇区", menu_src.contains("func _index_at("))
+	_check("菜单不再有列表容器", not menu_src.contains("VBoxContainer"))
+	# 只剩名字 + 余量：效果摘要、底部操作说明这类解释性文字都去掉。
+	_check("去掉效果摘要生成", not menu_src.contains("_effect_text"))
+	_check("去掉底部操作说明", not menu_src.contains("用药期间不能冲刺"))
+	_check("半透明轮盘", menu_src.contains("Color(0.02, 0.03, 0.04, 0.32)"))
+	if menu != null:
+		# 指针扇区换算：5 个扇区时，正上 0 / 正右 1 / 正下 2 / 正左 3，内圈中心无效。
+		var rows: Array[String] = ["a", "b", "c", "d", "e"]
+		menu.set("_rows", rows)
+		# 轮盘是 560x560，中心在 (280, 280)。
+		var half := 280.0
+		_check("正上方是第 1 个扇区",
+				int(menu.call("_index_at", Vector2(half, half - 150.0))) == 0,
+				str(menu.call("_index_at", Vector2(half, half - 150.0))))
+		_check("正右方是第 2 个扇区",
+				int(menu.call("_index_at", Vector2(half + 150.0, half))) == 1,
+				str(menu.call("_index_at", Vector2(half + 150.0, half))))
+		_check("正下方是第 3 个扇区",
+				int(menu.call("_index_at", Vector2(half, half + 150.0))) == 2,
+				str(menu.call("_index_at", Vector2(half, half + 150.0))))
+		_check("正左方是第 4 个扇区",
+				int(menu.call("_index_at", Vector2(half - 150.0, half))) == 3,
+				str(menu.call("_index_at", Vector2(half - 150.0, half))))
+		_check("内圈中心不选任何扇区",
+				int(menu.call("_index_at", Vector2(half, half))) == -1)
+		var empty_rows: Array[String] = []
+		menu.set("_rows", empty_rows)
 
 
 ## 头盔精简：只剩 4 顶，旧型号全部下线，映射表同步。
