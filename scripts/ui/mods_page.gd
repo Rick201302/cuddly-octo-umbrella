@@ -16,6 +16,7 @@ extends Control
 ## 没买断的枪/配件、不存在的 id 在读取时会被静默跳过，不会白送装备。
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+const LoadoutWorkshopScript := preload("res://scripts/ui/loadout_workshop.gd")
 
 const MODS_DIR := "user://mods"
 const LOADOUT_DIR := "user://mods/loadouts"
@@ -26,6 +27,8 @@ const COLOR_BG := Color(0.02, 0.03, 0.04, 1.0)
 var _on_back := Callable()
 var _status: Label
 var _list_box: VBoxContainer
+# 二级页「制作配装」：第一次点开才创建，返回时只隐藏不销毁（再做一次不用重建）。
+var _workshop: Control
 
 
 ## 大厅把「返回主页」的回调交进来：模组页不认识大厅的页面表。
@@ -47,6 +50,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
+		# 二级页开着时先退回模组页，别一下跳回主菜单。
+		if _workshop != null and _workshop.visible:
+			_hide_workshop()
+			return
 		_request_back()
 
 
@@ -107,6 +114,7 @@ func _build_layout() -> void:
 	side.custom_minimum_size = Vector2(320, 0)
 	body.add_child(side)
 
+	side.add_child(_wide_button("制作配装", _open_workshop))
 	side.add_child(_wide_button("打开文件夹", _open_mods_folder))
 	side.add_child(_wide_button("打开存档文件夹", _open_save_folder))
 	side.add_child(_wide_button("刷新列表", _refresh))
@@ -144,6 +152,23 @@ func _wide_button(text: String, on_press: Callable) -> Button:
 	TacticalUI.style_choice_button(button, false)
 	button.pressed.connect(on_press)
 	return button
+
+
+# ---------------------------------------------------------------- 二级页
+
+## 「制作配装」：在游戏里改配装、导出成 .json。整屏盖在模组页上。
+func _open_workshop() -> void:
+	if _workshop == null:
+		_workshop = LoadoutWorkshopScript.new()
+		_workshop.setup(_hide_workshop)
+		add_child(_workshop)
+	_workshop.visible = true
+	_workshop.call("reload")
+
+
+func _hide_workshop() -> void:
+	if _workshop != null:
+		_workshop.visible = false
 
 
 # ---------------------------------------------------------------- 目录

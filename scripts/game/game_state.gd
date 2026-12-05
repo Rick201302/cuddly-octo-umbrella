@@ -2113,6 +2113,9 @@ func _legacy_preset_path() -> String:
 func _build_preset_entry(preset_name: String, weapons: Dictionary) -> Dictionary:
 	return {
 		"name": preset_name,
+		# 来源标记：模组导入的写成 "mod"，部署台据此把它们收进可折叠的文件夹；
+		# 自己存的是 "local"。老存档没有这个字段，读取时按 "local" 兜。
+		"origin": "local",
 		"weapons": weapons.duplicate(true),
 		"ammo": ammo_per_slot.duplicate(true),
 		"throwables": deployed_throwables.duplicate(true),
@@ -2179,6 +2182,9 @@ func import_loadout_preset(entry: Dictionary) -> String:
 	var final_name := _unique_preset_name(base_name, presets)
 	var clean: Dictionary = entry.duplicate(true)
 	clean["name"] = final_name
+	# 模组来的配装打上来源标记：部署台把它们收进「模组配装」文件夹，不挤占自己存的。
+	# 文件里自带的 origin 一律不要 —— 只有本地这条导入路径有权决定来源。
+	clean["origin"] = "mod"
 	presets.append(clean)
 	if not _write_presets(presets):
 		return ""
@@ -2245,6 +2251,39 @@ func list_loadout_presets() -> Array[String]:
 
 func has_loadout_preset() -> bool:
 	return not list_loadout_presets().is_empty()
+
+
+## 一套已存配装的来源：模组导入的返回 "mod"，其余返回 "local"。
+## 内置配装不算在已存列表里，调用方自己用 is_builtin_preset() 判。
+func preset_origin(preset_name: String) -> String:
+	for item in _read_presets():
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		if String(item.get("name", "")) != preset_name:
+			continue
+		var origin := String(item.get("origin", "local"))
+		return "mod" if origin == "mod" else "local"
+	return "local"
+
+
+## 取一套已存配装的原始条目（含全部字段），给"导出配装"用。找不到返回空字典。
+func loadout_preset_entry(preset_name: String) -> Dictionary:
+	for item in _read_presets():
+		if typeof(item) == TYPE_DICTIONARY and String(item.get("name", "")) == preset_name:
+			return item.duplicate(true)
+	return {}
+
+
+## 把当前手上的配装打包成可导出的条目。
+## weapons 是三格槽位字典 {"large1":..,"large2":..,"sidearm":..}：制作配装页自己维护它，
+## 其余字段（弹药/医疗/护甲/配件）全部取当前 GameState，和部署台"保存当前配装"是同一份数据。
+func preset_entry_for_export(preset_name: String, weapons: Dictionary) -> Dictionary:
+	var clean_name := preset_name.strip_edges()
+	if clean_name == "":
+		clean_name = "默认"
+	var entry := _build_preset_entry(clean_name, weapons)
+	entry["origin"] = "export"
+	return entry
 
 
 ## 读取指定配装并立刻作用到全局状态，返回三格武器选择（部署台据此重建界面）。

@@ -23,6 +23,15 @@ func _ready() -> void:
 		var path := "res://dev/lobby_%s.png" % page_id
 		var err := img.save_png(path)
 		print("LOBBY: %s (%s)" % [path, "ok" if err == OK else "失败"])
+	# 模组 → 制作配装：整屏二级页，单独拍一张。
+	lobby.visible = false
+	var workshop: Control = load("res://scripts/ui/loadout_workshop.gd").new()
+	workshop.setup(Callable())
+	add_child(workshop)
+	await get_tree().create_timer(0.5).timeout
+	await RenderingServer.frame_post_draw
+	var img2 := get_viewport().get_texture().get_image()
+	print("LOBBY: res://dev/mods_workshop.png (%s)" % ("ok" if img2.save_png("res://dev/mods_workshop.png") == OK else "失败"))
 	_remove_sample_mod()
 	get_tree().quit(0)
 

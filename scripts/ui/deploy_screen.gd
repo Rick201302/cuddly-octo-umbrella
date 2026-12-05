@@ -154,6 +154,8 @@ var _gear_hint_kind := ""
 ## 购买确认弹窗的整层节点，同一时间只允许存在一个。
 var _confirm_layer: Control = null
 var _preset_hint := ""
+# 模组配装文件夹是否展开：默认收起，玩家点一次才铺开。
+var _mod_presets_open := false
 # 备用瞄具携带区的独立提示，避免和武器配件区的兼容性提示互相串场。
 # 每个武器位当前展开的配件槽（"" = 不展开）。单层结构，不做嵌套面板。
 var _selected_attach_slot := {
@@ -2638,7 +2640,17 @@ func _build_preset_tab(parent: VBoxContainer) -> void:
 	parent.add_child(row)
 
 	var names := GameState.list_loadout_presets()
-	if names.is_empty():
+	# 分成"自己存的"和"模组导入的"两组：模组配装收进可折叠的文件夹，默认收起，
+	# 一次导入十几套也不会把配装页挤爆，自己存的那几套永远在上面。
+	var own_names: Array[String] = []
+	var mod_names: Array[String] = []
+	for preset_name: String in names:
+		if GameState.preset_origin(preset_name) == "mod":
+			mod_names.append(preset_name)
+		else:
+			own_names.append(preset_name)
+
+	if own_names.is_empty() and mod_names.is_empty():
 		parent.add_child(_small_label("还没有保存过配装。"))
 	else:
 		# 2 列排列：名字 + 读取 / 保存 / 重命名 / 删除，四个按钮一行放得下。
@@ -2646,63 +2658,89 @@ func _build_preset_tab(parent: VBoxContainer) -> void:
 		grid.columns = 2
 		grid.add_theme_constant_override("h_separation", 10)
 		grid.add_theme_constant_override("v_separation", 6)
-		for preset_name: String in names:
-			var card := HBoxContainer.new()
-			card.add_theme_constant_override("separation", 4)
-			var name_label := Label.new()
-			name_label.text = preset_name
-			name_label.custom_minimum_size = Vector2(220, 28)
-			name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-			card.add_child(name_label)
-
-			# 内置配装：只给"读取"，不提供保存/重命名/删除（写死在代码里，删了也会回来）。
-			var builtin := GameState.is_builtin_preset(preset_name)
-			if builtin:
-				var tag := Label.new()
-				tag.text = "内置"
-				tag.add_theme_font_size_override("font_size", 11)
-				tag.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
-				tag.custom_minimum_size = Vector2(40, 28)
-				tag.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-				card.add_child(tag)
-
-			var load_button := Button.new()
-			load_button.text = "读取"
-			load_button.custom_minimum_size = Vector2(64, 28)
-			load_button.set_meta("not_a_choice", true)
-			load_button.pressed.connect(_on_load_preset.bind(preset_name))
-			card.add_child(load_button)
-			if builtin:
-				parent.add_child(grid)
-				grid.add_child(card)
-				continue
-
-			# 卡片上直接"保存"= 用当前配装覆盖这一套，方便随时把改动写回去。
-			var overwrite_button := Button.new()
-			overwrite_button.text = "保存"
-			overwrite_button.custom_minimum_size = Vector2(64, 28)
-			overwrite_button.set_meta("not_a_choice", true)
-			overwrite_button.pressed.connect(_request_save_preset.bind(preset_name))
-			card.add_child(overwrite_button)
-
-			var rename_button := Button.new()
-			rename_button.text = "重命名"
-			rename_button.custom_minimum_size = Vector2(76, 28)
-			rename_button.set_meta("not_a_choice", true)
-			rename_button.pressed.connect(_open_rename_dialog.bind(preset_name))
-			card.add_child(rename_button)
-
-			var delete_button := Button.new()
-			delete_button.text = "删除"
-			delete_button.custom_minimum_size = Vector2(64, 28)
-			delete_button.set_meta("not_a_choice", true)
-			delete_button.pressed.connect(_on_delete_preset.bind(preset_name))
-			card.add_child(delete_button)
-			grid.add_child(card)
+		for preset_name: String in own_names:
+			grid.add_child(_preset_card(preset_name))
 		parent.add_child(grid)
+
+	if not mod_names.is_empty():
+		var folder := Button.new()
+		folder.text = "%s 模组配装（%d）" % ["▾" if _mod_presets_open else "▸", mod_names.size()]
+		folder.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		folder.custom_minimum_size = Vector2(0, 30)
+		folder.set_meta("not_a_choice", true)
+		folder.pressed.connect(_toggle_mod_presets)
+		parent.add_child(folder)
+		if _mod_presets_open:
+			var mod_grid := GridContainer.new()
+			mod_grid.columns = 2
+			mod_grid.add_theme_constant_override("h_separation", 10)
+			mod_grid.add_theme_constant_override("v_separation", 6)
+			for preset_name: String in mod_names:
+				mod_grid.add_child(_preset_card(preset_name))
+			parent.add_child(mod_grid)
 
 	if _preset_hint != "":
 		parent.add_child(_small_label(_preset_hint))
+
+
+func _toggle_mod_presets() -> void:
+	_mod_presets_open = not _mod_presets_open
+	_rebuild_content()
+
+
+## 单套配装一行：名字 + 来源标记 + 读取 / 保存 / 重命名 / 删除。
+## 内置配装写死在代码里，只给"读取"（删了也会回来，所以不给覆盖和删除）。
+func _preset_card(preset_name: String) -> Control:
+	var card := HBoxContainer.new()
+	card.add_theme_constant_override("separation", 4)
+	var name_label := Label.new()
+	name_label.text = preset_name
+	name_label.custom_minimum_size = Vector2(220, 28)
+	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	card.add_child(name_label)
+
+	var builtin := GameState.is_builtin_preset(preset_name)
+	var tag_text := "内置" if builtin else ("模组" if GameState.preset_origin(preset_name) == "mod" else "")
+	if tag_text != "":
+		var tag := Label.new()
+		tag.text = tag_text
+		tag.add_theme_font_size_override("font_size", 11)
+		tag.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
+		tag.custom_minimum_size = Vector2(40, 28)
+		tag.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		card.add_child(tag)
+
+	var load_button := Button.new()
+	load_button.text = "读取"
+	load_button.custom_minimum_size = Vector2(64, 28)
+	load_button.set_meta("not_a_choice", true)
+	load_button.pressed.connect(_on_load_preset.bind(preset_name))
+	card.add_child(load_button)
+	if builtin:
+		return card
+
+	# 卡片上直接"保存"= 用当前配装覆盖这一套，方便随时把改动写回去。
+	var overwrite_button := Button.new()
+	overwrite_button.text = "保存"
+	overwrite_button.custom_minimum_size = Vector2(64, 28)
+	overwrite_button.set_meta("not_a_choice", true)
+	overwrite_button.pressed.connect(_request_save_preset.bind(preset_name))
+	card.add_child(overwrite_button)
+
+	var rename_button := Button.new()
+	rename_button.text = "重命名"
+	rename_button.custom_minimum_size = Vector2(76, 28)
+	rename_button.set_meta("not_a_choice", true)
+	rename_button.pressed.connect(_open_rename_dialog.bind(preset_name))
+	card.add_child(rename_button)
+
+	var delete_button := Button.new()
+	delete_button.text = "删除"
+	delete_button.custom_minimum_size = Vector2(64, 28)
+	delete_button.set_meta("not_a_choice", true)
+	delete_button.pressed.connect(_on_delete_preset.bind(preset_name))
+	card.add_child(delete_button)
+	return card
 
 
 func _on_preset_name_changed(text: String) -> void:
