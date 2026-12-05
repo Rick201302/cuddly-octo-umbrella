@@ -637,13 +637,13 @@ func _add_attachments() -> void:
 		var flash := float(a.get("flash_mult", 1.0))
 		if not is_equal_approx(flash, 1.0):
 			specs.append(["枪口焰", "×%.2f" % flash])
-		# 制退器真正的代价不在夜里，而在白天糊自己眼睛：把眩光峰值直接写成百分比。
-		var glare := Items.flash_glare(flash)
-		if glare > 0.0:
-			specs.append(["爆风眩光", "视野遮白 %d%%" % int(round(glare * 100.0))])
 		var noise := float(a.get("noise_mult", 1.0))
 		if not is_equal_approx(noise, 1.0):
 			specs.append(["枪声", "×%.2f" % noise])
+		# 每发消耗的体力：枪口和枪托都会乘上去，连射时是实打实的续航代价。
+		var shot_stamina := float(a.get("stamina_mult", 1.0))
+		if not is_equal_approx(shot_stamina, 1.0):
+			specs.append(["每发体力", "×%.2f" % shot_stamina])
 		specs.append(["价格", "%d" % int(a.get("price", 0))])
 		var sub := String(Items.SLOT_NAME.get(slot, slot))
 		_add_entry("attach", String(a.get("name", "")), sub, String(a.get("desc", "")), specs,

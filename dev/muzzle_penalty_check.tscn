@@ -2,5 +2,5 @@
 
 [ext_resource type="Script" path="res://dev/muzzle_penalty_check.gd" id="1"]
 
-[node name="MuzzlePenaltyCheck" type="Node3D"]
+[node name="MuzzlePenaltyCheck" type="Node"]
 script = ExtResource("1")

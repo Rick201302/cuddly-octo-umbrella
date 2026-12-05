@@ -989,11 +989,10 @@ func _check_sight() -> bool:
 		if _player_light_on:
 			effective_range = maxf(effective_range, FLASHLIGHT_SIGHT_RANGE)
 		if _now() - _player_fired_time <= MUZZLE_FLASH_EXPOSE:
-			# 消音器把枪口焰压小后，夜里被"点亮"的距离也跟着缩短；
-			# 制退器相反，焰光更大更亮，敌人隔着更远就能被这一闪钉住位置。
+			# 消音器把枪口焰压小后，夜里被"点亮"的距离也跟着缩短。
 			var flash_dist := MUZZLE_FLASH_SIGHT_RANGE
 			if player.weapon != null and player.weapon.has_method("flash_multiplier"):
-				flash_dist *= clampf(float(player.weapon.flash_multiplier()), 0.2, 1.6)
+				flash_dist *= clampf(float(player.weapon.flash_multiplier()), 0.2, 1.0)
 			effective_range = maxf(effective_range, flash_dist)
 
 	# 警戒度接入视距：刚交过火/被压制的敌人看得更远，最多 +15%。

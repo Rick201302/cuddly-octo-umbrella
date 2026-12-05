@@ -32,17 +32,20 @@ const ATTACHMENTS := [
 		"spread_mult": 1.0, "recoil_mult": 0.98, "flash_mult": 0.28, "noise_mult": 1.0,
 		"desc": "美军制式鸟笼消焰器，把枪口焰压到原来的三成，夜里不容易暴露位置。"},
 	{"id": "compensator", "name": "SureFire SFMB 制退器", "slot": "muzzle", "price": 480,
-		"spread_mult": 0.88, "recoil_mult": 0.62, "flash_mult": 1.60, "noise_mult": 1.0,
-		"desc": "侧向导气制退器，后坐力压掉四成，连发时枪口几乎不跳。代价是泄出的火药气在枪口前方炸开：不光夜里就是一团大火球，白天的爆风也会糊住你自己的视线，连发时眼前一片白。"},
+		"spread_mult": 0.88, "recoil_mult": 0.62, "flash_mult": 1.05, "noise_mult": 1.0,
+		"stamina_mult": 1.45,
+		"desc": "侧向导气制退器，后坐力压掉近四成，连发时枪口几乎不跳；代价是气体会往后喷，每发更费体力。"},
 	{"id": "suppressor", "name": "SureFire SOCOM 消音器", "slot": "muzzle", "price": 820,
 		"spread_mult": 0.94, "recoil_mult": 0.82, "flash_mult": 0.0, "noise_mult": 0.22,
 		"desc": "快拆式消音器，枪声降到底噪，枪口焰完全消失，后坐也顺带压了一截。"},
 	{"id": "comp_light", "name": "轻型补偿器", "slot": "muzzle", "price": 380,
-		"spread_mult": 0.95, "recoil_mult": 0.78, "flash_mult": 1.30, "noise_mult": 1.0,
-		"desc": "铝合金轻型补偿器，压枪口上跳，重量代价最小；代价比全尺寸制退器轻，但枪口焰和扬尘仍比原厂明显。"},
+		"spread_mult": 0.95, "recoil_mult": 0.78, "flash_mult": 1.0, "noise_mult": 1.0,
+		"stamina_mult": 1.25,
+		"desc": "铝合金轻型补偿器，压枪口上跳，体力代价也最小。"},
 	{"id": "muzzle_brake", "name": "三室制退器", "slot": "muzzle", "price": 560,
-		"spread_mult": 1.02, "recoil_mult": 0.55, "flash_mult": 2.10, "noise_mult": 1.0,
-		"desc": "三腔制退，后坐压得最狠。三腔把火药气全泄到枪口两侧，白天也是一团能晃瞎自己的白闪，还会掀起一地浮尘，位置也卖得最干净。"},
+		"spread_mult": 1.02, "recoil_mult": 0.55, "flash_mult": 1.15, "noise_mult": 1.0,
+		"stamina_mult": 1.70,
+		"desc": "三腔制退，后坐压得最狠；代价是每发都要用身体扛住这股反冲，连射很快掉体力。"},
 	{"id": "muzzle_flash_hd", "name": "四叉消焰器", "slot": "muzzle", "price": 340,
 		"spread_mult": 1.0, "recoil_mult": 0.96, "flash_mult": 0.18, "noise_mult": 1.0,
 		"desc": "四叉消焰结构，夜间几乎看不到枪口焰，控枪提升有限。"},
@@ -268,18 +271,6 @@ static func mag_capacity(aid: String, caliber_id: String, base_size: int) -> int
 
 static func is_attachment(id: String) -> bool:
 	return not attachment(id).is_empty()
-
-
-## 枪口焰超过原厂（1.0）的部分才算"爆风惩罚"：制退器把火药气往侧后方泄，
-## 枪口前方糊上一层白光。返回 0 ~ 0.34，供 HUD 叠全屏眩光。
-## 用倍率的超出量而不是倍率本身，是为了让消焰器/消音器（< 1.0）一点也不受影响。
-static func flash_glare(mult: float) -> float:
-	return clampf((mult - 1.0) * 0.34, 0.0, 0.34)
-
-
-## 枪口烟 / 扬尘的规模倍率：制退器会把枪口前的地面浮尘一起掀起来，白天也看得见。
-static func flash_dust(mult: float) -> float:
-	return clampf(mult, 0.35, 2.2)
 
 
 ## 某槽位未装任何配件时应显示的默认 id。
