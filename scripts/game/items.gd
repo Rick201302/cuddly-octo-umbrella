@@ -565,28 +565,12 @@ const HELMETS := [
 		"vision_occlusion": 0.0, "parts": [], "desc": "不戴头盔。"},
 	{"id": "helmet_steel", "name": "M1 钢盔", "block": 0.25, "weight": 1.3, "price": 400,
 		"vision_occlusion": 0.04, "parts": ["top"], "desc": "二战遗留钢盔，只护头顶。"},
-	{"id": "helmet_ssh68", "name": "SSh-68 钢盔", "block": 0.20, "weight": 1.8, "price": 300,
-		"vision_occlusion": 0.05, "parts": ["top"], "desc": "老式钢盔，防护一般、胜在便宜，重量并不轻。"},
-	{"id": "helmet_kevlar", "name": "凯夫拉高切", "block": 0.45, "weight": 1.1, "price": 1200,
-		"vision_occlusion": 0.06, "parts": ["top", "high_cut"], "desc": "高切盔，护耳以上，便于佩戴耳机。"},
-	{"id": "helmet_mich", "name": "MICH 2000 高切", "block": 0.38, "weight": 1.5, "price": 900,
-		"vision_occlusion": 0.08, "parts": ["top", "high_cut"], "desc": "制式战斗头盔，防护与重量都居中。"},
-	{"id": "helmet_fast", "name": "FAST MT 高切", "block": 0.42, "weight": 1.15, "price": 1500,
-		"vision_occlusion": 0.09, "parts": ["top", "high_cut"], "desc": "轻量化高切盔，挂载点多，机动性好。"},
-	{"id": "helmet_uhmwpe", "name": "UHMWPE 低切", "block": 0.55, "weight": 1.2, "price": 2000,
-		"vision_occlusion": 0.10, "parts": ["top", "low_cut", "ears"], "desc": "低切盔带护耳，防护面积更大。"},
-	{"id": "helmet_fast_xp", "name": "FAST XP 高切", "block": 0.50, "weight": 1.3, "price": 2200,
-		"vision_occlusion": 0.10, "parts": ["top", "high_cut"], "desc": "加强型 FAST，防护提升，重量只多一点。"},
-	{"id": "helmet_airframe", "name": "Airframe 高切", "block": 0.48, "weight": 1.05, "price": 2600,
-		"vision_occlusion": 0.08, "parts": ["top", "high_cut", "ears"], "desc": "碳纤维壳体，最轻的高防护盔。"},
-	{"id": "helmet_ulach", "name": "Ulach 防弹盔", "block": 0.52, "weight": 1.7, "price": 2800,
-		"vision_occlusion": 0.14, "parts": ["top", "low_cut", "ears"], "desc": "低切全耳防护，适合室内近战。"},
-	{"id": "helmet_titan", "name": "钛合金全罩", "block": 0.65, "weight": 2.7, "price": 3200,
-		"vision_occlusion": 0.34, "parts": ["top", "low_cut", "face", "jaw", "ears"], "desc": "带面罩和护颚，防护最全面但最重。"},
-	{"id": "helmet_rys", "name": "Rys-T 重型盔", "block": 0.66, "weight": 3.0, "price": 3400,
-		"vision_occlusion": 0.38, "parts": ["top", "low_cut", "face", "ears"], "desc": "重型防弹盔，正面防护强，重量明显。"},
+	{"id": "helmet_fast", "name": "FAST MT 高切", "block": 0.45, "weight": 1.15, "price": 1500,
+		"vision_occlusion": 0.09, "parts": ["top", "high_cut"], "desc": "轻量化高切盔，只压帽檐一圈，便于佩戴耳机；代表性的现代战斗盔，防护与机动平衡。"},
+	{"id": "helmet_uhmwpe", "name": "UHMWPE 低切", "block": 0.55, "weight": 1.3, "price": 2400,
+		"vision_occlusion": 0.10, "parts": ["top", "low_cut", "ears"], "desc": "低切盔带护耳，左右和下方视野收窄，防护面积明显大于高切盔。"},
 	{"id": "helmet_altyn", "name": "Altyn 钛合金全罩", "block": 0.72, "weight": 3.8, "price": 4600,
-		"vision_occlusion": 0.45, "parts": ["top", "low_cut", "face", "jaw", "ears"], "desc": "全罩式重型盔，防护最高，负重也最大。"},
+		"vision_occlusion": 0.45, "parts": ["top", "low_cut", "face", "jaw", "ears"], "desc": "全罩式重型盔，脸和下巴一起护住，防护最高、负重也最大；戴着它看出去只剩一条缝。"},
 ]
 
 ## 头盔耳机：降低闪光弹耳鸣时长与音量，不提供防弹。
@@ -620,11 +604,10 @@ const MASKS := [
 ## 高切几乎不挡、中切略挡、低切护耳挡一圈、全罩带面罩挡最多。
 const HELMET_CUTS := {
 	"helmet_none": "none",
-	"helmet_steel": "mid", "helmet_ssh68": "mid",
-	"helmet_kevlar": "high", "helmet_mich": "high",
-	"helmet_fast": "high", "helmet_fast_xp": "high", "helmet_airframe": "high",
-	"helmet_uhmwpe": "low", "helmet_ulach": "low",
-	"helmet_titan": "full", "helmet_rys": "full", "helmet_altyn": "full",
+	"helmet_steel": "mid",
+	"helmet_fast": "high",
+	"helmet_uhmwpe": "low",
+	"helmet_altyn": "full",
 }
 const HELMET_CUT_OCCLUSION := {"none": 0.0, "high": 0.04, "mid": 0.06, "low": 0.08, "full": 0.13}
 const HELMET_CUT_NAMES := {"none": "无", "high": "高切", "mid": "中切", "low": "低切", "full": "全罩"}
@@ -636,16 +619,8 @@ const HELMET_CUT_NAMES := {"none": "无", "high": "高切", "mid": "中切", "lo
 const HELMET_VIEW_PROFILES := {
 	"helmet_none": {"side": 0.0, "top": 0.0, "bottom": 0.0},
 	"helmet_steel": {"side": 0.0, "top": 0.11, "bottom": 0.075},
-	"helmet_ssh68": {"side": 0.0, "top": 0.115, "bottom": 0.08},
-	"helmet_kevlar": {"side": 0.045, "top": 0.06, "bottom": 0.0},
-	"helmet_mich": {"side": 0.055, "top": 0.068, "bottom": 0.012},
 	"helmet_fast": {"side": 0.042, "top": 0.055, "bottom": 0.0},
-	"helmet_fast_xp": {"side": 0.05, "top": 0.065, "bottom": 0.01},
-	"helmet_airframe": {"side": 0.04, "top": 0.052, "bottom": 0.0},
 	"helmet_uhmwpe": {"side": 0.14, "top": 0.08, "bottom": 0.09},
-	"helmet_ulach": {"side": 0.16, "top": 0.09, "bottom": 0.10},
-	"helmet_titan": {"side": 0.26, "top": 0.16, "bottom": 0.17},
-	"helmet_rys": {"side": 0.24, "top": 0.15, "bottom": 0.15},
 	"helmet_altyn": {"side": 0.28, "top": 0.18, "bottom": 0.19},
 }
 
@@ -958,9 +933,9 @@ static func helmet_from_legacy_level(level: int) -> String:
 		1:
 			return "helmet_steel"
 		2:
-			return "helmet_kevlar"
+			return "helmet_uhmwpe"
 		3:
-			return "helmet_titan"
+			return "helmet_altyn"
 	return "helmet_none"
 
 
@@ -969,9 +944,9 @@ static func helmet_legacy_level(id: String) -> int:
 	match id:
 		"helmet_steel":
 			return 1
-		"helmet_kevlar", "helmet_uhmwpe":
+		"helmet_fast", "helmet_uhmwpe":
 			return 2
-		"helmet_titan":
+		"helmet_altyn":
 			return 3
 	return 0
 
@@ -1018,6 +993,10 @@ const CONSUMABLES := [
 		"adrenaline": true,
 		"use_time": 1.5,
 		"desc": "15 秒内小幅提升移动速度且不消耗体力；药效结束后体力立刻清零。"},
+	{"id": "energy_drink", "name": "能量饮料", "price": 130, "stack_max": 6, "carry_size": 2, "weight": 0.30,
+		"stamina": 20, "use_move_mult": 0.55,
+		"use_time": 3.0,
+		"desc": "喝下回复 20 点体力，没有任何副作用；灌饮料这 3 秒里只能慢走（移速 55%）。"},
 	{"id": "grenade", "name": "M67 破片手雷", "price": 250, "stack_max": 4, "weight": 0.40,
 		"desc": "延时破片手雷。金属弹体压手，带满四颗明显变沉。"},
 	{"id": "smoke", "name": "M18 烟雾弹", "price": 180, "stack_max": 4, "weight": 0.50,

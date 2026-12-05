@@ -295,6 +295,9 @@ var revive_progress := 0.0
 var _downed_rect: ColorRect
 var _healing := 0.0
 var _healing_total := 0.0
+## 本次用药期间的移速倍率：默认沿用包扎的 HEAL_MOVE_MULT，
+## 能量饮料这类"边喝边走得慢一点"的药用自己的 use_move_mult 覆盖。
+var _healing_move_mult := HEAL_MOVE_MULT
 # 进度条走完才结算的药效。中途中弹会清空 pending，库存不扣除。
 var _pending_medical: Dictionary = {}
 var _pending_medical_id := ""
@@ -1415,9 +1418,9 @@ func _physics_process(delta: float) -> void:
 	# 肾上腺素只给一点速度，不改变蹲/冲刺的档位关系。
 	if adrenaline > 0.0:
 		speed *= ADRENALINE_SPEED_MULT
-	# 包扎时双手离开武器，只能小步挪动。
+	# 包扎时双手离开武器，只能小步挪动；具体倍率由正在用的药决定。
 	if healing:
-		speed *= HEAL_MOVE_MULT
+		speed *= _healing_move_mult
 	# 任务目标交互：手在操作设备/拷贝资料，同样只能挪动。
 	if mission_interacting:
 		speed *= MISSION_INTERACT_MOVE_MULT
@@ -2410,7 +2413,8 @@ func use_medical(item_id: String) -> bool:
 	# 手雷/烟雾弹也在消耗品表里，但没有医疗字段，不能当药吃。
 	if not (item.has("heal") or item.has("stop_bleed")
 			or item.has("fix_fracture") or item.has("stop_pain")
-			or item.has("adrenaline") or item.has("pain_block")):
+			or item.has("adrenaline") or item.has("pain_block")
+			or item.has("stamina")):
 		return false
 	if GameState.item_count(item_id) <= 0:
 		return false
@@ -2429,6 +2433,8 @@ func use_medical(item_id: String) -> bool:
 	# 每种药有自己的使用时长：止痛药最快，夹板最慢。数据没配就退回默认 2 秒。
 	_healing_total = maxf(0.1, float(item.get("use_time", HEAL_TIME)))
 	_healing = _healing_total
+	# 每种药可以自带用药期移速：能量饮料边灌边走，比包扎（0.25）快但明显拖沓。
+	_healing_move_mult = float(item.get("use_move_mult", HEAL_MOVE_MULT))
 	Sfx.play("reload_in", -7.0, 1.15)
 	return true
 
@@ -2480,6 +2486,7 @@ func _finish_medical() -> void:
 	healing = false
 	_healing = 0.0
 	_healing_total = 0.0
+	_healing_move_mult = HEAL_MOVE_MULT
 	var item := _pending_medical
 	var item_id := _pending_medical_id
 	_pending_medical = {}
@@ -2544,6 +2551,11 @@ func _finish_medical() -> void:
 	# 肾上腺素不治病，只开一个 15 秒的加速窗口；重复使用只刷新时长，不叠加。
 	if bool(item.get("adrenaline", false)):
 		adrenaline = ADRENALINE_TIME
+	# 能量饮料：直接补体力，不碰生命/流血，也没有药效后遗症。
+	var stamina_gain := float(item.get("stamina", 0.0))
+	if stamina_gain > 0.0:
+		stamina = minf(max_stamina, stamina + stamina_gain)
+		_stamina_delay = STAMINA_DELAY
 	heal_used.emit(String(item.get("name", item_id)))
 
 
@@ -2554,6 +2566,7 @@ func interrupt_healing(reason := "治疗被打断") -> void:
 	healing = false
 	_healing = 0.0
 	_healing_total = 0.0
+	_healing_move_mult = HEAL_MOVE_MULT
 	_pending_medical = {}
 	_pending_medical_id = ""
 	heal_failed.emit(reason)
@@ -3061,6 +3074,7 @@ func _die() -> void:
 	healing = false
 	_healing = 0.0
 	_healing_total = 0.0
+	_healing_move_mult = HEAL_MOVE_MULT
 	_pending_medical = {}
 	_pending_medical_id = ""
 	adrenaline = 0.0

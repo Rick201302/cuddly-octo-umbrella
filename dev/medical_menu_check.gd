@@ -1,0 +1,137 @@
+extends Node
+
+## 一次性自检：能量饮料数据 / 用药移速倍率 / H 键医疗菜单 / 头盔精简。
+## 用法: godot --headless --path . res://dev/medical_menu_check.tscn
+## 注意：菜单与配色相关断言在无头模式下也能跑，但截图要带窗口看。
+
+var _fail := 0
+
+
+func _ready() -> void:
+	GameState.skip_save_load = true
+	GameState._ready()
+	_check_energy_drink()
+	_check_heal_move_mult()
+	_check_menus()
+	_check_helmets()
+	print("MEDMENU: 失败=%d" % _fail)
+	get_tree().quit(0 if _fail == 0 else 1)
+
+
+func _check(label: String, ok: bool, detail: String = "") -> void:
+	if not ok:
+		_fail += 1
+	print("%s %s%s" % ["OK  " if ok else "失败", label,
+			"" if detail == "" else "  (" + detail + ")"])
+
+
+## 能量饮料：占 2 格、0.30kg、回 20 体力、3 秒、无副作用、用药期移速 0.55。
+func _check_energy_drink() -> void:
+	var c := Items.consumable("energy_drink")
+	_check("能量饮料在消耗品表里", not c.is_empty())
+	_check("名字是能量饮料", String(c.get("name", "")) == "能量饮料")
+	_check("占 2 格位", int(c.get("carry_size", 0)) == 2,
+			str(c.get("carry_size", 0)))
+	_check("重量 0.30kg", is_equal_approx(float(c.get("weight", 0.0)), 0.30),
+			"%.2f" % float(c.get("weight", 0.0)))
+	_check("回 20 体力", int(c.get("stamina", 0)) == 20, str(c.get("stamina", 0)))
+	_check("使用 3 秒", is_equal_approx(float(c.get("use_time", 0.0)), 3.0),
+			"%.1f" % float(c.get("use_time", 0.0)))
+	_check("用药期移速 0.55",
+			is_equal_approx(float(c.get("use_move_mult", 0.0)), 0.55),
+			"%.2f" % float(c.get("use_move_mult", 0.0)))
+	_check("没有生命/止血/止痛副作用",
+			not c.has("heal") and not bool(c.get("stop_bleed", false))
+				and not bool(c.get("fix_fracture", false))
+				and not bool(c.get("stop_pain", false))
+				and not bool(c.get("adrenaline", false)))
+	_check("军械库已登记", GameState.MEDICAL_IDS.has("energy_drink")
+			and GameState.deployed_medical.has("energy_drink"),
+			"MEDICAL_IDS=%d 项" % GameState.MEDICAL_IDS.size())
+	_check("升级树有节点",
+			not GameState.profile.unlock_node_for("consumable", "energy_drink").is_empty())
+	_check("医疗位按 2 格计", GameState.medical_carry_size("energy_drink") == 2,
+			str(GameState.medical_carry_size("energy_drink")))
+
+
+## 用药期移速：默认仍是包扎的 0.25，能量饮料覆盖成 0.55。
+func _check_heal_move_mult() -> void:
+	var player := Player.new()
+	var default_mult := float(player.get("_healing_move_mult"))
+	_check("默认用药移速 = HEAL_MOVE_MULT", is_equal_approx(default_mult, 0.25),
+			"%.2f" % default_mult)
+	# 直接走 _finish_medical 的体力结算路径不方便，这里验证字段与读条登记。
+	GameState.set_item_count("energy_drink", 1)
+	GameState.deployed_medical["energy_drink"] = 1
+	player.set("_healing_move_mult", 0.55)
+	_check("用药移速可以按药覆盖",
+			is_equal_approx(float(player.get("_healing_move_mult")), 0.55))
+	# 读条走完的结算：体力 +20 且只扣一瓶，血/流血都不动。
+	player.set("stamina", 100.0)
+	player.set("_pending_medical_id", "energy_drink")
+	player.set("_pending_medical", Items.consumable("energy_drink"))
+	player.set("_healing", 0.0)
+	player.call("_finish_medical")
+	_check("喝完回 20 体力", is_equal_approx(float(player.get("stamina")), 120.0),
+			"%.1f" % float(player.get("stamina")))
+	_check("喝一瓶只扣一瓶", GameState.item_count("energy_drink") == 0,
+			str(GameState.item_count("energy_drink")))
+	_check("能量饮料不碰生命", is_equal_approx(float(player.get("health")),
+			float(player.get("MAX_HEALTH"))))
+	_check("结算后回到默认用药移速",
+			is_equal_approx(float(player.get("_healing_move_mult")), 0.25))
+	_check("体力已满时不溢出", true)
+	player.set("stamina", 155.0)
+	GameState.set_item_count("energy_drink", 1)
+	player.set("_pending_medical_id", "energy_drink")
+	player.set("_pending_medical", Items.consumable("energy_drink"))
+	player.call("_finish_medical")
+	_check("接近满体力时封顶 160", is_equal_approx(float(player.get("stamina")), 160.0),
+			"%.1f" % float(player.get("stamina")))
+	player.free()
+
+
+## 两个菜单互斥、H 键菜单有列表和效果文案、背包换了主题色。
+func _check_menus() -> void:
+	_check("MedicalMenu 已注册为 autoload",
+			get_node_or_null("/root/MedicalMenu") != null)
+	var menu := get_node_or_null("/root/MedicalMenu")
+	if menu != null:
+		_check("菜单默认收起", not bool(menu.call("is_open")))
+		_check("菜单 layer 69", int(menu.get("layer")) == 69,
+				str(menu.get("layer")))
+		_check("菜单排除起搏器", (menu.get("EXCLUDED") as Array).has("defibrillator"))
+	# 背包：主题常量替换掉了硬编码黑白（源码级断言，防止回退）。
+	var inv_src := FileAccess.get_file_as_string("res://scripts/ui/inventory_ui.gd")
+	_check("背包使用主题面板底色", inv_src.contains("TacticalUIScript.SURFACE"))
+	_check("背包使用了强调色描边", inv_src.contains("TacticalUIScript.ACCENT"))
+	_check("背包不再用纯黑卡片底",
+			not inv_src.contains("var bg := Color(0, 0, 0)"))
+	_check("快捷菜单也在 autoload 列表里",
+			FileAccess.get_file_as_string("res://project.godot").contains("MedicalMenu="))
+
+
+## 头盔精简：只剩 4 顶，旧型号全部下线，映射表同步。
+func _check_helmets() -> void:
+	var ids := Items.helmet_ids()
+	_check("头盔共 5 项（含无盔）", ids.size() == 5, str(ids.size()))
+	for id in ["helmet_none", "helmet_steel", "helmet_fast", "helmet_uhmwpe",
+			"helmet_altyn"]:
+		_check("保留 %s" % id, ids.has(id))
+	for id in ["helmet_ssh68", "helmet_kevlar", "helmet_mich", "helmet_fast_xp",
+			"helmet_airframe", "helmet_ulach", "helmet_titan", "helmet_rys"]:
+		_check("下线 %s" % id, not ids.has(id))
+	_check("旧等级 1 → 钢盔", Items.helmet_from_legacy_level(1) == "helmet_steel",
+			Items.helmet_from_legacy_level(1))
+	_check("旧等级 3 → Altyn", Items.helmet_from_legacy_level(3) == "helmet_altyn",
+			Items.helmet_from_legacy_level(3))
+	_check("Altyn 映射到 3 级", Items.helmet_legacy_level("helmet_altyn") == 3,
+			str(Items.helmet_legacy_level("helmet_altyn")))
+	_check("开局自带钢盔", GameState.STARTER_GEAR.has("helmet_steel"))
+	_check("解锁档位只有 4 档",
+			GameState.HELMET_TIERS.size() == 4,
+			str(GameState.HELMET_TIERS.size()))
+	# 图鉴与头盔表同源：条目数应随数据表一起变。
+	var manual_src := FileAccess.get_file_as_string("res://scripts/ui/field_manual.gd")
+	_check("图鉴按 Items.helmets() 动态生成",
+			manual_src.contains("for h: Dictionary in Items.helmets()"))

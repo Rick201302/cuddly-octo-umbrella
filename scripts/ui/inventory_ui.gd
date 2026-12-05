@@ -231,7 +231,7 @@ func _process(_delta: float) -> void:
 		_mag_progress.visible = true
 		_mag_progress.value = player.weapon.mag_fill_progress() * 100.0
 		_mag_info.text = "装填中… %d%%" % int(round(_mag_progress.value))
-		_mag_info.add_theme_color_override("font_color", Color(1, 1, 1))
+		_mag_info.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	elif _was_filling_mag:
 		# 刚结束或刚被打断：读一次结果并刷新列表，弹匣余弹/选中项都会变。
 		_mag_progress.visible = false
@@ -280,6 +280,10 @@ func _build() -> void:
 
 	_panel = PanelContainer.new()
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	# 和主菜单/部署台同一套皮肤：深色面板 + 1px 冷灰描边。
+	_panel.add_theme_stylebox_override("panel",
+		TacticalUIScript.make_box(TacticalUIScript.SURFACE,
+			TacticalUIScript.BORDER, 0, 1, 0, 0))
 	center.add_child(_panel)
 
 	var margin := MarginContainer.new()
@@ -300,18 +304,18 @@ func _build() -> void:
 	var title := Label.new()
 	title.text = "装备与物资"
 	title.add_theme_font_size_override("font_size", 26)
-	title.add_theme_color_override("font_color", Color(1, 1, 1))
+	title.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
 
 	_subtitle = Label.new()
 	_subtitle.add_theme_font_size_override("font_size", 12)
-	_subtitle.add_theme_color_override("font_color", Color(0.55, 0.55, 0.55))
+	_subtitle.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	_subtitle.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	head.add_child(_subtitle)
 
 	var separator := ColorRect.new()
-	separator.color = Color(1, 1, 1)
+	separator.color = TacticalUIScript.ACCENT_DIM
 	separator.custom_minimum_size = Vector2(0, 1)
 	box.add_child(separator)
 
@@ -333,6 +337,7 @@ func _build() -> void:
 
 	# 弹匣不再单独占一块清单：它们作为物品卡进右侧网格，点选后再装/退弹。
 	_mag_info = _equip_label("", true)
+	_mag_info.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	_mag_info.custom_minimum_size = Vector2(240, 18)
 	_mag_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	left.add_child(TacticalUIScript.hline(TacticalUIScript.TEXT_FAINT))
@@ -375,7 +380,7 @@ func _build() -> void:
 	grid_scale.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid_scale.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	grid_scale.add_theme_font_size_override("font_size", 11)
-	grid_scale.add_theme_color_override("font_color", Color(0.45, 0.45, 0.45))
+	grid_scale.add_theme_color_override("font_color", TacticalUIScript.TEXT_FAINT)
 	grid_head.add_child(grid_scale)
 	_grid_scale_label = grid_scale
 
@@ -402,11 +407,11 @@ func _build() -> void:
 	_detail_name.text = "未选择物品"
 	_detail_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_detail_name.add_theme_font_size_override("font_size", 16)
-	_detail_name.add_theme_color_override("font_color", Color(1, 1, 1))
+	_detail_name.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	info_head.add_child(_detail_name)
 	_detail_meta = Label.new()
 	_detail_meta.add_theme_font_size_override("font_size", 11)
-	_detail_meta.add_theme_color_override("font_color", Color(0.55, 0.55, 0.55))
+	_detail_meta.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	_detail_meta.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	info_head.add_child(_detail_meta)
 
@@ -418,17 +423,18 @@ func _build() -> void:
 	_detail_desc.max_lines_visible = 2
 	_detail_desc.clip_text = true
 	_detail_desc.add_theme_font_size_override("font_size", 12)
-	_detail_desc.add_theme_color_override("font_color", Color(0.72, 0.72, 0.72))
+	_detail_desc.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
 	box.add_child(_detail_desc)
 
 	_footer = Label.new()
 	_footer.add_theme_font_size_override("font_size", 11)
-	_footer.add_theme_color_override("font_color", Color(0.5, 0.5, 0.5))
+	_footer.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	box.add_child(_footer)
 
 	# 拖拽 ghost：最后加进 _root，保证盖在面板和网格之上。
 	_ghost = ColorRect.new()
-	_ghost.color = Color(1, 1, 1, 0.25)
+	_ghost.color = Color(TacticalUIScript.ACCENT.r, TacticalUIScript.ACCENT.g,
+		TacticalUIScript.ACCENT.b, 0.22)
 	_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ghost.visible = false
 	_root.add_child(_ghost)
@@ -437,7 +443,7 @@ func _build() -> void:
 	_ghost_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_ghost_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_ghost_label.add_theme_font_size_override("font_size", 11)
-	_ghost_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
+	_ghost_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	_ghost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ghost.add_child(_ghost_label)
 
@@ -446,7 +452,7 @@ func _section_label(text: String) -> Label:
 	var label := Label.new()
 	label.text = text
 	label.add_theme_font_size_override("font_size", 15)
-	label.add_theme_color_override("font_color", Color(1, 1, 1))
+	label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	return label
 
 
@@ -475,7 +481,7 @@ func _refresh() -> void:
 	_subtitle.text = "配件 %d　·　物资 %d" % [
 		GameState.equipped_attachments.size(), GameState.inventory.size()]
 	var prefix: String = "%s　·　" % _feedback if _feedback != "" else ""
-	_footer.text = prefix + "拖拽整理 · R 旋转 · G 丢弃 · TAB / ESC 关闭"
+	_footer.text = prefix + "拖拽整理 · R 旋转 · G 丢弃 · H 医疗菜单 · TAB / ESC 关闭"
 	_restyle_cards()
 	_refresh_details()
 
@@ -567,20 +573,22 @@ func _detach_headset() -> void:
 ## 左侧枪位：程序化线条图标 + 武器名 + 手持标记。点击仍然切换武器。
 func _draw_weapon_slot(slot: Control, def: WeaponDef, held: bool, small: bool) -> void:
 	var slot_size := slot.size
-	var bg := Color(1, 1, 1) if held else Color(0, 0, 0)
-	var border := Color(1, 1, 1)
+	# 手持槽用琥珀色实底（主菜单"选中项"的语言），其余槽是深色卡片。
+	var bg := TacticalUIScript.SURFACE_PRESSED if held else TacticalUIScript.SURFACE_CARD
+	var border := TacticalUIScript.ACCENT if held else TacticalUIScript.BORDER_SUBTLE
 	slot.draw_rect(Rect2(Vector2.ZERO, slot_size), bg)
 	slot.draw_rect(Rect2(Vector2(0.5, 0.5), slot_size - Vector2.ONE), border, false, 1.0)
 
 	var font := slot.get_theme_default_font()
-	var icon_color := Color(0, 0, 0) if held else Color(0.72, 0.72, 0.72)
+	var icon_color := TacticalUIScript.ACCENT_HOVER if held \
+		else TacticalUIScript.TEXT_MUTED
 	if def == null:
 		if font != null:
 			var empty_text := "空"
 			var empty_size := font.get_string_size(empty_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
 			slot.draw_string(font, Vector2((slot_size.x - empty_size.x) * 0.5,
 				slot_size.y * 0.5 + 5.0), empty_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14,
-				Color(0.45, 0.45, 0.45))
+				TacticalUIScript.TEXT_FAINT)
 		return
 
 	# 图标区域：上方留给枪的线条，下方留给名字。
@@ -601,10 +609,10 @@ func _draw_weapon_slot(slot: Control, def: WeaponDef, held: bool, small: bool) -
 	var held_width := font.get_string_size(held_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 	var name_max := slot_size.x - 18.0 - held_width - 8.0
 	_draw_text_clipped(slot, font, name_text, Vector2(9, text_y), name_max, 13,
-		Color(0, 0, 0) if held else Color(1, 1, 1))
+		TacticalUIScript.ACCENT_HOVER if held else TacticalUIScript.TEXT_PRIMARY)
 	if held:
 		slot.draw_string(font, Vector2(slot_size.x - held_width - 8.0, text_y), held_text,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0, 0, 0))
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, TacticalUIScript.ACCENT_HOVER)
 
 
 func _p(rect: Rect2, x: float, y: float) -> Vector2:
@@ -672,7 +680,7 @@ func _equip_label(text: String, dim: bool) -> Label:
 	label.text = text
 	label.add_theme_font_size_override("font_size", 13)
 	label.add_theme_color_override("font_color",
-		Color(0.45, 0.45, 0.45) if dim else Color(1, 1, 1))
+		TacticalUIScript.TEXT_DIM if dim else TacticalUIScript.TEXT_PRIMARY)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.custom_minimum_size = Vector2(232, 0)
 	return label
@@ -687,7 +695,7 @@ func _kv_row(label_text: String, value_text: String, dim: bool) -> HBoxContainer
 	key.text = label_text
 	key.custom_minimum_size = Vector2(52, 0)
 	key.add_theme_font_size_override("font_size", 11)
-	key.add_theme_color_override("font_color", Color(0.48, 0.48, 0.48))
+	key.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	row.add_child(key)
 	var value := Label.new()
 	value.text = value_text
@@ -695,7 +703,7 @@ func _kv_row(label_text: String, value_text: String, dim: bool) -> HBoxContainer
 	value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	value.add_theme_font_size_override("font_size", 12)
 	value.add_theme_color_override("font_color",
-		Color(0.52, 0.52, 0.52) if dim else Color(1, 1, 1))
+		TacticalUIScript.TEXT_FAINT if dim else TacticalUIScript.TEXT_PRIMARY)
 	row.add_child(value)
 	return row
 
@@ -1090,19 +1098,26 @@ func _draw_card(node: Control, card: Dictionary) -> void:
 	var selected := key != "" and key == _selected_key
 	var hovered := key != "" and key == _hover_key
 	var rect := Rect2(Vector2.ZERO, node.size)
-	var bg := Color(0, 0, 0)
+	# 选中 = 琥珀描边 + 深琥珀底（不反白，避免一屏亮块）；悬停 = 稍亮一级的卡片底。
+	var bg := TacticalUIScript.SURFACE_CARD
 	if selected:
-		bg = Color(1, 1, 1)
+		bg = TacticalUIScript.SURFACE_PRESSED
 	elif hovered:
-		bg = Color(0.13, 0.13, 0.13)
-	var border := Color(1, 1, 1) if selected or hovered else Color(0.5, 0.5, 0.5)
+		bg = TacticalUIScript.SURFACE_HOVER
+	var border := TacticalUIScript.BORDER_SUBTLE
+	if selected:
+		border = TacticalUIScript.ACCENT
+	elif hovered:
+		border = TacticalUIScript.BORDER
 	node.draw_rect(rect, bg)
 	node.draw_rect(Rect2(Vector2(0.5, 0.5), rect.size - Vector2.ONE), border, false, 1.0)
 	var font := node.get_theme_default_font()
 	if font == null:
 		return
-	var ink := Color(0, 0, 0) if selected else Color(1, 1, 1)
-	var sub_ink := Color(0, 0, 0, 0.62) if selected else Color(0.58, 0.58, 0.58)
+	var ink := TacticalUIScript.ACCENT_HOVER if selected \
+		else TacticalUIScript.TEXT_PRIMARY
+	var sub_ink := TacticalUIScript.ACCENT_DIM if selected \
+		else TacticalUIScript.TEXT_DIM
 	var pad := 5.0
 	var inner_w := rect.size.x - pad * 2.0
 	if rect.size.x < CELL * 1.5:
@@ -1654,14 +1669,14 @@ func _refresh_mag_list() -> void:
 
 	if _selected_mag.is_empty():
 		_mag_info.text = ""
-		_mag_info.add_theme_color_override("font_color", Color(0.45, 0.45, 0.45))
+		_mag_info.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	else:
 		var ammo_id := String(_selected_mag.get("ammo_id", ""))
 		var ammo_name := String(Items.ammo_def(ammo_id).get("name", ammo_id))
 		_mag_info.text = "%s\n%d/%d 发 · 背包散装弹药 %d" % [
 			ammo_name, int(_selected_mag.get("rounds", 0)),
 			int(_selected_mag.get("capacity", 0)), GameState.item_count(ammo_id)]
-		_mag_info.add_theme_color_override("font_color", Color(1, 1, 1))
+		_mag_info.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 
 
 func _select_mag(mag: Dictionary) -> void:
@@ -1812,8 +1827,8 @@ func _draw_grid() -> void:
 	for r in _rows:
 		for c in _cols:
 			var rect := Rect2(float(c * CELL), float(r * CELL), float(CELL), float(CELL))
-			_grid.draw_rect(rect, Color(0, 0, 0, 1))
-			_grid.draw_rect(rect.grow(-0.5), Color(0.22, 0.22, 0.22, 1), false, 1.0)
+			_grid.draw_rect(rect, TacticalUIScript.SURFACE_DISABLED)
+			_grid.draw_rect(rect.grow(-0.5), TacticalUIScript.BORDER_SUBTLE, false, 1.0)
 
 
 ## 简易货架式装箱：从左到右、从上到下找第一个放得下的位置。

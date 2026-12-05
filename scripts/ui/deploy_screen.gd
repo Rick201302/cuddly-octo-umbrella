@@ -271,7 +271,7 @@ func _apply_defaults() -> void:
 
 ## 开局默认盔：老钢盔（自带）；连它都不可用时退回无盔。
 func _starter_helmet() -> String:
-	return "helmet_ssh68" if GameState.gear_available("helmet_ssh68") else "helmet_none"
+	return "helmet_steel" if GameState.gear_available("helmet_steel") else "helmet_none"
 
 
 ## 部署界面的退出：不开始对局、不扣部署费，直接回大厅。

@@ -14,7 +14,7 @@ func _ready() -> void:
 			"gear_helmet_t1", "gear_helmet_t2", "gear_mask_maska", "gear_headset_gssh"]:
 		GameState.profile.unlocked.append(String(id))
 	GameState.owned_gear.clear()
-	GameState.owned_gear.append("helmet_kevlar")
+	GameState.owned_gear.append("helmet_uhmwpe")
 	GameState.owned_gear.append("plate_steel_2")
 	GameState.set_carrier("carrier_light")
 	GameState.player_loadout.fill_plates()

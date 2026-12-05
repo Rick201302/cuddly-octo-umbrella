@@ -154,10 +154,10 @@ func _ready() -> void:
 	_check("开局装具三件可用",
 		GameState.gear_available("carrier_light") \
 			and GameState.gear_available("plate_composite_1") \
-			and GameState.gear_available("helmet_ssh68"),
+			and GameState.gear_available("helmet_steel"),
 		"%s %s %s" % [GameState.gear_available("carrier_light"),
 			GameState.gear_available("plate_composite_1"),
-			GameState.gear_available("helmet_ssh68")])
+			GameState.gear_available("helmet_steel")])
 	_check("高级装具开局锁着",
 		not GameState.gear_available("carrier_heavy") \
 			and not GameState.gear_available("helmet_altyn") \

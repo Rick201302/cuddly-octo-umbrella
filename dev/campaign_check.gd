@@ -44,7 +44,7 @@ func _ready() -> void:
 	_check(GameState.player_loadout.carrier_id == "carrier_light", "第 1 章载体应为轻量携板背心")
 	_check(GameState.player_loadout.plate_material == "composite", "第 1 章插板应为复合")
 	_check(GameState.player_loadout.plate_level == 2, "第 1 章插板应为 II 级")
-	_check(GameState.player_loadout.helmet_id == "helmet_ssh68", "第 1 章头盔应为 SSh-68")
+	_check(GameState.player_loadout.helmet_id == "helmet_steel", "第 1 章头盔应为 M1 钢盔")
 	_check(int(GameState.deployed_medical.get("medkit", 0)) == 1, "第 1 章医疗包应为 1")
 	_check(int(GameState.deployed_throwables.get("smoke", 0)) == 1, "第 1 章烟雾弹应为 1")
 

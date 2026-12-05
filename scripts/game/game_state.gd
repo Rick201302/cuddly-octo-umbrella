@@ -251,14 +251,15 @@ const DEPLOY_UPKEEP_RATE := 0.10
 ## 携带 1 件就给这一趟三次电击（见 Player.refresh_defib / _try_self_revive）。
 const MEDICAL_IDS := [
 	"medkit", "bandage", "hemostatic", "tourniquet", "bloodbag",
-	"splint", "painkiller", "morphine", "adrenaline", "defibrillator",
+	"splint", "painkiller", "morphine", "adrenaline", "energy_drink",
+	"defibrillator",
 ]
 ## 部署台选择的携带数量，和投掷物一样是"这一趟带几件"，部署时覆盖库存而不是累加。
 ## 开局只有绷带：急救包、止血粉、夹板这些要先解锁再买断（见下面的军械库）。
 var deployed_medical := {
 	"medkit": 1, "bandage": 2, "hemostatic": 0, "tourniquet": 0, "bloodbag": 0,
 	"splint": 0, "painkiller": 0, "morphine": 0, "adrenaline": 0,
-	"defibrillator": 0,
+	"energy_drink": 0, "defibrillator": 0,
 }
 
 # ---- 军械库：解锁 → 买断 ----
@@ -1376,14 +1377,13 @@ func buy_throwable(id: String) -> bool:
 
 ## 开局自带的装具：一副轻型携板背心 + 一块复合 I 级插板 + 一顶老钢盔。
 ## 其余每一件都要先在升级树点开、再在购买页买断；买断只是购买权，部署费照收。
-const STARTER_GEAR := ["carrier_light", "plate_composite_1", "helmet_ssh68"]
+const STARTER_GEAR := ["carrier_light", "plate_composite_1", "helmet_steel"]
 
 ## 头盔按价位分四档，升级树每档一个节点；买断仍按具体型号逐件进行。
 const HELMET_TIERS := {
-	"helmet_ssh68": 1, "helmet_steel": 1, "helmet_mich": 1,
-	"helmet_kevlar": 2, "helmet_fast": 2, "helmet_uhmwpe": 2,
-	"helmet_fast_xp": 3, "helmet_airframe": 3, "helmet_ulach": 3,
-	"helmet_titan": 4, "helmet_rys": 4, "helmet_altyn": 4,
+	"helmet_steel": 1,
+	"helmet_fast": 2, "helmet_uhmwpe": 3,
+	"helmet_altyn": 4,
 }
 
 ## 已买断的单件装具。插板按「材质 + 等级」逐块买断，id 形如 plate_ceramic_3。
@@ -1467,7 +1467,7 @@ func gear_label(id: String) -> String:
 	return id
 
 
-## 升级树点过才能用。开局配发的三件（轻型背心 / 复合 I 级板 / SSh-68）与"无"档直接放行，
+## 升级树点过才能用。开局配发的三件（轻型背心 / 复合 I 级板 / M1 钢盔）与"无"档直接放行，
 ## 否则 1 级新档连一件护具都穿不上。
 func gear_unlocked(id: String) -> bool:
 	var kind := gear_kind(id)
@@ -2013,7 +2013,7 @@ const BUILTIN_LOADOUT_PRESETS: Array[Dictionary] = [
 		"attachments": {"ar15": {"optic": "reddot_micro", "muzzle": "flash_hider",
 			"grip": "vertical", "mag": "extended"}},
 		"carrier_id": "carrier_light", "plate_material": "ceramic", "plate_level": 3,
-		"plate_parts": ["chest", "back"], "helmet_id": "helmet_2",
+		"plate_parts": ["chest", "back"], "helmet_id": "helmet_fast",
 		"mask_id": "mask_none", "headset_id": "headset_1", "rig_id": "rig_light",
 		"throwables": {"grenade": 2, "smoke": 1},
 		"medical": {"medkit": 2, "bandage": 4, "hemostatic": 1},
@@ -2030,7 +2030,7 @@ const BUILTIN_LOADOUT_PRESETS: Array[Dictionary] = [
 		"attachments": {"smg": {"optic": "reddot_micro", "muzzle": "suppressor",
 			"grip": "angled", "stock": "light"}},
 		"carrier_id": "carrier_light", "plate_material": "ceramic", "plate_level": 2,
-		"plate_parts": ["chest"], "helmet_id": "helmet_1",
+		"plate_parts": ["chest"], "helmet_id": "helmet_steel",
 		"mask_id": "mask_none", "headset_id": "headset_1", "rig_id": "rig_light",
 		"throwables": {"smoke": 2, "grenade": 1},
 		"medical": {"bandage": 6, "painkiller": 2},
@@ -2047,7 +2047,7 @@ const BUILTIN_LOADOUT_PRESETS: Array[Dictionary] = [
 		"attachments": {"ar15": {"optic": "scope4x", "muzzle": "suppressor",
 			"stock": "heavy", "barrel": "barrel_long", "grip": "vertical"}},
 		"carrier_id": "carrier_light", "plate_material": "ceramic", "plate_level": 3,
-		"plate_parts": ["chest", "back"], "helmet_id": "helmet_2",
+		"plate_parts": ["chest", "back"], "helmet_id": "helmet_fast",
 		"mask_id": "mask_none", "headset_id": "headset_1", "rig_id": "rig_light",
 		"throwables": {"smoke": 2},
 		"medical": {"medkit": 1, "bandage": 3, "splint": 1},

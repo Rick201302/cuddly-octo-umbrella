@@ -207,7 +207,7 @@ func _ready() -> void:
 
 	# 面罩：挡脸、挡下 4 发后进入 2 级裂痕。
 	var mask_lo := Loadout.new()
-	mask_lo.set_helmet("helmet_kevlar")
+	mask_lo.set_helmet("helmet_uhmwpe")
 	mask_lo.set_mask("mask_altyn")
 	for i in 4:
 		mask_lo.register_block("face", 40.0)
@@ -1473,7 +1473,7 @@ func _ready() -> void:
 	var steel_view := Items.helmet_view_profile("helmet_steel")
 	var altyn_view := Items.helmet_view_profile("helmet_altyn")
 	var fast_view := Items.helmet_view_profile("helmet_fast")
-	var low_view := Items.helmet_view_profile("helmet_ulach")
+	var low_view := Items.helmet_view_profile("helmet_uhmwpe")
 	if float(steel_view.get("side", 1.0)) <= 0.001 \
 			and float(steel_view.get("top", 0.0)) > 0.0 \
 			and float(steel_view.get("bottom", 0.0)) > 0.0 \

@@ -550,10 +550,14 @@ func _medical_specs(specs: Array, c: Dictionary) -> void:
 		specs.append(["恢复期", "%.0f 秒" % float(c["splint_recovery"])])
 	if bool(c.get("adrenaline", false)):
 		specs.append(["效果", "短时加速"])
+	if c.has("stamina"):
+		specs.append(["回复体力", "+%d" % int(c["stamina"])])
 	if bool(c.get("revive", false)):
 		specs.append(["用途", "倒地自救"])
 	if c.has("use_time"):
 		specs.append(["使用耗时", "%.1f 秒" % float(c["use_time"])])
+	if c.has("use_move_mult"):
+		specs.append(["用药移速", "%d%%" % int(round(float(c["use_move_mult"]) * 100.0))])
 	if c.has("carry_size"):
 		specs.append(["占用格位", "%d" % int(c["carry_size"])])
 

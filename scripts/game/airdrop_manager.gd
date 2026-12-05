@@ -361,8 +361,9 @@ func _roll_supply_loot(calibers: Array = [], players := 1) -> Array:
 	var out: Array = []
 	for ammo_id in _canonical_calibers(calibers):
 		_add_ammo_split(out, String(ammo_id), int(ROUNDS_BY_TIER[1]), players, rng)
-	# 两种初级消耗品，只从 T1 池里挑：绷带 / 止血粉 / 止痛药 / 夹板。
-	var pool: Array[String] = ["bandage", "hemostatic", "painkiller", "splint"]
+	# 两种初级消耗品，只从 T1 池里挑：绷带 / 止血粉 / 止痛药 / 夹板 / 能量饮料。
+	var pool: Array[String] = ["bandage", "hemostatic", "painkiller", "splint",
+			"energy_drink"]
 	var picked: Array[String] = []
 	while picked.size() < 2 and not pool.is_empty():
 		var index := rng.randi_range(0, pool.size() - 1)
@@ -600,7 +601,8 @@ func _pick_price_tier(rng: RandomNumberGenerator, ids: Array[String], bounds: Ar
 
 
 func _consumable_loot(rng: RandomNumberGenerator, tier: int) -> String:
-	var pool: Array[String] = ["bandage", "hemostatic", "painkiller", "splint"]
+	var pool: Array[String] = ["bandage", "hemostatic", "painkiller", "splint",
+			"energy_drink"]
 	if tier >= 2:
 		pool.append("medkit")
 	if tier >= 3:

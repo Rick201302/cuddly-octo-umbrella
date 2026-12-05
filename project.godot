@@ -27,6 +27,7 @@ GpuBoot="*res://scripts/game/gpu_boot.gd"
 SaveSystem="*res://scripts/game/save_system.gd"
 HitFx="*res://scripts/combat/hit_fx.gd"
 InventoryUI="*res://scripts/ui/inventory_ui.gd"
+MedicalMenu="*res://scripts/ui/medical_menu.gd"
 LightControl="*res://scripts/game/light_control.gd"
 DeployField="*res://scripts/combat/deploy_field.gd"
 
