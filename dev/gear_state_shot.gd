@@ -54,6 +54,29 @@ func _ready() -> void:
 	Input.action_release("fire")
 	await get_tree().create_timer(0.3).timeout
 
+	# ---- 拿盾牌按右键：双手被占，不该冒出枪的准星/开镜画面
+	player.equipment.equip("ballistic_shield")
+	Input.action_press("aim")
+	await get_tree().create_timer(0.6).timeout
+	print("GEAR_STATE: shield_aim ads=%.2f aiming=%s" % [
+			player.weapon.ads_blend(), player.weapon.is_aiming()])
+	await _shot("res://dev/gear_shield_aim.png")
+	Input.action_release("aim")
+	await get_tree().create_timer(0.3).timeout
+
+	# ---- 断线钳：右手抱着，按住左键钳头咬合
+	_prepare("bolt_cutter", "")
+	player.equipment.equip("bolt_cutter")
+	Input.action_press("fire")
+	await get_tree().create_timer(0.7).timeout
+	var gear_state: Dictionary = player.equipment.state()
+	print("GEAR_STATE: cutter holding=%s cutting=%s progress=%.2f" % [
+			player.equipment.current_id, bool(gear_state.get("cutting", false)),
+			float(gear_state.get("cut_progress", 0.0))])
+	await _shot("res://dev/gear_cutter.png")
+	Input.action_release("fire")
+	await get_tree().create_timer(0.3).timeout
+
 	# ---- 测距仪：右键进镜 → 左键测距 → 镜内红字
 	_prepare("laser_rangefinder", "")
 	player.equipment.equip("laser_rangefinder")

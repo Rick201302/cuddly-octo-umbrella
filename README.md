@@ -191,6 +191,11 @@ ESC 菜单里切换：
 - 闪光弹贴脸白屏约 14 秒、12 米边缘约 6 秒，耳鸣跟随白屏时长。四种投掷物统一使用现实型号：M67 破片手雷、M18 烟雾弹、M84 闪光弹、M68 碰炸手雷。
 - 体力上限 160 点（冲刺 18/秒、跳跃 15、站定 1.5 秒后按 13.6/秒回复，再乘负重与腿伤系数）；体力只影响冲刺、跳跃、开枪与瞄准晃动，不显示数字。
 - **枪口装置 / 枪托的体力代价**：每发子弹固定消耗 0.6 点体力，再乘枪口与枪托的 `stamina_mult`。制退效果越狠的枪口越费体力——SFMB 制退器 ×1.45、三室制退器 ×1.70、轻型补偿器 ×1.25，消焰器与消音器 ×1.0；轻量枪托能压到 ×0.70。三室制退器泼完一个 30 发弹匣要多花 30 点体力，连续交火后体力见底，散布随之放大、也跑不掉。图鉴配件页的「每发体力」行就是这一项。
+- **盾牌更大更贴身**：盾面 0.70×1.02 米，抬起来离镜头只有 0.34 米，几乎贴在脸上，正面视野只剩那条 0.40×0.17 米的观察窗。
+- **手持道具时右键不开镜**：盾牌没举起来时右键只负责抬盾，断线钳、测距仪也不会顺带把枪举到眼前——不会冒出枪上的准星。
+- **断线钳有个临时模型**：右手抱着两片钳刃加两根红胶把手，剪的时候钳头小幅咬合；正式模型可以直接替换齿轮视图里的 `_cutter` 节点。
+- **测距仪模型可以换**：`gear_hold_view.gd` 的 `set_rangefinder_model(root, screen)` 是给做模型的人留的接口，约定（屏面尺寸 0.15×0.1125、局部位置、网格 layers = 1<<2、贴图由 `set_rangefinder_feed()` 注入）都写在函数注释里。
+- **激光测距仪是画中画**：拿起后机身出现在视野右下，按住右键抬到眼前，目镜屏里才是画面（2/4/8 倍可调，滚轮换档，目镜相机的视场 = 主相机 / 倍率）。准星、四个刻度点和米数读数都画在屏里，不会盖住主视野。左键开始测距，要稳定照射 3 秒才出读数：读条是准星左侧的一根竖条；中途走动（水平速度 > 0.35）或被命中都会打断，换手也打断。
 - 头盔有 10 多种型号（SSh-68、MICH 2000、FAST MT、FAST XP、Airframe、Ulach、Rys-T、Altyn 等），防护面积越大的通常越重。
 - 敌人按兵种自带装备：重装兵 3 级甲 + 2 级盔，指挥官 2 级甲 + 2 级盔，冲锋兵只有 1 级胸甲。
 - 配置台分“任务 / 武器 / 装备 / 物资 / 配装”五页；配装页支持多套命名保存、读取和删除。背包打开时游戏不暂停。
@@ -287,6 +292,7 @@ dev/
   armor_ui_shot.tscn    护甲页分部位截图（部位行 + 总览）
   manual_check.tscn     装备图鉴检查（菜单入口位置/分类条数/搜索/详情/返回）
   carry_penalty_check.tscn 负重/人机功效/医疗位检查（投掷物重量/胸挂定额/盾牌/封顶/三档容量）
+  rangefinder_measure_check.tscn 盾牌尺寸与测距仪检查（盾面 0.70x1.02 且 0.34 米/画中画贴图/剔除枪模/2-4-8 倍率/3 秒读条/移动与受击打断）
   inventory_check.tscn / training_check.tscn / ui_check.tscn
   ladder_check.tscn / ai_ladder_check.tscn   针对性回归
 ```
@@ -312,7 +318,7 @@ Start-Process $godot -ArgumentList "--headless","--path",$proj,"--quit-after","7
 Start-Process $godot -ArgumentList "--path",$proj,"--quit-after","7200","res://dev/map_shot.tscn" -Wait
 ```
 
-预期：lint 0 失败；smoke 导航多边形 > 0、敌人 7、失败 0；`ai_behavior_check` 末尾 `失败=0`（人机改动逐条验，含 GOAP 多目标与撤退）；`sprint_fire_check` 末尾 `失败=0`（走路能开火、只有冲刺才收枪禁射）；`armor_parts_check` 末尾 `失败 0`（分部位容量、部位覆盖、叠板耐久、负重与移动倍率、存档/预设/联机序列化）；`map_resize_check` 末尾 `失败 0`（2.5 米新图、独立改宽长、固定结构不位移不缩放、扩区补地面、缩图保护、存档与编辑器接线）；`ind04_check` 末尾 `失败 0`（小/中/大三档全部通过：瓦片+模块化房间、每间功能房可达、办公楼二层、维修走廊、玻璃碎后网格消失且射线通过、灯光总开关、敌出生点不卡实体、AI 巡逻覆盖）；`ind04_flow_check` 末尾 `失败 0`（`map_id=ind04` 按 `map_size` 现算 80×70 / 100×85 / 120×100 m）；`manual_check` 末尾 `失败=0`（图鉴入口在设置与退出之间、条目总数等于各数据表之和、七个分类都不空、按 id 与按显示名都能搜到、无结果有提示、详情栏有内容、返回回主页）；`carry_penalty_check` 末尾 `失败=0`（四种投掷物都有重量并计入总负重、胸挂/盾牌/断线钳/负重都扣人机功效且封顶 45%、三档胸挂医疗位 8/16/28 都能实打实塞满）；截图输出 `dev/shot.png` / `dev/manual_menu.png` / `dev/manual_all.png` / `dev/manual_weapon.png` / `dev/manual_medical.png`；`mission_shot` 输出 `dev/mission_deploy.png` / `mission_objective.png` / `mission_hint.png` / `mission_extraction.png`；`map_check` 每张图一行 `OK`、末尾 `失败=0`；`map_shot` 输出 `dev/map_shot_<序号>.png`。
+预期：lint 0 失败；smoke 导航多边形 > 0、敌人 7、失败 0；`ai_behavior_check` 末尾 `失败=0`（人机改动逐条验，含 GOAP 多目标与撤退）；`sprint_fire_check` 末尾 `失败=0`（走路能开火、只有冲刺才收枪禁射）；`armor_parts_check` 末尾 `失败 0`（分部位容量、部位覆盖、叠板耐久、负重与移动倍率、存档/预设/联机序列化）；`map_resize_check` 末尾 `失败 0`（2.5 米新图、独立改宽长、固定结构不位移不缩放、扩区补地面、缩图保护、存档与编辑器接线）；`ind04_check` 末尾 `失败 0`（小/中/大三档全部通过：瓦片+模块化房间、每间功能房可达、办公楼二层、维修走廊、玻璃碎后网格消失且射线通过、灯光总开关、敌出生点不卡实体、AI 巡逻覆盖）；`ind04_flow_check` 末尾 `失败 0`（`map_id=ind04` 按 `map_size` 现算 80×70 / 100×85 / 120×100 m）；`manual_check` 末尾 `失败=0`（图鉴入口在设置与退出之间、条目总数等于各数据表之和、七个分类都不空、按 id 与按显示名都能搜到、无结果有提示、详情栏有内容、返回回主页）；`carry_penalty_check` 末尾 `失败=0`（四种投掷物都有重量并计入总负重、胸挂/盾牌/断线钳/负重都扣人机功效且封顶 45%、三档胸挂医疗位 8/16/28 都能实打实塞满）；`rangefinder_measure_check` 末尾 `失败=0`（盾面 0.70x1.02 米且离镜头 0.34 米、目镜屏贴的就是画中画贴图、画中画相机剔除枪模与机身、2/4/8 倍率与两端限位、3 秒读条与移动/受击打断）；截图输出 `dev/shot.png` / `dev/manual_menu.png` / `dev/manual_all.png` / `dev/manual_weapon.png` / `dev/manual_medical.png`；`mission_shot` 输出 `dev/mission_deploy.png` / `mission_objective.png` / `mission_hint.png` / `mission_extraction.png`；`map_check` 每张图一行 `OK`、末尾 `失败=0`；`map_shot` 输出 `dev/map_shot_<序号>.png`。
 
 除断言外，输出里**不应出现任何 `ERROR:` 行**——脚本报错一律按 bug 处理，不许用"反正断言过了"混过去。
 

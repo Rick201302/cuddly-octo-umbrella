@@ -6,6 +6,10 @@ extends Node
 
 ## 盾牌被挡下后扣耐久，扣到这个比例以下开始"发抖"（界面层可用）。
 const SHIELD_CRACKED_RATIO := 0.3
+## 测距要稳定照射 3 秒：移动或挨打都会打断，见 _advance_measure()。
+const MEASURE_TIME := 3.0
+## 判定"在移动"的水平速度阈值：站着微抖不算。
+const MEASURE_MOVE_SPEED := 0.35
 
 var player: Player = null
 var current_id := ""
@@ -20,6 +24,8 @@ var _cut_elapsed := 0.0
 var _cut_target: Node = null
 var _last_measure: Dictionary = {}
 var _cut_noise_cd := 0.0
+var _measuring := false
+var _measure_elapsed := 0.0
 
 
 func setup(owner: Player) -> void:
@@ -41,6 +47,8 @@ func _process(delta: float) -> void:
 		_raise = maxf(0.0, _raise - delta / raise_time)
 	if _cutting:
 		_advance_cut(delta)
+	if _measuring:
+		_advance_measure(delta)
 
 
 # ================================================================ 装备槽
@@ -67,6 +75,7 @@ func equip(item_id: String) -> bool:
 	# 资格 = 已解锁 + 已买断 + 背包里还有这件（丢了就捡回来再用）。
 	if not GameState.gear_available(item_id) or GameState.item_count(item_id) <= 0:
 		return false
+	interrupt_measure("cancelled")
 	_stop_cut()
 	current_id = item_id
 	if item_id == "ballistic_shield":
@@ -82,6 +91,7 @@ func equip(item_id: String) -> bool:
 
 
 func unequip() -> void:
+	interrupt_measure("cancelled")
 	current_id = ""
 	shield_up = false
 	_raise = 0.0
@@ -97,7 +107,7 @@ func press_use() -> void:
 		"bolt_cutter":
 			begin_cut()
 		"laser_rangefinder":
-			measure()
+			start_measure()
 
 
 ## 左键松开：盾牌放下 / 断线钳松手取消（剪到一半不保留进度）。
@@ -209,6 +219,54 @@ func shield_crack_stage() -> int:
 # ================================================================ 测距仪
 
 ## 射线测距：不穿墙，打不到就返回 ok=false + reason，界面层必须给反馈。
+## 左键按下：开始 3 秒测距读条。中途松手不取消（用户要的是"按住视线稳定"），
+## 移动/被打断才取消。
+func start_measure() -> Dictionary:
+	if current_id != "laser_rangefinder":
+		return {"ok": false, "reason": "not_holding"}
+	if _cooldown > 0.0:
+		return {"ok": false, "reason": "cooldown"}
+	_measuring = true
+	_measure_elapsed = 0.0
+	return {"ok": true, "started": true}
+
+
+## 打断读条：移动、受击、换手都会走到这里。已经完成的一发不会被撤回。
+func interrupt_measure(reason := "interrupted") -> void:
+	if not _measuring:
+		return
+	_measuring = false
+	_measure_elapsed = 0.0
+	_last_measure = {"ok": false, "reason": reason}
+
+
+func is_measuring() -> bool:
+	return _measuring
+
+
+func measure_progress() -> float:
+	if not _measuring:
+		return 0.0
+	return clampf(_measure_elapsed / MEASURE_TIME, 0.0, 1.0)
+
+
+## 读条推进：玩家一动就断；满 3 秒才真正打这一发激光。
+func _advance_measure(delta: float) -> void:
+	if player == null or current_id != "laser_rangefinder":
+		interrupt_measure("cancelled")
+		return
+	var flat := Vector2(player.velocity.x, player.velocity.z).length()
+	if flat > MEASURE_MOVE_SPEED:
+		interrupt_measure("moved")
+		return
+	_measure_elapsed += delta
+	if _measure_elapsed < MEASURE_TIME:
+		return
+	_measuring = false
+	_measure_elapsed = 0.0
+	measure()
+
+
 func measure() -> Dictionary:
 	if current_id != "laser_rangefinder":
 		return {"ok": false, "reason": "not_holding"}
@@ -318,6 +376,8 @@ func state() -> Dictionary:
 		"shield_cracked": shield_cracked(),
 		"cutting": _cutting,
 		"cut_progress": cut_progress(),
+		"measuring": _measuring,
+		"measure_progress": measure_progress(),
 		"last_measure": _last_measure.duplicate(true),
 	}
 	return data

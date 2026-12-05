@@ -1283,7 +1283,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 	elif event is InputEventMouseButton and event.pressed:
 		# 滚轮不再切枪：只在开镜、且瞄具可翻倍/翻档时改倍率，其余情况滚轮什么都不做。
-		if weapon != null and weapon.is_zoomable() and Input.is_action_pressed("aim"):
+		var gear_holds_now := equipment != null and equipment.is_holding()
+		if weapon != null and weapon.is_zoomable() and Input.is_action_pressed("aim") 				and not gear_holds_now:
 			if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 				if weapon.adjust_zoom(1):
 					get_viewport().set_input_as_handled()
@@ -1655,8 +1656,14 @@ func _update_gear_view() -> void:
 	var state := equipment.state()
 	var crack_stage := equipment.shield_crack_stage()
 	var holding := String(state.get("holding", "")) != ""
+	var mouse_ready := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
+			or DisplayServer.get_name() == "headless"
+	# 测距仪抬到眼前 = 手持它并按右键，画面从目镜屏里出。
+	var ranger_ads := mouse_ready and equipment.can_ads() and Input.is_action_pressed("aim")
 	if _gear_view != null and is_instance_valid(_gear_view):
-		_gear_view.update_from(state, equipment.shield_raise())
+		_gear_view.update_from(state, equipment.shield_raise(), ranger_ads)
+		if _ranger_scope != null and is_instance_valid(_ranger_scope):
+			_gear_view.set_rangefinder_feed(_ranger_scope.feed_texture())
 		if weapon != null and is_instance_valid(weapon):
 			if holding and not _gear_hiding_weapon:
 				_gear_hiding_weapon = true
@@ -1670,13 +1677,9 @@ func _update_gear_view() -> void:
 		_gear_sync_sig = sig
 		Net.report_gear_state(equipment.current_id, equipment.shield_up, crack_stage)
 	if _ranger_scope != null and is_instance_valid(_ranger_scope):
-		var mouse_ready := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
-				or DisplayServer.get_name() == "headless"
-		var want := mouse_ready and equipment.can_ads() and Input.is_action_pressed("aim")
-		_ranger_scope.set_active(want)
-		if want:
+		_ranger_scope.set_active(ranger_ads)
+		if ranger_ads:
 			_ranger_scope.sync_camera()
-			_ranger_scope.set_reading(state.get("last_measure", {}))
 
 
 ## 第一人称身体姿势：侧身整体倾斜 + 蹲下弯腰折腿 + 走路迈步。
@@ -1738,12 +1741,15 @@ func _update_body_pose(lean_pose: float, delta: float) -> void:
 			or DisplayServer.get_name() == "headless"
 	# 举盾/握钳/举测距仪时双手都被占住：既不能开镜，也不能开火。
 	var gear_busy := _gear_blocks_weapon()
+	# 手里拿着任何道具都不许用枪开镜：盾牌没举起来时右键只该是"准备举盾"，
+	# 不能顺带把枪举到眼前——那样会冒出一号/二号枪的准星。
+	var gear_holds := equipment != null and equipment.is_holding()
 	# 激光测距仪走画中画 ADS；其它道具一律不许开镜（用户要求）。
 	var gear_ads := equipment != null and equipment.can_ads()
 	weapon.set_aiming(
 		mouse_ready and Input.is_action_pressed("aim")
 		and not weapon.is_reloading() and not weapon.is_swapping_optic()
-		and not throwing and not gear_busy and not gear_ads
+		and not throwing and not gear_busy and not gear_ads and not gear_holds
 	)
 
 	# 建造模式：左键是"按住放置读条"，此时不开枪。
@@ -2683,6 +2689,9 @@ func take_damage(amount: float, ignore_invincible := false) -> void:
 		return
 	# 手雷等直接走 take_damage 的伤害同样打断治疗。
 	interrupt_healing()
+	# 挨打也会震掉测距仪的读条：被打断的测距仪没有新读数。
+	if equipment != null:
+		equipment.interrupt_measure("hit")
 	if downed:
 		# 已经倒地：只掉倒地血量，不碰 HP 和血容量。
 		# 否则倒下的瞬间血就流干，"刚晕就死"，救治和三十秒倒计时都没意义。
