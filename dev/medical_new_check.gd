@@ -1,7 +1,7 @@
 extends Node3D
 
 ## 新增医疗与支援参数的回归探针：
-##   ① 止血带：读条比止血粉长、彻底止血、肢体锁定 4 秒（禁冲刺 / 移速 0.85 / 禁开火）
+##   ① 止血带：读条 2 秒（比止血粉 6 秒短）、彻底止血、肢体锁定 4 秒（禁冲刺 / 移速 0.85 / 禁开火）
 ##   ② 吗啡：7 秒无痛窗口（疼痛不再累加）、40 分钟窗口内第 3 支 → 心动过速 → 倒地并清零
 ##   ③ 烟雾迫击炮：半径与寿命扩大
 ##   ④ 轻型导弹：杀伤半径扩大，爆炸球视觉半径 == 伤害半径
@@ -43,9 +43,13 @@ func _check_items() -> void:
 	var tour := Items.consumable("tourniquet")
 	var mor := Items.consumable("morphine")
 	_check("止血带存在", not tour.is_empty(), "id=tourniquet")
-	_check("止血带读条更长",
-		float(tour.get("use_time", 0.0)) > float(hemo.get("use_time", 0.0)),
-		"%.1f 秒 > 止血粉 %.1f 秒" % [float(tour.get("use_time", 0.0)), float(hemo.get("use_time", 0.0))])
+	_check("止血带读条 2 秒 / 止血粉 6 秒",
+		is_equal_approx(float(tour.get("use_time", 0.0)), 2.0)
+			and is_equal_approx(float(hemo.get("use_time", 0.0)), 6.0),
+		"止血带 %.1f 秒 / 止血粉 %.1f 秒" % [float(tour.get("use_time", 0.0)), float(hemo.get("use_time", 0.0))])
+	_check("止血带比止血粉快",
+		float(tour.get("use_time", 0.0)) < float(hemo.get("use_time", 0.0)),
+		"%.1f 秒 < %.1f 秒" % [float(tour.get("use_time", 0.0)), float(hemo.get("use_time", 0.0))])
 	_check("止血带彻底止血", float(tour.get("bleed_stop_ratio", 0.0)) >= 1.0, "ratio=1.0")
 	_check("止血带肢体锁定 4 秒", is_equal_approx(float(tour.get("limb_lock", 0.0)), 4.0),
 		"limb_lock=%.1f" % float(tour.get("limb_lock", 0.0)))
@@ -128,6 +132,12 @@ func _check_player_effects() -> void:
 	# ---- 第 3 支：过量 → 倒地 ----
 	_use_morphine()
 	_check("第 3 支进入过量", _player.morphine_overdosing(), "心动过速中")
+	# 过量期间再打针必须被拒绝：否则倒计时被重新拉满，越打越不倒。
+	var doses_before: int = _player.morphine_doses()
+	var re_dosed: bool = _player.use_medical("morphine")
+	_check("过量期间不能再打吗啡",
+		not re_dosed and not _player.healing and _player.morphine_doses() == doses_before,
+		"返回 %s，计数仍 %d" % [str(re_dosed), _player.morphine_doses()])
 	_player._update_morphine(PlayerScript.MORPHINE_OD_TIME + 0.1)
 	_check("过量结束倒地并清零计数",
 		_player.downed and _player.morphine_doses() == 0,

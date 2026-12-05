@@ -2392,9 +2392,11 @@ func _camera_sway() -> Vector2:
 
 # ================================================================ 医疗
 
-## 结算一次医疗物品。库存不足、已死亡或正在治疗时返回 false。
+## 结算一次医疗物品。库存不足、已死亡、倒地或正在治疗时返回 false。
 func use_medical(item_id: String) -> bool:
-	if not is_alive() or healing:
+	# 倒地时 is_alive() 仍为真（HP 被抬到 1 以上给 HUD 用），所以倒地要单独挡：
+	# 否则倒地状态下还能吃药，吗啡过量判定会被重新播种一轮计数。
+	if not is_alive() or downed or healing:
 		return false
 	var item := Items.consumable(item_id)
 	if item.is_empty():
@@ -2405,6 +2407,12 @@ func use_medical(item_id: String) -> bool:
 			or item.has("adrenaline") or item.has("pain_block")):
 		return false
 	if GameState.item_count(item_id) <= 0:
+		return false
+
+	# 已经心动过速时再打一支吗啡，只会把 6 秒倒计时重新拉满，
+	# 变成"越打越久才倒地"的僵持——直接拒绝，过量必须要么倒地要么等窗口清空。
+	if bool(item.get("morphine", false)) and _morphine_od > 0.0:
+		heal_failed.emit("心跳已失控 — 这时不能再打吗啡")
 		return false
 
 	# 只登记 pending，库存等进度条走完才在 _finish_medical 里扣除：
@@ -2423,6 +2431,9 @@ func use_medical(item_id: String) -> bool:
 ## 每一档都保留备用方案：旧版补血只认 medkit，玩家手里全是绷带时毫无反应。
 func auto_heal() -> bool:
 	if not is_alive():
+		return false
+	if downed:
+		heal_failed.emit("倒地中不能包扎")
 		return false
 	if healing:
 		heal_failed.emit("正在包扎")
