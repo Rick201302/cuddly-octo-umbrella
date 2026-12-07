@@ -41,6 +41,9 @@ extends Resource
 @export var model_style := "rifle"  # rifle / smg / shotgun / sniper / pistol / lmg
 # 同一套 style 模型按型号微调枪身长度：只缩放 z 轴，准星/枪管/枪口会一起跟着变。
 @export var model_len := 1.0
+## 特殊武器：只能从敌人身上缴获，属性高于量产型，配件锁死在 WEAPON 数据里
+## （WeaponDefs.special_attachments()），玩家不能改装。
+@export var special := false
 @export var sfx := "rifle"
 @export var hip_pos := Vector3(0.3, -0.26, -0.6)
 # ads_pos.y 必须等于 -sight_height：举镜时把光轴压到相机中心线上，

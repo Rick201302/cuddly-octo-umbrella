@@ -73,7 +73,11 @@ func _run_host() -> void:
 	var named := await _wait_until(func(): return Net.peer_names.has(client_id))
 	_check("收到客户端名字", named, "names=%s" % str(Net.peer_names))
 	_check("两端成员表", Net.room_members() == [1, client_id], "%s" % str(Net.room_members()))
-	_check("客户端显示名", Net.display_name_for(client_id) == "队员", Net.display_name_for(client_id))
+
+	# 客户端可能在连接回调里先报一次本机存档名，set_player_name 的改名随后才到，
+	# 所以这里等"名字同步成队员"而不是只等表里出现 client_id。
+	var renamed := await _wait_until(func(): return Net.display_name_for(client_id) == "队员")
+	_check("客户端显示名", renamed, Net.display_name_for(client_id))
 
 	var ready_in := await _wait_until(func(): return Net.deploy_ready.has(client_id))
 	_check("客户端准备送达", ready_in, "deploy_ready=%s" % str(Net.deploy_ready))

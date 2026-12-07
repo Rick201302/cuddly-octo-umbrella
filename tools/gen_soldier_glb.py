@@ -38,6 +38,77 @@ def make_material(name, color, metallic=0.0, roughness=0.8):
     return mat
 
 
+
+def add_vertex_colors(obj, name="Col"):
+    """给网格补一层顶点色（默认全白）。
+
+    Godot 的 vertex_color_use_as_albedo 在网格没有 COLOR_0 时会按黑色算，
+    整个人会变成剪影。所以凡是开了顶点色的网格都必须先有这一层。
+    """
+    mesh = obj.data
+    attr = None
+    index = 0
+    for i in range(len(mesh.color_attributes)):
+        if mesh.color_attributes[i].name == name:
+            attr = mesh.color_attributes[i]
+            index = i
+            break
+    if attr is None:
+        attr = mesh.color_attributes.new(name=name, type="FLOAT_COLOR", domain="CORNER")
+        index = len(mesh.color_attributes) - 1
+    for i in range(len(mesh.loops)):
+        attr.data[i].color = (1.0, 1.0, 1.0, 1.0)
+    mesh.color_attributes.active_color_index = index
+    mesh.color_attributes.render_color_index = index
+    return attr
+
+
+def bake_ao(obj, rays=16, max_dist=0.26, strength=0.7, offset=0.010):
+    """顶点 AO：朝法线半球打 N 条射线，命中越多说明越被遮住，越暗。
+
+    Blender 5.x 已经删掉 bpy.ops.object.visual_calculate_ao，
+    只能用 BVH 自己算。射线方向用斐波那契半球分布，结果可复现。
+    """
+    from mathutils.bvhtree import BVHTree
+
+    mesh = obj.data
+    attr = add_vertex_colors(obj)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    bvh = BVHTree.FromObject(obj.evaluated_get(depsgraph), depsgraph)
+
+    dirs = []
+    for i in range(rays):
+        t = (i + 0.5) / float(rays)
+        cos_t = math.sqrt(max(0.0, 1.0 - t))
+        sin_t = math.sqrt(t)
+        phi = (i * 2.399963229728653) % (2.0 * math.pi)
+        dirs.append(Vector((cos_t * math.cos(phi), cos_t * math.sin(phi), sin_t)))
+
+    values = []
+    for v in mesh.vertices:
+        nrm = v.normal
+        if nrm.length < 1e-6:
+            values.append(1.0)
+            continue
+        nrm = nrm.normalized()
+        ref = Vector((0.0, 0.0, 1.0)) if abs(nrm.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+        t1 = (ref - nrm * ref.dot(nrm)).normalized()
+        t2 = nrm.cross(t1)
+        origin = v.co + nrm * offset
+        hits = 0
+        for d in dirs:
+            w = (t1 * d.x + t2 * d.y + nrm * d.z).normalized()
+            hit = bvh.ray_cast(origin, w, max_dist)
+            if hit[0] is not None:
+                hits += 1
+        values.append(1.0 - (hits / float(rays)) * strength)
+
+    for loop in mesh.loops:
+        val = max(0.0, min(1.0, values[loop.vertex_index]))
+        attr.data[loop.index].color = (val, val, val, 1.0)
+    return values
+
+
 def create_loft_mesh(name, profiles, mat, cap_bottom=True, cap_top=True, subdiv=1):
     """
     Create an organic sculpted mesh by lofting a list of cross-section rings.
@@ -282,9 +353,6 @@ def build_head_and_helmet(mat_skin, mat_gear, mat_goggle, mat_metal):
     ]
     parts.append(create_loft_mesh("HeadNeck", neck_head_profiles, mat_skin, subdiv=1))
 
-    # Nose bridge
-    parts.append(create_bevel_box("Nose", (0.0, -0.095, 1.592), (0.020, 0.024, 0.032), mat_skin, 0.007, 2, (12, 0, 0)))
-
     # Balaclava / lower face mask hugging jaw & chin cleanly without clipping
     mask_profiles = [
         (1.500, 0.060, 0.066, -0.004, {}),
@@ -360,6 +428,35 @@ def build_tactical_gear(mat_gear, mat_metal, mat_uniform):
     for side in (-1.0, 1.0):
         parts.append(create_bevel_box(f"KneePad_{side}", (side * 0.135, -0.068, 0.490), (0.088, 0.036, 0.105), mat_gear, 0.014, 3))
         parts.append(create_bevel_box(f"KneeCap_{side}", (side * 0.135, -0.082, 0.490), (0.070, 0.022, 0.075), mat_metal, 0.008, 2))
+
+    # 肩甲：战术背心自带的软肩垫，压住三角肌，轮廓不再是光溜溜的圆肩。
+    for side in (-1.0, 1.0):
+        parts.append(create_bevel_box(f"ShoulderPad_{side}", (side * 0.150, 0.005, 1.360),
+                                      (0.090, 0.150, 0.090), mat_gear, 0.030, 3,
+                                      (0.0, 0.0, side * -12.0)))
+        parts.append(create_bevel_box(f"ShoulderStrapTop_{side}", (side * 0.112, 0.010, 1.392),
+                                      (0.050, 0.190, 0.026), mat_gear, 0.008, 2))
+
+    # 斜挎带：从左肩到右腰，战术兵身上最有识别度的一条线。
+    # 绕 Y 轴转才是「斜跨在胸前」（XZ 平面内），绕 Z 转会变成一根竖着的柱子。
+    parts.append(create_bevel_box("Sling", (0.030, -0.112, 1.235), (0.052, 0.030, 0.540),
+                                  mat_gear, 0.010, 2, (0.0, 24.0, 0.0)))
+
+    # 头盔下巴带（横在下颌前方的一条窄带）+ 护目镜固定带
+    parts.append(create_bevel_box("HelmetChinStrap", (0.0, -0.046, 1.512),
+                                  (0.132, 0.062, 0.016), mat_gear, 0.006, 2))
+    # 战术领子：盖住脖子，脖子不会光溜溜地杵在头盔下面
+    parts.append(create_bevel_box("NeckCollar", (0.0, 0.004, 1.452),
+                                  (0.172, 0.158, 0.092), mat_gear, 0.012, 2))
+    parts.append(create_bevel_box("GoggleStrap", (0.0, 0.060, 1.616),
+                                  (0.236, 0.020, 0.030), mat_gear, 0.008, 2))
+
+    # 电台手咪与线：胸前那根带线的小方块，比光秃秃的背包真实。
+    parts.append(create_bevel_box("RadioMic", (0.052, -0.160, 1.232),
+                                  (0.030, 0.030, 0.052), mat_metal, 0.006, 2))
+    parts.append(create_bevel_box("RadioCable", (0.070, -0.150, 1.190),
+                                  (0.012, 0.012, 0.090), mat_gear, 0.004, 1,
+                                  (10.0, 0.0, 0.0)))
 
     return parts
 
@@ -537,7 +634,11 @@ def main():
     objs.extend(build_tactical_gear(mat_gear, mat_metal, mat_uniform))
 
     arm_obj = create_armature()
-    join_and_skin(objs, arm_obj)
+    body_obj = join_and_skin(objs, arm_obj)
+    # 顶点 AO：缝里、装备与身体的接触处会自然变暗（Godot 端开
+    # vertex_color_use_as_albedo 才会生效，所以这里必须烘）。
+    add_vertex_colors(body_obj)
+    bake_ao(body_obj, rays=16, max_dist=0.30, strength=0.62)
 
     body_path = os.path.join(OUT_DIR, "soldier_body.glb")
     bpy.ops.export_scene.gltf(
@@ -546,6 +647,9 @@ def main():
         export_yup=True,
         export_apply=True,
         export_materials="EXPORT",
+        # 顶点色必须显式导出：默认按材质名找颜色层，我们的层叫 "Col"。
+        export_vertex_color="ACTIVE",
+        export_all_vertex_colors=True,
     )
     print("Exported:", body_path)
 
@@ -553,7 +657,11 @@ def main():
     clear_scene()
     mat_uniform = make_material("MatUniform", (0.28, 0.33, 0.27), metallic=0.0, roughness=0.85)
     mat_glove = make_material("MatGlove", (0.085, 0.080, 0.075), metallic=0.0, roughness=0.80)
-    build_arm_parts(mat_uniform, mat_glove)
+    arm_objs = build_arm_parts(mat_uniform, mat_glove)
+    # 手臂是单位长度网格（运行时按肘距缩放 Y），烘 AO 没有意义，
+    # 反而会在圆柱上留下一圈圈脏斑。只补一层白顶点色就够了。
+    for obj in arm_objs:
+        add_vertex_colors(obj)
 
     arms_path = os.path.join(OUT_DIR, "soldier_arms.glb")
     bpy.ops.export_scene.gltf(
@@ -562,6 +670,9 @@ def main():
         export_yup=True,
         export_apply=True,
         export_materials="EXPORT",
+        # 顶点色必须显式导出：默认按材质名找颜色层，我们的层叫 "Col"。
+        export_vertex_color="ACTIVE",
+        export_all_vertex_colors=True,
     )
     print("Exported:", arms_path)
 

@@ -129,33 +129,81 @@ static func _cutter() -> Node3D:
 	return root
 
 
-## 激光测距仪：小方盒 + 前端镜片 + 顶部按钮。
+## 激光测距仪：地上的那台也要看得出是测距仪 —— 厚壳机身 + 大物镜 +
+## 激光发射窗 + 顶部按键 + 背带环。尺寸比原来的小方盒大一圈
+## （机身 0.22×0.13×0.08，原 0.16×0.10×0.06）。
 static func _rangefinder() -> Node3D:
 	var root := Node3D.new()
+	var shell := _mat(Color(0.13, 0.14, 0.15), 0.62)
+	var panel := _mat(Color(0.21, 0.22, 0.24), 0.48)
+	var rubber := _mat(Color(0.07, 0.07, 0.08), 0.9)
+	var amber := _mat(Color(0.40, 0.28, 0.09), 0.50)
+	var body_size := Vector3(0.22, 0.13, 0.08)
 	var body := MeshInstance3D.new()
 	var body_mesh := BoxMesh.new()
-	body_mesh.size = Vector3(0.16, 0.1, 0.06)
+	body_mesh.size = body_size
 	body.mesh = body_mesh
-	body.material_override = _mat(Color(0.14, 0.15, 0.16), 0.6)
-	body.position.y = 0.05
+	body.material_override = shell
+	body.position.y = body_size.y * 0.5
 	root.add_child(body)
+	# 两侧包胶 + 顶脊
+	for sign in [-1.0, 1.0]:
+		var side := MeshInstance3D.new()
+		var side_mesh := BoxMesh.new()
+		side_mesh.size = Vector3(0.012, 0.10, 0.062)
+		side.mesh = side_mesh
+		side.material_override = rubber
+		side.position = Vector3(float(sign) * (body_size.x * 0.5), body_size.y * 0.5, 0.0)
+		root.add_child(side)
+	var spine := MeshInstance3D.new()
+	var spine_mesh := BoxMesh.new()
+	spine_mesh.size = Vector3(0.10, 0.010, 0.062)
+	spine.mesh = spine_mesh
+	spine.material_override = panel
+	spine.position = Vector3(0.0, body_size.y, 0.0)
+	root.add_child(spine)
+	# 前端：大物镜 + 激光发射窗
 	var lens := MeshInstance3D.new()
 	var lens_mesh := CylinderMesh.new()
-	lens_mesh.top_radius = 0.03
-	lens_mesh.bottom_radius = 0.03
-	lens_mesh.height = 0.02
+	lens_mesh.top_radius = 0.034
+	lens_mesh.bottom_radius = 0.034
+	lens_mesh.height = 0.026
+	lens_mesh.radial_segments = 16
 	lens.mesh = lens_mesh
-	lens.material_override = _mat(Color(0.22, 0.42, 0.55, 0.7), 0.15)
+	lens.material_override = _mat(Color(0.16, 0.34, 0.48, 0.72), 0.10, 0.25)
 	lens.rotation.x = PI * 0.5
-	lens.position = Vector3(-0.045, 0.055, -0.035)
+	lens.position = Vector3(-0.055, body_size.y * 0.55, -body_size.z * 0.5 - 0.008)
 	root.add_child(lens)
-	var button := MeshInstance3D.new()
-	var button_mesh := BoxMesh.new()
-	button_mesh.size = Vector3(0.03, 0.012, 0.03)
-	button.mesh = button_mesh
-	button.material_override = _mat(Color(0.72, 0.55, 0.2), 0.55)
-	button.position = Vector3(0.02, 0.106, 0)
-	root.add_child(button)
+	var emitter := MeshInstance3D.new()
+	var emitter_mesh := CylinderMesh.new()
+	emitter_mesh.top_radius = 0.010
+	emitter_mesh.bottom_radius = 0.010
+	emitter_mesh.height = 0.010
+	emitter_mesh.radial_segments = 12
+	emitter.mesh = emitter_mesh
+	emitter.material_override = _mat(Color(0.30, 0.04, 0.04), 0.4)
+	emitter.rotation.x = PI * 0.5
+	emitter.position = Vector3(0.055, body_size.y * 0.55, -body_size.z * 0.5 - 0.004)
+	root.add_child(emitter)
+	# 顶部按键 + 背带环
+	for i in 2:
+		var button := MeshInstance3D.new()
+		var button_mesh := BoxMesh.new()
+		button_mesh.size = Vector3(0.026, 0.010, 0.018)
+		button.mesh = button_mesh
+		button.material_override = amber
+		button.position = Vector3(-0.03 + 0.06 * float(i), body_size.y + 0.005, 0.012)
+		root.add_child(button)
+	var lug := MeshInstance3D.new()
+	var lug_mesh := TorusMesh.new()
+	lug_mesh.inner_radius = 0.008
+	lug_mesh.outer_radius = 0.013
+	lug_mesh.rings = 8
+	lug_mesh.ring_segments = 6
+	lug.mesh = lug_mesh
+	lug.material_override = panel
+	lug.position = Vector3(0.085, body_size.y * 0.5, 0.045)
+	root.add_child(lug)
 	return root
 
 

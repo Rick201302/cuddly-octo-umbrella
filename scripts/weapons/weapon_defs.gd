@@ -37,7 +37,7 @@ const SLOT_LABELS := {
 ## 先看每发总伤害（霰弹按 9 弹丸合计），伤害越高越贵；再看后坐，后坐越大越便宜。
 ## 同档再按定位微调：带 4x/远射程、弹链或大弹匣的加价，手枪按副武器定位压价。
 ## 参考排序：MP5 1800 < MP7 2000 < UMP45 2300 < M4A1 3300 < AK-74 3500 <
-## G36C 3700 < SCAR-L 3800 < M110 4600 < HK416/SVD 4800 < AKM 4900 <
+## G36C 3700 < SCAR-L 3800 < SVD 4800 < AKM 4900 < M110 5000 < HK416 5800 <
 ## Benelli 5200 < RPK 5500 < MK14 6200 < FN FAL 6600 < M249 7000 < AW50 8200。
 ## 人机功效：切枪与举镜速度的枪械系数。手枪最快、冲锋枪次之，
 ## 轻机枪/反器材最钝；没列出的型号按 1.0 处理。
@@ -45,11 +45,14 @@ const ERGO := {
 	"pistol": 1.35, "glock17": 1.35, "m1911": 1.3,
 	"p320": 1.38, "deagle": 1.18,
 	"smg": 1.22, "mp7": 1.24, "ump45": 1.1,
-	"ar15": 1.05, "hk416": 1.1, "ak74": 1.02, "scar_l": 1.0,
+	"ar15": 1.05, "hk416": 0.95, "ak74": 1.02, "scar_l": 1.0,
 	"g36c": 1.06, "akm": 0.95, "dmr": 0.9, "fal": 0.9,
 	"svd": 0.82, "m110": 0.88,
 	"m4s90": 0.98,
 	"m249": 0.7, "rpk": 0.76, "m24": 0.55,
+	# 特殊武器（缴获限定）与两把新枪
+	"hk416x": 1.0, "dmrx": 0.86, "ump45x": 1.12,
+	"spas12": 0.92, "m40a5": 0.72,
 }
 
 const DATA := [
@@ -168,13 +171,14 @@ const DATA := [
 		"weight": 6,
 	},
 	{
-		# HK416：5.56 高端短行程活塞步枪，射速与精度都高于 M4A1，是 5.56 步枪里最贵的一把。
+		# HK416：5.56 高端短行程活塞步枪，射速与精度都高于 M4A1；单价与整备费都按旗舰定，
+	# 比 AKM/FAL 更贵，对应它“贵但打得准”的定位。
 		"id": "hk416", "name": "HK416", "caliber": "5.56x45mm", "slot": "large",
 		"mode": "auto", "rpm": 850, "fire_interval": 0.0706,
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.72,
 		"mag": 30, "reserve": 240, "reload": 1.85,
 		"hip": 0.021, "ads": 0.0025, "range": 350.0,
-		"optic": "reddot_tube", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 4800,
+		"optic": "reddot_tube", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 5800,
 		"weight": 3.5,
 	},
 	{
@@ -231,6 +235,71 @@ const DATA := [
 		"hip": 0.07, "ads": 0.042, "range": 45.0,
 		"optic": "iron_ak", "style": "shotgun", "len": 0.98, "sfx": "m870", "price": 5200,
 		"weight": 3.6,
+	},
+
+	# ============================================================ 特殊武器（缴获限定）
+	# 只能从塔利班（1%）与黑杰克小队（5%）身上缴获，不进商店、不进配装界面。
+	# 属性比同型量产枪高一档，但配件锁死：special_attachments() 里写什么就是什么。
+	{
+		# HK416 · 破晓：黑杰克小队指挥官的定制枪。短行程活塞 + 竞技扳机组，
+		# 后坐比量产 HK416 小一档，全枪黑化配夜战套件。
+		"id": "hk416x", "name": "HK416 · 破晓", "caliber": "5.56x45mm", "slot": "large",
+		"special": true,
+		"mode": "auto", "rpm": 860, "fire_interval": 0.0698,
+		"ammo": "ammo_556_m855a1", "caliber_id": "556", "scale": 1.14,
+		"mag": 35, "reserve": 210, "reload": 1.55,
+		"hip": 0.016, "ads": 0.0012, "range": 420.0,
+		"optic": "stack_1_6", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 0,
+		"weight": 3.3,
+	},
+	{
+		# MK14 · 猎手：黑杰克小队射手用的 MK14 EBR，加重枪管与竞赛级扳机，
+		# 半自动连点非常稳，代价是自重比原版还重半公斤。
+		"id": "dmrx", "name": "MK14 · 猎手", "caliber": "7.62x51mm", "slot": "large",
+		"special": true,
+		"mode": "semi", "rpm": 350, "fire_interval": 0.1714,
+		"ammo": "ammo_762x51_m118lr", "caliber_id": "762x51", "scale": 1.56,
+		"mag": 25, "reserve": 120, "reload": 1.95,
+		"hip": 0.036, "ads": 0.0009, "range": 460.0,
+		"optic": "scope6x", "style": "sniper", "len": 1.1, "sfx": "m14", "price": 0,
+		"weight": 4.9,
+	},
+	{
+		# UMP45 · 寒鸦：黑杰克小队的静音近战枪，一体式消音管 + 加长弹匣。
+		# 弹速慢但单发重，近距离压枪几乎不抬。
+		"id": "ump45x", "name": "UMP45 · 寒鸦", "caliber": ".45 ACP", "slot": "large",
+		"special": true,
+		"mode": "auto", "rpm": 740, "fire_interval": 0.0811,
+		"ammo": "ammo_45acp", "caliber_id": "45", "scale": 1.52,
+		"mag": 35, "reserve": 180, "reload": 1.85,
+		"hip": 0.024, "ads": 0.0017, "range": 160.0,
+		"optic": "reddot_micro", "style": "smg", "len": 1.05, "sfx": "ump45", "price": 0,
+		"weight": 3.1,
+	},
+
+	# ============================================================ 新枪（数据先落地，界面暂不放出）
+	{
+		# SPAS-12：导气/泵动双模战斗霰弹枪。半自动 6 发管仓，比 Benelli 更重、
+		# 弹容更小，但单发弹丸更集中，巷战里一枪换一个。
+		"id": "spas12", "name": "SPAS-12", "caliber": "12 Gauge", "slot": "large",
+		"mode": "semi", "rpm": 200, "fire_interval": 0.3,
+		"ammo": "ammo_12ga_buck", "caliber_id": "12ga", "scale": 1.28,
+		"mag": 6, "reserve": 48, "reload": 0.75,
+		"shell": true, "pellets": 9,
+		"hip": 0.062, "ads": 0.030, "range": 55.0,
+		"optic": "iron_ak", "style": "shotgun", "len": 0.94, "sfx": "m870", "price": 5600,
+		"weight": 4.0,
+	},
+	{
+		# M40A5：栓动 7.62×51 精确射手步枪。单发伤害高于 MK14，但拉栓慢、
+		# 只有 5 发，适合大图找射击位一枪一个。
+		"id": "m40a5", "name": "M40A5", "caliber": "7.62x51mm", "slot": "large",
+		"mode": "bolt", "rpm": 50, "fire_interval": 1.2,
+		"ammo": "ammo_762x51_m118lr", "caliber_id": "762x51", "scale": 1.62,
+		"mag": 5, "reserve": 40, "reload": 3.0,
+		"hip": 0.058, "ads": 0.0009, "range": 800.0,
+		"optic": "scope6x", "style": "sniper", "len": 1.2, "sfx": "m24", "price": 6400,
+		"weight": 4.4,
 	},
 
 	# ============================================================ 手枪
@@ -314,11 +383,61 @@ static func by_id(id: String) -> WeaponDef:
 	return null
 
 
-static func by_slot(slot: String) -> Array[WeaponDef]:
+## 特殊武器的固定改装：id -> {槽位: 配件 id}。
+## GameState.get_attachment() 会优先返回这里，equip_attachment() 直接拒绝改装。
+const SPECIAL_ATTACHMENTS := {
+	"hk416x": {
+		"muzzle": "muzzle_supp_heavy", "grip": "grip_ergo", "mag": "extended",
+		"stock": "stock_precision", "light": "light_ir_combo", "barrel": "barrel_long",
+	},
+	"dmrx": {
+		"muzzle": "muzzle_brake", "grip": "grip_ergo", "mag": "extended",
+		"stock": "stock_sniper", "light": "laser_ir", "barrel": "barrel_long",
+	},
+	"ump45x": {
+		"muzzle": "suppressor", "grip": "grip_stubby", "mag": "extended",
+		"stock": "light", "light": "light_tac", "barrel": "barrel_std",
+	},
+}
+
+
+## 缴获限定的特殊武器（商店/空投不出售）。by_slot() 默认跳过它们，
+## 需要放进配装列表的地方显式传 include_hidden = true。
+const UI_HIDDEN := ["hk416x", "dmrx", "ump45x", "spas12", "m40a5"]
+
+
+static func is_special(id: String) -> bool:
+	for raw: Dictionary in DATA:
+		if String(raw["id"]) == id:
+			return bool(raw.get("special", false))
+	return false
+
+
+static func special_ids() -> Array[String]:
+	var out: Array[String] = []
+	for raw: Dictionary in DATA:
+		if bool(raw.get("special", false)):
+			out.append(String(raw["id"]))
+	return out
+
+
+static func special_attachments(id: String) -> Dictionary:
+	return SPECIAL_ATTACHMENTS.get(id, {})
+
+
+static func ui_hidden(id: String) -> bool:
+	return UI_HIDDEN.has(id)
+
+
+static func by_slot(slot: String, include_hidden := false) -> Array[WeaponDef]:
 	var out: Array[WeaponDef] = []
 	for raw: Dictionary in DATA:
-		if String(raw["slot"]) == slot:
-			out.append(_make(raw))
+		if String(raw["slot"]) != slot:
+			continue
+		# 商店/空投这类"卖枪"的列表默认不出现特殊武器；配装列表可以显式放开。
+		if not include_hidden and ui_hidden(String(raw["id"])):
+			continue
+		out.append(_make(raw))
 	return out
 
 
@@ -340,6 +459,11 @@ const SPREAD_HIP_SCALE := 0.7       # 腰射散布 ×0.7
 const SPREAD_ADS_SCALE := 0.6       # 举镜散布 ×0.6
 
 
+## 换弹时间整体 -0.4 秒（2026-12-06 平衡调整），全枪换弹更快，下限 0.35 秒。
+## 人机工效只调 HK416（见 ERGO 表 hk416 一档），不做全局惩罚。
+const RELOAD_BASE_PENALTY := -0.4
+
+
 static func _make(raw: Dictionary) -> WeaponDef:
 	var w := WeaponDef.new()
 	w.id = String(raw["id"])
@@ -359,7 +483,7 @@ static func _make(raw: Dictionary) -> WeaponDef:
 	w.fire_interval = float(raw["fire_interval"])
 	w.mag_size = int(raw["mag"])
 	w.reserve = int(raw["reserve"])
-	w.reload_time = float(raw["reload"])
+	w.reload_time = maxf(0.35, float(raw["reload"]) + RELOAD_BASE_PENALTY)
 	w.shell_reload = bool(raw.get("shell", false))
 	w.max_range = float(raw["range"])
 	w.pellets = int(raw.get("pellets", 1))
@@ -367,6 +491,7 @@ static func _make(raw: Dictionary) -> WeaponDef:
 	w.optic = String(raw["optic"])
 	w.model_len = float(raw.get("len", 1.0))
 	w.price = int(raw["price"])
+	w.special = bool(raw.get("special", false))
 	w.ergonomics = float(ERGO.get(w.id, 1.0))
 	# 枪重直接影响负重与体力：换把重枪，走路更费体力、站定回复也更慢。
 	w.weight = float(raw.get("weight", 3.0))

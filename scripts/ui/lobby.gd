@@ -77,6 +77,7 @@ const PAGE_ROOM := "room"
 const PAGE_DAILY := "daily"
 const PAGE_TREE := "tree"
 const PAGE_CAMPAIGN := "campaign"
+const PAGE_CAREER := "career"
 
 ## 按键映射显示给人看的中文名。表里没有的动作直接用 action id 兜底，
 ## 以后往 InputMap 加新动作，界面自动多一行，不用回来改这张表。
@@ -102,6 +103,7 @@ const ACTION_LABELS := {
 	"lean_right": "右倾身",
 	"pause": "暂停菜单",
 	"inventory": "背包",
+	"medical_menu": "医疗菜单",
 	"equip_gear": "切换手持道具",
 	"deploy_place": "选择部署物",
 	"build_mode": "建造模式",
@@ -114,25 +116,31 @@ const ROOM_MODES := [
 	["deathmatch", "死亡竞赛"],
 ]
 
-## 单人页「行动模式」里尚未开放的一个槽位。
-const FUTURE_MODES := [
-	["hacker", "黑客终端", ""],
-]
-
 var _ip_edit: LineEdit
 var _name_edit: LineEdit = null
 var _status: Label
 var _buttons: Array[Button] = []
 var _quality_buttons: Array[Button] = []
 var _vsync_buttons: Array[Button] = []
+var _fps_buttons: Array[Button] = []
+var _resolution_buttons: Array[Button] = []
+var _ui_scale_buttons: Array[Button] = []
 var _shadow_buttons: Array[Button] = []
 var _gi_buttons: Array[Button] = []
 var _rt_buttons: Array[Button] = []
 var _fog_buttons: Array[Button] = []
 var _aa_buttons: Array[Button] = []
 var _gpu_buttons: Array[Button] = []
+var _gpu_accel_buttons: Array[Button] = []
 var _gpu_index_buttons: Array[Button] = []
 var _gpu_info_label: Label
+var _display_buttons: Array[Button] = []
+## 设置页二级菜单：当前页签、页签按钮、正文容器（切页时整段重建）。
+var _settings_tab := 0
+var _settings_tab_buttons: Array[Button] = []
+var _settings_body: VBoxContainer
+var _settings_scroll: ScrollContainer
+var _settings_status: Label
 var _page_holder: VBoxContainer
 var _pages: Dictionary = {}
 ## 背景场景层：可动场景，铺在所有页面之下。
@@ -232,6 +240,7 @@ func _build_menu_column() -> VBoxContainer:
 	_add_page(PAGE_MATCH, _build_match_page())
 	_add_page(PAGE_ROOM, _build_room_page())
 	_add_page(PAGE_DAILY, _build_daily_page())
+	_add_page(PAGE_CAREER, _build_career_page())
 	# 升级树不塞进左栏：它要整屏宽度，单独盖在大厅最上层。
 	_add_overlay_page(PAGE_TREE, _build_tree_page())
 	# 图鉴同样要整屏：左分类 + 中列表 + 右详情三栏，760 宽塞不下。
@@ -275,6 +284,11 @@ func _add_overlay_page(page_id: String, page: Control) -> void:
 
 
 func _show_page(page_id: String) -> void:
+	# 离开设置页时丢弃没点「应用」的改动，避免半改状态留在内存里。
+	if _current_page == PAGE_SETTINGS and page_id != PAGE_SETTINGS:
+		_discard_settings_draft()
+	if page_id == PAGE_SETTINGS and _current_page != PAGE_SETTINGS:
+		GameState.begin_settings_draft()
 	# 房间页的分区跟模式有关（空投只在死亡竞赛出现），而页面是 _ready 里一次建好的；
 	# 每次进房间都按当前模式重建，否则"玩家对抗"房里也会摆着空投设置。
 	if page_id == PAGE_ROOM:
@@ -434,7 +448,7 @@ func _build_home_page() -> VBoxContainer:
 
 ## 一级入口：一行 52 高，左边序号 + 标题。
 ## 整行就是一个 Button，内容全是子节点且 mouse_filter=IGNORE，点哪儿都落到 Button 上。
-func _make_entry(entry_id: String, title_text: String, target: String, index: int) -> Button:
+func _make_entry(entry_id: String, title_text: String, target: String, _index: int) -> Button:
 	var card := Button.new()
 	card.name = "Entry_" + entry_id
 	card.focus_mode = Control.FOCUS_NONE
@@ -470,16 +484,6 @@ func _make_entry(entry_id: String, title_text: String, target: String, index: in
 	row.add_theme_constant_override("separation", 14)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pad.add_child(row)
-
-	# 行首序号：让四行看起来是一份列表而不是四块孤立的按钮。
-	var num := Label.new()
-	num.text = "%02d" % index
-	num.custom_minimum_size = Vector2(26, 0)
-	num.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	num.add_theme_font_size_override("font_size", 11)
-	num.add_theme_color_override("font_color", COLOR_TEXT_DESC)
-	num.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(num)
 
 	var title := Label.new()
 	title.text = title_text
@@ -517,26 +521,19 @@ func _build_solo_page() -> VBoxContainer:
 	_continue_btn.pressed.connect(_on_continue)
 	content.add_child(_continue_btn)
 
-	var training_btn := _make_button("训练场")
-	training_btn.name = "TrainingButton"
-	training_btn.custom_minimum_size = Vector2(0, 48)
-	_style_secondary(training_btn)
-	training_btn.pressed.connect(_on_training)
-	content.add_child(training_btn)
-
-	# 单人死亡竞赛：和联机死斗同一套规则，只是对手换成 AI 小队。
-	var dm_btn := _make_button("单人死斗")
-	dm_btn.name = "SoloDeathmatchButton"
-	dm_btn.custom_minimum_size = Vector2(0, 48)
-	_style_secondary(dm_btn)
-	dm_btn.pressed.connect(_on_solo_deathmatch)
-	content.add_child(dm_btn)
+	# 生涯：累计数据页，直接挂在继续游戏下面，不再当行动模式卡。
+	var career_btn := _make_button("生涯")
+	career_btn.name = "CareerButton"
+	career_btn.custom_minimum_size = Vector2(0, 48)
+	_style_secondary(career_btn)
+	career_btn.pressed.connect(_show_page.bind(PAGE_CAREER))
+	content.add_child(career_btn)
 
 	content.add_child(_build_action_modes())
 	return shell
 
 
-## 单人页「行动模式」：战役、每日任务，最后一个仍是未开放占位卡。
+## 单人页「行动模式」：战役、每日任务、训练场、单人死斗都是入口卡。
 func _build_action_modes() -> VBoxContainer:
 	var group := VBoxContainer.new()
 	group.add_theme_constant_override("separation", 10)
@@ -547,9 +544,66 @@ func _build_action_modes() -> VBoxContainer:
 	group.add_child(row)
 	row.add_child(_make_mode_card("campaign", "战役", PAGE_CAMPAIGN))
 	row.add_child(_make_mode_card("daily", "每日任务", PAGE_DAILY))
-	for entry in FUTURE_MODES:
-		row.add_child(_make_mode_card(String(entry[0]), String(entry[1])))
+	row.add_child(_make_mode_card("training", "训练场", "", _on_training))
+	row.add_child(_make_mode_card("deathmatch", "单人死斗", "", _on_solo_deathmatch))
 	return group
+
+
+## 生涯页：这局之外的累计数据，全部只摆标题和数值。
+func _build_career_page() -> VBoxContainer:
+	var parts := _build_page_shell(PAGE_CAREER, "生涯", "", PAGE_SOLO)
+	var shell: VBoxContainer = parts[0]
+	var content: VBoxContainer = parts[1]
+
+	content.add_child(_section("战绩"))
+	content.add_child(_career_row("击杀", "%d" % GameState.career_kills))
+	content.add_child(_career_row("塔利班", "%d" % GameState.career_kills_taliban))
+	content.add_child(_career_row("黑杰克小队", "%d" % GameState.career_kills_blackfox))
+	content.add_child(_career_row("最远击杀", "%d m" % int(round(GameState.career_best_distance))))
+	content.add_child(_career_row("完成任务", "%d" % GameState.career_missions))
+	content.add_child(_career_row("缴获特殊武器", "%d" % GameState.career_special_found))
+
+	content.add_child(_section("特殊武器"))
+	var per_faction: Dictionary = GameState.special_kill_progress
+	content.add_child(_career_row("塔利班计数", "%d / %d" % [int(per_faction.get("taliban", 0)), GameState.SPECIAL_DROP_EVERY]))
+	content.add_child(_career_row("黑杰克计数", "%d / %d" % [int(per_faction.get("blackfox", 0)), GameState.SPECIAL_DROP_EVERY]))
+	if GameState.special_drop_pending:
+		content.add_child(_career_row("下一局", "必刷特殊武器"))
+
+	content.add_child(_section("枪械使用"))
+	var ranking: Array = GameState.career_weapon_ranking(5)
+	for entry in ranking:
+		var row_data: Dictionary = entry
+		content.add_child(_career_row(String(row_data.get("name", "—")), "%d" % int(row_data.get("count", 0))))
+	var favorite: Dictionary = GameState.career_favorite_weapon()
+	content.add_child(_career_row("最常用", String(favorite.get("name", "无"))))
+
+	content.add_child(_section("地图"))
+	var maps: Dictionary = GameState.career_maps
+	for key in maps.keys():
+		var rec: Dictionary = maps[key]
+		content.add_child(_career_row(String(key), "%d 局 / %d 胜" % [int(rec.get("plays", 0)), int(rec.get("wins", 0))]))
+	return shell
+
+
+func _career_row(title_text: String, value_text: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+
+	var label := Label.new()
+	label.text = title_text
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.add_theme_font_size_override("font_size", 15)
+	label.add_theme_color_override("font_color", COLOR_TEXT)
+	row.add_child(label)
+
+	var value := Label.new()
+	value.text = value_text
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	value.add_theme_font_size_override("font_size", 15)
+	value.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+	row.add_child(value)
+	return row
 
 
 ## 战役页：4 章顺序解锁，已通关可重玩（重玩无奖励）。
@@ -733,112 +787,248 @@ func _build_multi_page() -> VBoxContainer:
 
 ## 设置页：画面 / GPU / 音频 / 操作。全部立即生效并写入 settings.cfg。
 ## 光影选项变多后整页套滚动区，小窗口也放得下。
+const SETTINGS_TABS := ["视频", "画面", "音频", "操作"]
+
+
+## 设置页：先选分类，再看该分类的条目。原来一长条滚到底，
+## 玩家想改个音量要先滚过半屏光影开关。
 func _build_settings_page() -> VBoxContainer:
 	var parts := _build_page_shell(PAGE_SETTINGS, "设置", "", PAGE_HOME)
 	var shell: VBoxContainer = parts[0]
 	var content: VBoxContainer = parts[1]
 
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	content.add_child(scroll)
-	var list := VBoxContainer.new()
-	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	list.add_theme_constant_override("separation", 10)
-	scroll.add_child(list)
-	content = list
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 6)
+	content.add_child(tab_row)
+	_settings_tab_buttons.clear()
+	for i in SETTINGS_TABS.size():
+		var btn := _make_button(String(SETTINGS_TABS[i]))
+		btn.custom_minimum_size = Vector2(0, 36)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.pressed.connect(_on_settings_tab.bind(i))
+		tab_row.add_child(btn)
+		_settings_tab_buttons.append(btn)
 
-	content.add_child(_section("画面"))
+	_settings_scroll = ScrollContainer.new()
+	_settings_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	content.add_child(_settings_scroll)
+	_settings_body = VBoxContainer.new()
+	_settings_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_body.add_theme_constant_override("separation", 10)
+	_settings_scroll.add_child(_settings_body)
+
+	# 底部「应用」：设置改了就存进 settings.cfg，但显示模式/分辨率这种
+	# 会让窗口闪一下的项目，留给玩家点一下再整体生效。
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 12)
+	content.add_child(footer)
+	var apply_btn := _make_button("应用")
+	apply_btn.custom_minimum_size = Vector2(160, 40)
+	apply_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_style_primary(apply_btn)
+	apply_btn.add_theme_font_size_override("font_size", 15)
+	apply_btn.pressed.connect(_on_settings_apply)
+	footer.add_child(apply_btn)
+	_settings_status = Label.new()
+	_settings_status.add_theme_font_size_override("font_size", 12)
+	_settings_status.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+	_settings_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	footer.add_child(_settings_status)
+
+	_settings_tab = clampi(_settings_tab, 0, SETTINGS_TABS.size() - 1)
+	_rebuild_settings_body()
+	return shell
+
+
+## 应用并保存：显示模式/分辨率会闪窗口，所以不随点随生效，统一在这里落地。
+func _on_settings_apply() -> void:
+	GameState.commit_settings_draft()
+	GameState.apply_display_mode()
+	Engine.max_fps = 0 if GameState.vsync_enabled else GameState.fps_cap_value()
+	GameState._save_video()
+	# 应用后重新开始一份草稿，后续改动仍然要点「应用」才落地。
+	GameState.begin_settings_draft()
+	if _settings_status != null:
+		_settings_status.text = "已保存"
+
+
+## 离开设置页：没点「应用」就回滚到进页面的快照。
+func _discard_settings_draft() -> void:
+	if not GameState.settings_draft:
+		return
+	GameState.revert_settings_draft()
+	if _settings_status != null:
+		_settings_status.text = ""
+
+
+func _on_settings_tab(index: int) -> void:
+	if _settings_tab == index:
+		return
+	_settings_tab = index
+	_rebuild_settings_body()
+
+
+func _rebuild_settings_body() -> void:
+	if _settings_body == null:
+		return
+	for child in _settings_body.get_children():
+		_settings_body.remove_child(child)
+		child.queue_free()
+	# 旧控件已经摘掉但还没真正释放，数组里留着它们会让下一行刷新碰到 freed instance。
+	_display_buttons.clear()
+	_quality_buttons.clear()
+	_shadow_buttons.clear()
+	_gi_buttons.clear()
+	_fog_buttons.clear()
+	_aa_buttons.clear()
+	_vsync_buttons.clear()
+	_fps_buttons.clear()
+	_ui_scale_buttons.clear()
+	_resolution_buttons.clear()
+	_gpu_info_label = null
+	for i in _settings_tab_buttons.size():
+		_style_mode_button(_settings_tab_buttons[i], i == _settings_tab)
+	match _settings_tab:
+		0:
+			_build_settings_display()
+		1:
+			_build_settings_video()
+		2:
+			_build_settings_audio()
+		_:
+			_build_settings_input()
+	if _settings_scroll != null:
+		_settings_scroll.scroll_vertical = 0
+	_refresh_graphics_choices()
+
+
+## 视频：窗口形态 + 分辨率。跟「画面」（画质/光影）分开——
+## 一个是"游戏占多大一块屏幕"，一个是"这块屏幕画得多好"。
+func _build_settings_display() -> void:
+	_settings_body.add_child(_section("窗口"))
+	var display_row := _setting_row("显示模式")
+	_display_buttons = _setting_choice(display_row, GameState.DISPLAY_LABELS,
+			"display_mode", _on_display_mode)
+	_settings_body.add_child(display_row)
+	_refresh_display_buttons()
+
+	# 分辨率只对窗口化生效；无边框/全屏铺满显示器，靠 stretch=expand 适配不同长宽比。
+	var res_row := _setting_row("分辨率")
+	_resolution_buttons = _setting_choice(res_row, GameState.RESOLUTION_LABELS,
+			"resolution_value", _on_resolution)
+	_settings_body.add_child(res_row)
+	_refresh_resolution_buttons()
+
+	# 帧率上限——属于"游戏怎么输出"，不是"画得多好"，所以放视频页。
+	# 只影响关掉垂直同步时的渲染帧率；开着 vsync 时由屏幕刷新率决定。
+	var fps_row := _setting_row("帧率上限")
+	_fps_buttons = _setting_choice(fps_row, GameState.FPS_CAP_LABELS, "fps_cap", _on_fps_cap)
+	_refresh_fps_buttons()
+	_settings_body.add_child(fps_row)
+
+	# 界面大小：只缩放 HUD 与菜单，不动 3D 渲染。
+	var ui_row := _setting_row("界面大小")
+	_ui_scale_buttons = _setting_choice(ui_row, GameState.UI_SCALE_LABELS, "ui_scale", _on_ui_scale)
+	_refresh_ui_scale_buttons()
+	_settings_body.add_child(ui_row)
+
+
+func _build_settings_video() -> void:
+	_settings_body.add_child(_section("画面"))
 
 	# 画质档：0 性能 / 1 均衡 / 2 高 / 3 极高。选档会把下面四项光影重置成该档预设。
 	var quality_row := _setting_row("画质")
 	_quality_buttons = _setting_choice(quality_row, GameState.QUALITY_LABELS,
 			"quality_level", _on_quality)
 	_refresh_quality_buttons()
-	content.add_child(quality_row)
+	_settings_body.add_child(quality_row)
 
-	_shadow_buttons = _setting_choice(_setting_row("阴影"), GameState.SHADOW_LABELS,
+	var shadow_row := _setting_row("阴影")
+	_shadow_buttons = _setting_choice(shadow_row, GameState.SHADOW_LABELS,
 			"shadow_value", _on_shadow)
-	content.add_child(_shadow_buttons[0].get_parent())
-	_gi_buttons = _setting_choice(_setting_row("全局光照"), GameState.GI_LABELS,
+	_settings_body.add_child(shadow_row)
+	var gi_row := _setting_row("全局光照")
+	_gi_buttons = _setting_choice(gi_row, GameState.GI_LABELS,
 			"gi_value", _on_gi)
-	content.add_child(_gi_buttons[0].get_parent())
-	_rt_buttons = _setting_choice(_setting_row("光线追踪"), ["关", "开"],
-			"rt_value", _on_rt)
-	content.add_child(_rt_buttons[0].get_parent())
-	_fog_buttons = _setting_choice(_setting_row("体积光"), GameState.FOG_LABELS,
+	_settings_body.add_child(gi_row)
+	var fog_row := _setting_row("体积光")
+	_fog_buttons = _setting_choice(fog_row, GameState.FOG_LABELS,
 			"fog_value", _on_fog)
-	content.add_child(_fog_buttons[0].get_parent())
-	_aa_buttons = _setting_choice(_setting_row("抗锯齿"), GameState.AA_LABELS,
+	_settings_body.add_child(fog_row)
+	var aa_row := _setting_row("抗锯齿")
+	_aa_buttons = _setting_choice(aa_row, GameState.AA_LABELS,
 			"aa_value", _on_aa)
-	content.add_child(_aa_buttons[0].get_parent())
+	_settings_body.add_child(aa_row)
 
 	var vsync_row := _setting_row("垂直同步")
 	_vsync_buttons = _setting_choice(vsync_row, ["关", "开"],
 			"vsync_value", _on_vsync_index)
 	_refresh_vsync_buttons()
-	content.add_child(vsync_row)
+	_settings_body.add_child(vsync_row)
 
-	content.add_child(_section("GPU"))
-	_gpu_buttons = _setting_choice(_setting_row("GPU 加速"), ["关", "开"],
-			"gpu_accel", _on_gpu_accel)
-	content.add_child(_gpu_buttons[0].get_parent())
+	# 显卡加速：管的是 Vulkan 后端是否走硬件路径，掉帧排查时常要手动关掉。
+	var gpu_row := _setting_row("显卡加速")
+	_gpu_accel_buttons = _setting_choice(gpu_row, ["关", "开"],
+			"gpu_value", _on_gpu_accel)
+	_refresh_gpu_accel_buttons()
+	_settings_body.add_child(gpu_row)
 
+	# 显卡型号只留一行信息：排查画面问题时能直接报，不再给"指定显卡/强制重启"这类坑。
 	_gpu_info_label = Label.new()
 	_gpu_info_label.text = "显卡：" + _gpu_text()
 	_gpu_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_gpu_info_label.add_theme_font_size_override("font_size", 12)
 	_gpu_info_label.add_theme_color_override("font_color", COLOR_TEXT_DESC)
-	content.add_child(_gpu_info_label)
+	_settings_body.add_child(_gpu_info_label)
 
-	_gpu_index_buttons = _setting_choice(_setting_row("指定显卡"),
-			["自动", "GPU 0", "GPU 1", "GPU 2"], "gpu_index", _on_gpu_index)
-	content.add_child(_gpu_index_buttons[0].get_parent())
 
-	var force_gpu := _make_button("强制使用高性能显卡并重启")
-	force_gpu.custom_minimum_size = Vector2(0, 38)
-	force_gpu.pressed.connect(_on_force_high_perf)
-	content.add_child(force_gpu)
+func _build_settings_audio() -> void:
+	_settings_body.add_child(_section("音频"))
+	_settings_body.add_child(_slider_setting("主音量", 0.0, 100.0, 1.0,
+			Sfx.master_volume * 100.0, "%.0f%%", _on_volume))
+	# 世界音效只压 3D 声源（枪声/脚步/爆炸），界面提示音不受影响。
+	_settings_body.add_child(_slider_setting("世界音效", 0.0, 100.0, 1.0,
+			Sfx.world_volume * 100.0, "%.0f%%", _on_world_volume))
+	_settings_body.add_child(_slider_setting("枪械音效", 0.0, 100.0, 1.0,
+			Sfx.gun_volume * 100.0, "%.0f%%", _on_gun_volume))
+	# 手柄震动只影响手柄马达，键鼠玩家调它没有任何副作用。
+	_settings_body.add_child(_slider_setting("手柄震动", 0.0, 100.0, 1.0,
+			GamepadSupport.rumble_scale * 100.0, "%.0f%%", _on_rumble))
 
-	content.add_child(_section("音频"))
-	content.add_child(_slider_setting("主音量", 0.0, 100.0, 1.0,
-			db_to_linear(AudioServer.get_bus_volume_db(0)) * 100.0, "%.0f%%", _on_volume))
 
-	content.add_child(_section("操作"))
-	content.add_child(_slider_setting("鼠标灵敏度", 0.4, 2.5, 0.05,
+func _build_settings_input() -> void:
+	_settings_body.add_child(_section("操作"))
+	_settings_body.add_child(_slider_setting("鼠标灵敏度", 0.4, 2.5, 0.05,
 			GameState.mouse_sens_mult, "%.2fx", _on_sensitivity))
+	_settings_body.add_child(_link_button("按键", "按键映射", PAGE_KEYS))
 
-	var keys_row := _setting_row("按键")
-	var keys_btn := Button.new()
-	keys_btn.name = "KeysButton"
-	keys_btn.text = "按键映射"
-	keys_btn.focus_mode = Control.FOCUS_NONE
-	keys_btn.custom_minimum_size = Vector2(0, 38)
-	keys_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_bind_hover(keys_btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
-	_set_font_colors(keys_btn, COLOR_TEXT, COLOR_TEXT)
-	keys_btn.add_theme_font_size_override("font_size", 15)
-	keys_btn.pressed.connect(_show_page.bind(PAGE_KEYS))
-	keys_row.add_child(keys_btn)
-	content.add_child(keys_row)
 
-	content.add_child(_section("对局"))
-	var match_row := _setting_row("规则")
-	var match_btn := Button.new()
-	match_btn.name = "MatchButton"
-	match_btn.text = "对局设置"
-	match_btn.focus_mode = Control.FOCUS_NONE
-	match_btn.custom_minimum_size = Vector2(0, 38)
-	match_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_bind_hover(match_btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
-	_set_font_colors(match_btn, COLOR_TEXT, COLOR_TEXT)
-	match_btn.add_theme_font_size_override("font_size", 15)
-	match_btn.pressed.connect(_show_page.bind(PAGE_MATCH))
-	match_row.add_child(match_btn)
-	content.add_child(match_row)
-	# 建完一次性刷新：避免未选中的按钮看起来像被选中。
-	_refresh_graphics_choices()
-	return shell
+
+## 页内跳转按钮（按键映射 / 对局设置各用一次）。
+func _link_button(row_label: String, button_text: String, page_id: String) -> HBoxContainer:
+	var row := _setting_row(row_label)
+	var btn := Button.new()
+	btn.text = button_text
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.custom_minimum_size = Vector2(0, 38)
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bind_hover(btn, _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
+	_set_font_colors(btn, COLOR_TEXT, COLOR_TEXT)
+	btn.add_theme_font_size_override("font_size", 15)
+	btn.pressed.connect(_show_page.bind(page_id))
+	row.add_child(btn)
+	return row
+
+
+func _on_display_mode(index: int) -> void:
+	GameState.set_display_mode(index)
+	_refresh_display_buttons()
+
+
+func _refresh_display_buttons() -> void:
+	_style_choice(_display_buttons, "display_mode", GameState.display_mode)
 
 
 ## 对局规则：空投数量/价值、两条禁用增援。写进 GameState，开局时被 squad 和
@@ -1787,13 +1977,20 @@ func _exit_tree() -> void:
 ## 行由调用方创建（_setting_row），这里只往行里塞按钮，返回值供刷新用。
 func _setting_choice(row: HBoxContainer, labels: Array, meta_key: String,
 		on_pick: Callable) -> Array[Button]:
+	# 流式容器：分辨率 7 档这种在窄窗口里自动换行，按钮居中不被压扁。
+	var flow := HFlowContainer.new()
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	flow.alignment = FlowContainer.ALIGNMENT_CENTER
+	flow.add_theme_constant_override("h_separation", 6)
+	flow.add_theme_constant_override("v_separation", 4)
+	row.add_child(flow)
 	var buttons: Array[Button] = []
 	for i in labels.size():
 		var btn := _make_button(String(labels[i]))
-		btn.custom_minimum_size = Vector2(0, 36)
+		btn.custom_minimum_size = Vector2(96, 34)
 		btn.set_meta(meta_key, i)
 		btn.pressed.connect(func() -> void: on_pick.call(i))
-		row.add_child(btn)
+		flow.add_child(btn)
 		buttons.append(btn)
 	return buttons
 
@@ -1808,6 +2005,41 @@ func _gpu_text() -> String:
 func _on_vsync_index(choice: int) -> void:
 	GameState.set_vsync(choice == 1)
 	_refresh_vsync_buttons()
+
+
+func _on_resolution(index: int) -> void:
+	GameState.set_resolution(index)
+	_refresh_resolution_buttons()
+
+
+func _refresh_resolution_buttons() -> void:
+	for btn in _resolution_buttons:
+		_style_mode_button(btn, int(btn.get_meta("resolution_value")) == GameState.resolution_index)
+
+
+func _on_fps_cap(index: int) -> void:
+	GameState.set_fps_cap(index)
+	_refresh_fps_buttons()
+
+
+func _on_ui_scale(index: int) -> void:
+	GameState.set_ui_scale(index)
+	_refresh_ui_scale_buttons()
+
+
+func _refresh_ui_scale_buttons() -> void:
+	for btn in _ui_scale_buttons:
+		_style_mode_button(btn, int(btn.get_meta("ui_scale")) == GameState.ui_scale_index)
+
+
+func _refresh_fps_buttons() -> void:
+	for btn in _fps_buttons:
+		_style_mode_button(btn, int(btn.get_meta("fps_cap")) == GameState.fps_cap_index)
+
+
+func _refresh_gpu_accel_buttons() -> void:
+	for btn in _gpu_accel_buttons:
+		_style_mode_button(btn, int(btn.get_meta("gpu_value")) == int(GameState.gpu_accel))
 
 
 func _refresh_vsync_buttons() -> void:
@@ -1828,13 +2060,11 @@ func _refresh_quality_buttons() -> void:
 ## 四项光影 + GPU 开关的选中态一起刷新：改画质档会把它们全部重置，必须同步。
 func _refresh_graphics_choices() -> void:
 	_refresh_quality_buttons()
+	_refresh_display_buttons()
 	_style_choice(_shadow_buttons, "shadow_value", GameState.shadow_quality)
 	_style_choice(_gi_buttons, "gi_value", GameState.gi_mode)
-	_style_choice(_rt_buttons, "rt_value", int(GameState.rt_mode))
 	_style_choice(_fog_buttons, "fog_value", GameState.fog_quality)
 	_style_choice(_aa_buttons, "aa_value", GameState.aa_mode)
-	_style_choice(_gpu_buttons, "gpu_accel", int(GameState.gpu_accel))
-	_style_choice(_gpu_index_buttons, "gpu_index", GameState.gpu_index + 1)
 	if _gpu_info_label != null:
 		_gpu_info_label.text = "显卡：" + _gpu_text()
 		_gpu_info_label.add_theme_color_override("font_color",
@@ -1843,6 +2073,8 @@ func _refresh_graphics_choices() -> void:
 
 func _style_choice(buttons: Array[Button], meta_key: String, current: int) -> void:
 	for btn in buttons:
+		if not is_instance_valid(btn):
+			continue
 		_style_mode_button(btn, int(btn.get_meta(meta_key)) == current)
 
 
@@ -1900,8 +2132,20 @@ func _on_force_high_perf() -> void:
 
 
 func _on_volume(value: float) -> void:
-	# 0% 时直接用 -80dB 静音，避免 linear_to_db(0) 返回 -inf。
-	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(value, 0.01) / 100.0))
+	# 走 Sfx 统一入口：既改正在播的 2D/3D 播放器，也写进 settings.cfg 的 audio 分区。
+	Sfx.set_master_volume(value / 100.0)
+
+
+func _on_world_volume(value: float) -> void:
+	Sfx.set_world_volume(value / 100.0)
+
+
+func _on_gun_volume(value: float) -> void:
+	Sfx.set_gun_volume(value / 100.0)
+
+
+func _on_rumble(value: float) -> void:
+	GamepadSupport.set_rumble_scale(value / 100.0)
 
 
 func _build_status() -> Label:
@@ -1978,10 +2222,11 @@ func _style_mode_button(button: Button, selected: bool) -> void:
 	button.add_theme_stylebox_override("disabled", _make_style(COLOR_SURFACE_HI, COLOR_LINE, 0, 1))
 
 
-## 行动模式卡：target_page 为空是未开放占位，非空是已接通、可点击的入口。
+## 行动模式卡：target_page 非空是页面入口；action 有效是直接触发动作（训练场、单人死斗）。
 ## 卡片只有标题，没有副标题和角标。
-func _make_mode_card(mode_id: String, title_text: String, target_page := "") -> Button:
-	var available := target_page != ""
+func _make_mode_card(mode_id: String, title_text: String, target_page := "",
+		action := Callable()) -> Button:
+	var available := target_page != "" or action.is_valid()
 	var card := Button.new()
 	card.name = "ModeCard_" + mode_id
 	card.focus_mode = Control.FOCUS_NONE
@@ -2012,7 +2257,9 @@ func _make_mode_card(mode_id: String, title_text: String, target_page := "") -> 
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pad.add_child(title)
 
-	if available:
+	if action.is_valid():
+		card.pressed.connect(action)
+	elif target_page != "":
 		card.pressed.connect(_show_page.bind(target_page))
 	else:
 		card.pressed.connect(_on_mode_pressed.bind(mode_id))

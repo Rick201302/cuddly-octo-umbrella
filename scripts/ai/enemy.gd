@@ -3525,9 +3525,17 @@ const HM_SHOULDER := Vector3(0.168, 0.275, -0.02)
 const HM_LEG_X := 0.135
 const SOLDIER_BODY_GLB := "res://assets/characters/soldier_body.glb"
 const SOLDIER_ARMS_GLB := "res://assets/characters/soldier_arms.glb"
+const BOSS_BODY_GLB := "res://assets/characters/boss_body.glb"
+const FP_HAND_GLB := "res://assets/characters/fp_hand.glb"
 static var _soldier_body_scene: PackedScene = null
 static var _soldier_arms_meshes: Dictionary = {}
 static var _soldier_glb_checked := false
+## Boss 身体（蒙皮）+ 手臂/手甲（IK 驱动，不蒙皮，单独导出）。
+static var _boss_body_scene: PackedScene = null
+static var _boss_arm_meshes: Dictionary = {}
+static var _boss_glove_meshes: Dictionary = {}
+## 敌人戴的是和玩家同款战术手套：直接复用第一人称手套 GLB 的手套零件。
+static var _soldier_glove_parts: Dictionary = {}
 
 
 static func _ensure_soldier_glbs() -> void:
@@ -3544,15 +3552,45 @@ static func _ensure_soldier_glbs() -> void:
 				if child is MeshInstance3D and child.mesh != null:
 					_soldier_arms_meshes[child.name] = child.mesh
 			inst.queue_free()
+	# Boss：身体蒙皮到手/腿骨，手臂和手甲是 IK 驱动的，单独导出。
+	if ResourceLoader.exists(BOSS_BODY_GLB):
+		_boss_body_scene = load(BOSS_BODY_GLB) as PackedScene
+		if _boss_body_scene != null:
+			var binst := _boss_body_scene.instantiate()
+			for child in binst.get_children():
+				if not (child is MeshInstance3D) or child.mesh == null:
+					continue
+				var node_name := String(child.name)
+				if node_name.begins_with("BossGlove"):
+					_boss_glove_meshes[node_name] = child.mesh
+				elif node_name.begins_with("Boss") and node_name.contains("Arm"):
+					_boss_arm_meshes[node_name] = child.mesh
+			binst.queue_free()
+	# 敌人手套：复用第一人称手套 GLB 里的手套零件（局部轴约定一致：
+	# 手指 -Z、拇指 +X、手心 -Y），否则退回 soldier_arms.glb 里的方块手套。
+	if ResourceLoader.exists(FP_HAND_GLB):
+		var hand_scene := load(FP_HAND_GLB) as PackedScene
+		if hand_scene != null:
+			var hinst := hand_scene.instantiate()
+			for child in hinst.get_children():
+				if child is MeshInstance3D and child.mesh != null:
+					var hname := String(child.name)
+					if hname == "Glove" or hname.begins_with("Knuckle") \
+							or hname.begins_with("Cuff"):
+						_soldier_glove_parts[hname] = child.mesh
+			hinst.queue_free()
 
 
 func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	var body_color: Color = type_def["body_color"]
 	var gear_color: Color = type_def["gear_color"]
-	var uniform_mat := _cached_material("body_%s" % str(body_color), body_color, 0.0, 0.85)
-	var gear_mat := _cached_material("gear_%s" % str(gear_color), gear_color, 0.0, 0.7)
-	var skin_mat := _cached_material("skin", Color(0.55, 0.42, 0.34), 0.0, 0.9)
-	var boot_mat := _cached_material("boot", Color(0.075, 0.07, 0.065), 0.05, 0.9)
+	# 人物材质统一走 CharacterMaterials：三平面织纹、粗糙度噪声、顶点 AO。
+	# 这里拿的是「不带顶点色」的一版，给程序化方盒护甲用；
+	# GLB 蒙皮件走 _attach_glb_soldier_mesh 里的「带顶点色」那一版。
+	var uniform_mat := CharacterMaterials.uniform(body_color)
+	var gear_mat := CharacterMaterials.gear(gear_color)
+	var skin_mat := CharacterMaterials.skin()
+	var boot_mat := CharacterMaterials.boot()
 	var boss := bool(type_def.get("boss_gun", false))
 
 	var scale_factor: float = float(type_def["body_scale"])
@@ -3560,6 +3598,9 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 
 	_ensure_soldier_glbs()
 	var use_glb_body := (not boss) and (_soldier_body_scene != null)
+	# Boss 有专门的护甲 GLB：有就用，没有才退回方盒子 Boss。
+	var use_glb_boss := boss and (_boss_body_scene != null)
+	var use_glb_skin := use_glb_body or use_glb_boss
 
 	# 上半身单独成组：lean/peek 只动 body_root，头和枪必须挂在这里面才跟得上。
 	var upper := Node3D.new()
@@ -3573,7 +3614,7 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	head.position = Vector3(0, 0.41, 0)
 	upper.add_child(head)
 
-	if use_glb_body:
+	if use_glb_skin:
 		left_leg = _make_leg_rig_nodes(root, -HM_LEG_X, false)
 		right_leg = _make_leg_rig_nodes(root, HM_LEG_X, true)
 	else:
@@ -3590,7 +3631,7 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	if bool(type_def.get("boss_gun", false)):
 		_build_boss_gun(upper, weapon_len, gear_mat, skin_mat)
 	else:
-		_build_rifle(upper, weapon_len, uniform_mat, gear_mat, skin_mat)
+		_build_rifle(upper, weapon_len, uniform_mat, gear_mat, skin_mat, body_color)
 
 	# 指挥官加一条红色肩带，远处也能一眼认出来。
 	if is_commander:
@@ -3604,14 +3645,18 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 			band_color, 0.0, 0.9)
 		_dome(head, Vector3(0, 0.006, 0.006), 0.104, 0.062, band_mat, 12, 1)
 
-	if not use_glb_body:
+	if not use_glb_skin:
 		_build_armor_model(root, upper, head, boss)
 	# Boss 专属皮：方格黑甲 + 护膝护肘 + 双层胸背 + Altyn 全罩盔 + 双滤罐面具。
+	# 用了 GLB 之后这些板件已经在网格里了，只留下电台/天线/弹链这些
+	# 「装备强化件」和面具滤罐（自检要数滤罐圆柱）。
 	if boss:
-		_build_boss_armor(root, upper, head)
+		_build_boss_armor(root, upper, head, use_glb_boss)
 	_build_rig(root, upper)
 	if use_glb_body:
-		_attach_glb_soldier_mesh(uniform_mat, gear_mat, skin_mat, boot_mat)
+		_attach_glb_soldier_mesh(body_color, gear_color)
+	elif use_glb_boss:
+		_attach_glb_boss_mesh()
 
 
 ## 仅建腿部空骨节点（使用 GLB 蒙皮网格时不需要程序化几何，但骨架/布娃娃/联机死亡仍需节点）。
@@ -3637,10 +3682,15 @@ func _make_leg_rig_nodes(root: Node3D, x: float, is_right: bool) -> Node3D:
 
 
 ## 将 Blender 导出的蒙皮人形 GLB 挂到 HumanoidRig.skeleton，并按材质槽位覆写阵营配色。
-func _attach_glb_soldier_mesh(uniform_mat: Material, gear_mat: Material,
-		skin_mat: Material, boot_mat: Material) -> void:
+## 材质走 CharacterMaterials 的「带顶点色」版本：Blender 里烘的顶点 AO
+## 乘在 albedo 上，装备夹缝、腋下、护具与身体的接触处会自然变暗。
+func _attach_glb_soldier_mesh(body_color: Color, gear_color: Color) -> void:
 	if rig == null or rig.skeleton == null or _soldier_body_scene == null:
 		return
+	var uniform_mat := CharacterMaterials.uniform(body_color, true)
+	var gear_mat := CharacterMaterials.gear(gear_color, true)
+	var skin_mat := CharacterMaterials.skin(true)
+	var boot_mat := CharacterMaterials.boot(true)
 	var inst := _soldier_body_scene.instantiate()
 	var soldier_mesh := inst.find_child("SoldierMesh", true, false) as MeshInstance3D
 	if soldier_mesh == null or soldier_mesh.mesh == null:
@@ -3651,8 +3701,8 @@ func _attach_glb_soldier_mesh(uniform_mat: Material, gear_mat: Material,
 	soldier_mesh.transform = Transform3D.IDENTITY
 	soldier_mesh.skeleton = NodePath("..")
 	soldier_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	var goggle_mat := _cached_material("goggle_lens", Color(0.03, 0.035, 0.04), 0.6, 0.15)
-	var metal_mat := _cached_material("gear_metal", Color(0.12, 0.12, 0.13), 0.55, 0.45)
+	var goggle_mat := CharacterMaterials.goggle()
+	var metal_mat := CharacterMaterials.metal()
 	var mesh := soldier_mesh.mesh
 	for s_idx in mesh.get_surface_count():
 		var src_mat := mesh.surface_get_material(s_idx)
@@ -3669,6 +3719,43 @@ func _attach_glb_soldier_mesh(uniform_mat: Material, gear_mat: Material,
 			soldier_mesh.set_surface_override_material(s_idx, goggle_mat)
 		elif mname.begins_with("MatMetal"):
 			soldier_mesh.set_surface_override_material(s_idx, metal_mat)
+	inst.queue_free()
+
+
+## 把 Boss 的蒙皮 GLB 挂到骨架上，并按材质槽位覆写。
+## Boss 的方格黑甲 / 全罩盔 / 护膝护胫都已经烘进网格，这里只管材质。
+func _attach_glb_boss_mesh() -> void:
+	if rig == null or rig.skeleton == null or _boss_body_scene == null:
+		return
+	var inst := _boss_body_scene.instantiate()
+	var boss_mesh := inst.find_child("BossMesh", true, false) as MeshInstance3D
+	if boss_mesh == null or boss_mesh.mesh == null:
+		inst.queue_free()
+		return
+	boss_mesh.owner = null
+	boss_mesh.reparent(rig.skeleton, false)
+	boss_mesh.transform = Transform3D.IDENTITY
+	boss_mesh.skeleton = NodePath("..")
+	boss_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	var cloth_mat := CharacterMaterials.boss_cloth(true)
+	var plate_mat := CharacterMaterials.boss_plate()
+	var panel_mat := CharacterMaterials.boss_panel()
+	var metal_mat := CharacterMaterials.metal()
+	var mask_mat := CharacterMaterials.boss_mask()
+	var mesh := boss_mesh.mesh
+	for s_idx in mesh.get_surface_count():
+		var src_mat := mesh.surface_get_material(s_idx)
+		var mname := src_mat.resource_name if src_mat != null else ""
+		if mname.begins_with("MatBossCloth"):
+			boss_mesh.set_surface_override_material(s_idx, cloth_mat)
+		elif mname.begins_with("MatBossPanel"):
+			boss_mesh.set_surface_override_material(s_idx, panel_mat)
+		elif mname.begins_with("MatBossPlate"):
+			boss_mesh.set_surface_override_material(s_idx, plate_mat)
+		elif mname.begins_with("MatBossMetal"):
+			boss_mesh.set_surface_override_material(s_idx, metal_mat)
+		elif mname.begins_with("MatBossMask"):
+			boss_mesh.set_surface_override_material(s_idx, mask_mat)
 	inst.queue_free()
 
 
@@ -3882,7 +3969,7 @@ func build_proxy_visual(root: Node3D, type_def: Dictionary) -> Dictionary:
 ## 世界模型步枪：直接用第一人称那套程序化几何，瞄具也跟着 def 变化。
 ## 枪和双手都挂在 UpperBody 下，lean/peek 时整体跟随；枪口/握点都用模型里的 Marker。
 func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
-		_gear_mat: Material, skin_mat: Material) -> void:
+		_gear_mat: Material, skin_mat: Material, body_color: Color) -> void:
 	var weapon_id := WorldWeaponScript.weapon_id_for_kind(kind)
 	var gun := WorldWeaponScript.build(weapon_id, "", length)
 	# 枪托后端顶到胸口前沿（-0.12），枪身从胸前偏右伸出，枪口朝 -Z。
@@ -3911,28 +3998,43 @@ func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
 
 	# 上臂靠肩粗、靠肘细；前臂靠肘粗、靠腕细。优先使用 Blender 雕刻手臂网格，
 	# 没有时退回程序化锥形柱。
+	# 袖子用纯色布料，不用迷彩：迷彩贴到圆柱手臂上会变成一圈圈条纹。
+	var sleeve_mat := CharacterMaterials.sleeve_tinted(body_color)
 	if _soldier_arms_meshes.has("UpperArm") and _soldier_arms_meshes.has("ForeArm"):
-		_arm_mesh_seg(upper, right_shoulder, right_elbow, _soldier_arms_meshes["UpperArm"], uniform_mat)
-		_arm_mesh_seg(upper, right_elbow, grip_hand, _soldier_arms_meshes["ForeArm"], uniform_mat)
-		_arm_mesh_seg(upper, left_shoulder, left_elbow, _soldier_arms_meshes["UpperArm"], uniform_mat)
-		_arm_mesh_seg(upper, left_elbow, guard_hand, _soldier_arms_meshes["ForeArm"], uniform_mat)
+		_arm_mesh_seg(upper, right_shoulder, right_elbow, _soldier_arms_meshes["UpperArm"], sleeve_mat)
+		_arm_mesh_seg(upper, right_elbow, grip_hand, _soldier_arms_meshes["ForeArm"], sleeve_mat)
+		_arm_mesh_seg(upper, left_shoulder, left_elbow, _soldier_arms_meshes["UpperArm"], sleeve_mat)
+		_arm_mesh_seg(upper, left_elbow, guard_hand, _soldier_arms_meshes["ForeArm"], sleeve_mat)
 	else:
-		_limb_taper(upper, right_shoulder, right_elbow, 0.060, 0.048, uniform_mat)
-		_limb_taper(upper, right_elbow, grip_hand, 0.050, 0.040, uniform_mat)
-		_limb_taper(upper, left_shoulder, left_elbow, 0.060, 0.048, uniform_mat)
-		_limb_taper(upper, left_elbow, guard_hand, 0.050, 0.040, uniform_mat)
+		_limb_taper(upper, right_shoulder, right_elbow, 0.060, 0.048, sleeve_mat)
+		_limb_taper(upper, right_elbow, grip_hand, 0.050, 0.040, sleeve_mat)
+		_limb_taper(upper, left_shoulder, left_elbow, 0.060, 0.048, sleeve_mat)
+		_limb_taper(upper, left_elbow, guard_hand, 0.050, 0.040, sleeve_mat)
 	# 肩/肘关节球：平滑过渡，避免接缝。
-	_sphere(upper, right_shoulder + Vector3(-0.012, -0.016, 0.0), 0.050, 0.096, uniform_mat,
+	_sphere(upper, right_shoulder + Vector3(-0.012, -0.016, 0.0), 0.050, 0.096, sleeve_mat,
 		10, 5)
-	_sphere(upper, left_shoulder + Vector3(0.012, -0.016, 0.0), 0.050, 0.096, uniform_mat,
+	_sphere(upper, left_shoulder + Vector3(0.012, -0.016, 0.0), 0.050, 0.096, sleeve_mat,
 		10, 5)
-	_sphere(upper, right_elbow, 0.046, 0.092, uniform_mat, 10, 5)
-	_sphere(upper, left_elbow, 0.046, 0.092, uniform_mat, 10, 5)
+	_sphere(upper, right_elbow, 0.046, 0.092, sleeve_mat, 10, 5)
+	_sphere(upper, left_elbow, 0.046, 0.092, sleeve_mat, 10, 5)
 	_arm_joints = {"rs": right_shoulder, "re": right_elbow, "rh": grip_hand,
 		"ls": left_shoulder, "le": left_elbow, "lh": guard_hand}
-	# 手：优先使用 Blender 雕刻手套网格。
-	var glove_mat := _cached_material("glove", Color(0.085, 0.08, 0.075), 0.0, 0.8)
-	if _soldier_arms_meshes.has("GloveR") and _soldier_arms_meshes.has("GloveL"):
+	# 手：优先用雕刻过的战术手套（和玩家同款），朝向按握点算：
+	# 手指 -Z、拇指 +X、手心 -Y。这样手指是绕着握把卷起来的，
+	# 而不是像旧版那样一块方盒子杵在枪上。
+	var glove_mat := CharacterMaterials.glove(0.0, true)
+	if not _soldier_glove_parts.is_empty():
+		var right_basis := _enemy_grip_basis(gun, true)
+		var left_basis := _enemy_grip_basis(gun, false)
+		for gspec: Array in [[grip_hand, right_basis], [guard_hand, left_basis]]:
+			for part_name: String in _soldier_glove_parts.keys():
+				var ginst := MeshInstance3D.new()
+				ginst.mesh = _soldier_glove_parts[part_name]
+				ginst.material_override = glove_mat
+				ginst.transform = Transform3D(gspec[1], gspec[0])
+				ginst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				upper.add_child(ginst)
+	elif _soldier_arms_meshes.has("GloveR") and _soldier_arms_meshes.has("GloveL"):
 		for gspec: Array in [[grip_hand, "GloveR"], [guard_hand, "GloveL"]]:
 			var ginst := MeshInstance3D.new()
 			ginst.mesh = _soldier_arms_meshes[gspec[1]]
@@ -3953,6 +4055,24 @@ func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
 				Vector3(0.024, 0.026, 0.050), glove_mat, gun.rotation, true)
 			_part_rot(upper, hand_pos + Vector3(0.0, -0.044, 0.028),
 				Vector3(0.086, 0.032, 0.086), uniform_mat, gun.rotation, true)
+
+
+## 敌人手部朝向：手指 -Z、拇指 +X、手心 -Y（和第一人称手套同一套约定）。
+## 右手握后握把：手背朝枪的右、掌心朝枪的左，拇指沿握把往下往前。
+## 左手托前握把：手背朝枪的左、掌心朝枪的右。
+static func _enemy_grip_basis(gun: Node3D, is_right: bool) -> Basis:
+	var gb := gun.transform.basis.orthonormalized()
+	var up := gb.y
+	var side := gb.x
+	# 手腕方向：上 + 后（手掌比握点低一点，肘在后面）
+	var z_axis := (up * 0.86 + gb.z * 0.50).normalized()
+	var y_axis: Vector3 = side if is_right else -side
+	y_axis = y_axis - z_axis * y_axis.dot(z_axis)
+	if y_axis.length_squared() < 0.0001:
+		y_axis = side
+	y_axis = y_axis.normalized()
+	var x_axis := y_axis.cross(z_axis).normalized()
+	return Basis(x_axis, y_axis, z_axis)
 
 
 ## 两骨解算：给定肩和手，按上臂/前臂的固定长度求肘。
@@ -4119,19 +4239,41 @@ func _build_boss_gun(upper: Node3D, length: float, gear_mat: Material,
 	var left_elbow := _solve_elbow(left_shoulder, guard_hand, HM_UPPER_ARM, HM_FOREARM, -1.0)
 
 	# 手臂比普通敌人粗：撑起这把重枪的份量。
-	_limb(upper, right_shoulder, right_elbow, 0.135, dark_mat)
-	_limb(upper, right_elbow, grip_hand, 0.12, dark_mat)
-	_limb(upper, left_shoulder, left_elbow, 0.135, dark_mat)
-	_limb(upper, left_elbow, guard_hand, 0.12, dark_mat)
+	# 有 Boss 专用雕刻网格就用它，没有才退回圆柱。
+	var boss_cloth_mat := CharacterMaterials.boss_cloth_limb()
+	if _boss_arm_meshes.has("BossUpperArm") and _boss_arm_meshes.has("BossForeArm"):
+		_arm_mesh_seg(upper, right_shoulder, right_elbow,
+			_boss_arm_meshes["BossUpperArm"], boss_cloth_mat)
+		_arm_mesh_seg(upper, right_elbow, grip_hand,
+			_boss_arm_meshes["BossForeArm"], boss_cloth_mat)
+		_arm_mesh_seg(upper, left_shoulder, left_elbow,
+			_boss_arm_meshes["BossUpperArm"], boss_cloth_mat)
+		_arm_mesh_seg(upper, left_elbow, guard_hand,
+			_boss_arm_meshes["BossForeArm"], boss_cloth_mat)
+	else:
+		_limb(upper, right_shoulder, right_elbow, 0.135, dark_mat)
+		_limb(upper, right_elbow, grip_hand, 0.12, dark_mat)
+		_limb(upper, left_shoulder, left_elbow, 0.135, dark_mat)
+		_limb(upper, left_elbow, guard_hand, 0.12, dark_mat)
 	_arm_joints = {"rs": right_shoulder, "re": right_elbow, "rh": grip_hand,
 		"ls": left_shoulder, "le": left_elbow, "lh": guard_hand}
-	# 手套（黑色，不是皮色）：重机枪不戴裸手。
-	_part_rot(upper, grip_hand, Vector3(0.08, 0.09, 0.11), dark_mat, gun.rotation, true)
-	_part_rot(upper, grip_hand + Vector3(-0.04, 0.04, 0.01),
-		Vector3(0.032, 0.034, 0.065), dark_mat, gun.rotation, true)
-	_part_rot(upper, guard_hand, Vector3(0.08, 0.08, 0.12), dark_mat, gun.rotation, true)
-	_part_rot(upper, guard_hand + Vector3(0.04, 0.035, 0.01),
-		Vector3(0.032, 0.034, 0.065), dark_mat, gun.rotation, true)
+	# 手：戴重机枪手甲（黑色，不是皮色）。朝向按握点算：
+	# 手指 -Z、拇指 +X、手心 -Y，和第一人称手套同一套约定。
+	var glove_mat := CharacterMaterials.glove()
+	var right_basis := _enemy_grip_basis(gun, true)
+	var left_basis := _enemy_grip_basis(gun, false)
+	for gspec: Array in [[grip_hand, "BossGloveR", right_basis],
+			[guard_hand, "BossGloveL", left_basis]]:
+		if _boss_glove_meshes.has(String(gspec[1])):
+			var ginst := MeshInstance3D.new()
+			ginst.mesh = _boss_glove_meshes[String(gspec[1])]
+			ginst.material_override = glove_mat
+			ginst.transform = Transform3D(gspec[2], gspec[0])
+			ginst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			upper.add_child(ginst)
+		else:
+			_part_rot(upper, gspec[0], Vector3(0.08, 0.09, 0.11), glove_mat,
+				gun.rotation, true)
 
 
 ## Boss 专属护甲：哑黑底板 + 灰色分缝的方格面板（厚重感），护膝护肘，
@@ -4139,17 +4281,103 @@ func _build_boss_gun(upper: Node3D, length: float, gear_mat: Material,
 ## 散件由 attach_loose_meshes 归到胸椎骨，跟走路动画不脱节。
 ## 所有板件都按新躯干（胸厚 0.24、背心外缘 0.1475）重新定位：
 ## 胸背甲是 ±72° 弧壳，面板沿弧面一圈圈铺，不再是一块平板浮在胸口前面。
-func _build_boss_armor(root: Node3D, upper: Node3D, head_node: Node3D) -> void:
-	var plate_mat := _cached_material("boss_plate", Color(0.045, 0.045, 0.05), 0.1, 0.95)
-	var panel_mat := _cached_material("boss_panel", Color(0.30, 0.30, 0.32), 0.15, 0.9)
-	var joint_mat := _cached_material("boss_joint", Color(0.03, 0.03, 0.035), 0.0, 0.9)
-	var helm_mat := _cached_material("boss_helm", Color(0.05, 0.05, 0.055), 0.1, 0.8)
-	var mask_mat := _cached_material("boss_mask", Color(0.02, 0.02, 0.022), 0.0, 0.95)
-	var can_mat := _cached_material("boss_can", Color(0.25, 0.25, 0.27), 0.2, 0.8)
-	var metal_mat := _cached_material("boss_metal", Color(0.12, 0.12, 0.13), 0.6, 0.45)
+func _build_boss_armor(root: Node3D, upper: Node3D, head_node: Node3D,
+		use_glb: bool = false) -> void:
+	var plate_mat := CharacterMaterials.boss_plate()
+	var panel_mat := CharacterMaterials.boss_panel()
+	var joint_mat := CharacterMaterials.boss_mask()
+	var helm_mat := CharacterMaterials.boss_plate()
+	var mask_mat := CharacterMaterials.boss_mask()
+	var can_mat := CharacterMaterials.metal()
+	var metal_mat := CharacterMaterials.metal()
 	var brass_mat := _cached_material("boss_brass", Color(0.62, 0.48, 0.18), 0.7, 0.35)
-	var lens_mat := _cached_material("boss_lens", Color(0.35, 0.03, 0.02), 0.0, 0.3)
+	var lens_mat := CharacterMaterials.boss_lens()
 
+	if not use_glb:
+		_build_boss_plate_armor(upper, head_node, plate_mat, panel_mat, joint_mat, helm_mat, mask_mat)
+
+	# 两侧圆形滤罐：圆柱朝外（绕 Y 轴转 90° 后轴线朝 X 轴方向）。
+	for side: float in [-1.0, 1.0]:
+		var can := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.05
+		cyl.bottom_radius = 0.05
+		cyl.height = 0.085
+		cyl.radial_segments = 6
+		cyl.rings = 1
+		can.mesh = cyl
+		can.material_override = mask_mat
+		can.position = Vector3(side * 0.100, -0.052, -0.104)
+		# Node3D.rotation 是度数：绕 Z 轴 90° 把圆柱的 Y 轴线转到 X 方向（滤罐朝外）。
+		can.rotation.z = 90.0
+		head_node.add_child(can)
+		# 灰色滤网圈：贴在罐外侧（罐轴线朝 X，外表面在 |X| 最大处）。
+		var grille := MeshInstance3D.new()
+		var g_cyl := CylinderMesh.new()
+		g_cyl.top_radius = 0.04
+		g_cyl.bottom_radius = 0.04
+		g_cyl.height = 0.018
+		g_cyl.radial_segments = 6
+		g_cyl.rings = 1
+		grille.mesh = g_cyl
+		grille.material_override = can_mat
+		grille.position = Vector3(side * 0.146, -0.052, -0.104)
+		grille.rotation.z = 90.0
+		head_node.add_child(grille)
+
+	# ---- 压迫感靠“能看出它是什么人”，不靠夸张造型 ----
+	# 下列零件全部是真实装备里有的东西：车载电台级别的背包电台 + 鞭状天线、
+	# 斜跨弹链、钢质护颈、护腕胫甲、面具上的单眼红点。
+	# 剪影上能多出天线和弹链两道线，远距离也能一眼认出“那是 Boss”。
+	# 背包电台：它的三阶段能力（召唤支援、呼叫火力）在视觉上必须有出处。
+	var radio := _part(upper, Vector3(0, 0.12, 0.24), Vector3(0.28, 0.34, 0.14), metal_mat)
+	radio.name = "BossRadio"
+	# 两根鞭状天线：从背包顶部向上斜出，是最远的识别特征。
+	# 名字必须不同：Godot 同级同名节点会自动改名，两根都叫 BossAntenna 时
+	# find_children 只能数到 1 根，断言就失效了。
+	var antenna_index := 0
+	for side: float in [-1.0, 1.0]:
+		var antenna := _part(upper, Vector3(side * 0.09, 0.55, 0.255),
+			Vector3(0.022, 0.60, 0.022), metal_mat)
+		antenna.name = "BossAntennaL" if antenna_index == 0 else "BossAntennaR"
+		antenna_index += 1
+		antenna.rotation_degrees = Vector3(0, 0, side * 7.0)
+
+	# 弹链：斜跨胸前的一排弹壳。机枪手压弹链是真实装束，也最直观。
+	var bandolier := Node3D.new()
+	bandolier.name = "BossBandolier"
+	bandolier.position = Vector3(0.0, 0.10, -0.19)
+	bandolier.rotation_degrees = Vector3(0, 0, 26.0)
+	upper.add_child(bandolier)
+	for i in 8:
+		_part(bandolier, Vector3(0, (i - 3.5) * 0.056, 0), Vector3(0.075, 0.045, 0.05), brass_mat)
+
+	if not use_glb:
+		# 钢质护颈：全罩盔下沿的一圈围板，把头和躯干连成一块铁。
+		# 开口圆柱（不封顶底）：脖子从中间穿过，看不见内壁。
+		var collar := MeshInstance3D.new()
+		var collar_mesh := CylinderMesh.new()
+		collar_mesh.top_radius = 0.155
+		collar_mesh.bottom_radius = 0.175
+		collar_mesh.height = 0.10
+		collar_mesh.radial_segments = 12
+		collar_mesh.rings = 1
+		collar_mesh.cap_top = false
+		collar_mesh.cap_bottom = false
+		collar.mesh = collar_mesh
+		collar.material_override = metal_mat
+		collar.position = Vector3(0, 0.30, 0)
+		upper.add_child(collar)
+
+	# 面具右前的红色镜筒：红外激光/头灯座，拟真装备上就有，夜里是唯一亮着的东西。
+	_part(head_node, Vector3(0.06, -0.015, -0.152), Vector3(0.05, 0.04, 0.03), lens_mat, true)
+
+
+## Boss 的护甲板件（方格黑甲 / 护肩 / 护膝护肘 / 全罩盔 / 防毒面具）。
+## 有 Boss GLB 时这些已经在网格里了，就不画程序化盒子。
+func _build_boss_plate_armor(upper: Node3D, head_node: Node3D,
+		plate_mat: Material, panel_mat: Material, joint_mat: Material,
+		helm_mat: Material, mask_mat: Material) -> void:
 	# 胸甲/背甲：弧壳贴着胸廓，再沿弧面铺两排方格面板（缝里露出黑底板）。
 	_plate_shell(upper, Vector3(0, 0.10, 0), 0.158, 1.25, 0.40, 0.028, plate_mat)
 	_plate_shell(upper, Vector3(0, 0.10, 0), 0.158, 1.25, 0.40, 0.028, plate_mat, true)
@@ -4201,81 +4429,6 @@ func _build_boss_armor(root: Node3D, upper: Node3D, head_node: Node3D) -> void:
 	_part(head_node, Vector3(0, -0.03, -0.118), Vector3(0.15, 0.13, 0.06), mask_mat, true)
 	# 中间喉部小滤筒（两个侧罐的进气连接）。
 	_part(head_node, Vector3(0, -0.10, -0.14), Vector3(0.07, 0.05, 0.045), mask_mat, true)
-	# 两侧圆形滤罐：圆柱朝外（绕 Y 轴转 90° 后轴线朝 X 轴方向）。
-	for side: float in [-1.0, 1.0]:
-		var can := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.05
-		cyl.bottom_radius = 0.05
-		cyl.height = 0.085
-		cyl.radial_segments = 6
-		cyl.rings = 1
-		can.mesh = cyl
-		can.material_override = mask_mat
-		can.position = Vector3(side * 0.095, -0.045, -0.12)
-		# Node3D.rotation 是度数：绕 Z 轴 90° 把圆柱的 Y 轴线转到 X 方向（滤罐朝外）。
-		can.rotation.z = 90.0
-		head_node.add_child(can)
-		# 灰色滤网圈：贴在罐外侧（罐轴线朝 X，外表面在 |X| 最大处）。
-		var grille := MeshInstance3D.new()
-		var g_cyl := CylinderMesh.new()
-		g_cyl.top_radius = 0.04
-		g_cyl.bottom_radius = 0.04
-		g_cyl.height = 0.018
-		g_cyl.radial_segments = 6
-		g_cyl.rings = 1
-		grille.mesh = g_cyl
-		grille.material_override = can_mat
-		grille.position = Vector3(side * 0.145, -0.045, -0.12)
-		grille.rotation.z = 90.0
-		head_node.add_child(grille)
-
-	# ---- 压迫感靠“能看出它是什么人”，不靠夸张造型 ----
-	# 下列零件全部是真实装备里有的东西：车载电台级别的背包电台 + 鞭状天线、
-	# 斜跨弹链、钢质护颈、护腕胫甲、面具上的单眼红点。
-	# 剪影上能多出天线和弹链两道线，远距离也能一眼认出“那是 Boss”。
-	# 背包电台：它的三阶段能力（召唤支援、呼叫火力）在视觉上必须有出处。
-	var radio := _part(upper, Vector3(0, 0.12, 0.24), Vector3(0.28, 0.34, 0.14), metal_mat)
-	radio.name = "BossRadio"
-	# 两根鞭状天线：从背包顶部向上斜出，是最远的识别特征。
-	# 名字必须不同：Godot 同级同名节点会自动改名，两根都叫 BossAntenna 时
-	# find_children 只能数到 1 根，断言就失效了。
-	var antenna_index := 0
-	for side: float in [-1.0, 1.0]:
-		var antenna := _part(upper, Vector3(side * 0.09, 0.55, 0.255),
-			Vector3(0.022, 0.60, 0.022), metal_mat)
-		antenna.name = "BossAntennaL" if antenna_index == 0 else "BossAntennaR"
-		antenna_index += 1
-		antenna.rotation_degrees = Vector3(0, 0, side * 7.0)
-
-	# 弹链：斜跨胸前的一排弹壳。机枪手压弹链是真实装束，也最直观。
-	var bandolier := Node3D.new()
-	bandolier.name = "BossBandolier"
-	bandolier.position = Vector3(0.0, 0.10, -0.19)
-	bandolier.rotation_degrees = Vector3(0, 0, 26.0)
-	upper.add_child(bandolier)
-	for i in 8:
-		_part(bandolier, Vector3(0, (i - 3.5) * 0.056, 0), Vector3(0.075, 0.045, 0.05), brass_mat)
-
-	# 钢质护颈：全罩盔下沿的一圈围板，把头和躯干连成一块铁。
-	# 开口圆柱（不封顶底）：脖子从中间穿过，看不见内壁。
-	var collar := MeshInstance3D.new()
-	var collar_mesh := CylinderMesh.new()
-	collar_mesh.top_radius = 0.155
-	collar_mesh.bottom_radius = 0.175
-	collar_mesh.height = 0.10
-	collar_mesh.radial_segments = 12
-	collar_mesh.rings = 1
-	collar_mesh.cap_top = false
-	collar_mesh.cap_bottom = false
-	collar.mesh = collar_mesh
-	collar.material_override = metal_mat
-	collar.position = Vector3(0, 0.30, 0)
-	upper.add_child(collar)
-
-	# 面具右前的红色镜筒：红外激光/头灯座，拟真装备上就有，夜里是唯一亮着的东西。
-	_part(head_node, Vector3(0.06, -0.015, -0.152), Vector3(0.05, 0.04, 0.03), lens_mat, true)
-
 
 func _make_leg(root: Node3D, x: float, mat: Material, boot_mat: Material) -> Node3D:
 	# 腿的枢轴放在髋关节（0.95 m）：骨架的大腿骨也在同一高度，摆腿绕的是髋不是腰。

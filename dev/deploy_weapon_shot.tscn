@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://dev/deploy_weapon_shot.gd" id="1"]
+
+[node name="DWShot" type="Node"]
+script = ExtResource("1")

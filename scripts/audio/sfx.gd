@@ -5,9 +5,15 @@ extends Node
 
 const RATE := 44100
 const SETTINGS_PATH := "user://settings.cfg"
+## 装了消音器的枪走这条总线，而不是把同一段录音音量拧小。
 
 ## 主音量（0.0-1.0），由暂停菜单的音量滑条控制，存 user://settings.cfg 的 audio/master_volume。
 var master_volume := 1.0
+## 世界音效（0.0-1.0）：只作用于 3D 空间里的声音（枪声、脚步、爆炸、载具）。
+## 单独一个滑条是为了让玩家把"贴脸枪声"压下去又不牺牲界面提示音。
+var world_volume := 0.85
+## 枪械音效（0.0-1.0）：只作用于枪声，默认与世界音效分开调。
+var gun_volume := 1.0
 # 闪光弹期间的总音量压低倍率；1.0 正常，0.1 = 其他声音只剩 10%。
 # 这是最终生效值 = min(_flash_duck, _shock_duck)：两个声源各存一份，谁先结束都不会把另一方顶掉。
 var duck_linear := 1.0
@@ -22,28 +28,37 @@ var _shock_total := 0.0
 ## 各枪械的基准音量（dB）。步枪类 -7、机枪 -6、狙击 -6、冲锋枪 -9、手枪 -10、霰弹 -5。
 ## 末尾 5 项是 _sfx_for() 找不到专属音效时回退的通用 id，保证 gunshot_volume() 也能给出正确音量。
 var _gunshot_db: Dictionary = {
-	"m4a1": -7.0, "scar": -7.0, "g36": -7.0,
-	"m249": -6.0,
+	# weapon_defs.gd 当前全部枪械 id（每把都有自己的音量，避免统一 -7 抹平枪型差异）
+	"ar15": -7.0, "scar_l": -7.0, "g36c": -7.0, "hk416": -7.0,
+	"m249": -6.0, "rpk": -6.5,
 	"akm": -7.0, "ak74": -7.0,
-	"m14": -6.0, "m24": -6.0, "svd": -6.0,
-	"mp5": -9.0, "mp7": -9.0, "ump45": -9.0,
-	"m870": -5.0,
-	"m9": -10.0, "g17": -10.0, "m1911": -10.0,
+	"dmr": -6.5, "m110": -6.5, "m24": -6.0, "svd": -6.0, "fal": -6.5,
+	"smg": -9.0, "mp7": -9.0, "ump45": -9.0,
+	"m4s90": -5.0,
+	"pistol": -10.0, "glock17": -10.0, "m1911": -10.0,
 	"p320": -10.0, "deagle": -8.5,
-	"rifle": -7.0, "smg": -9.0, "shotgun": -5.0, "sniper": -6.0, "pistol": -10.0,
+	# 旧 id 与口径回退（_sfx_for() 找不到专属音效时用）
+	"m4a1": -7.0, "scar": -7.0, "g36": -7.0,
+	"m14": -6.0, "m870": -5.0, "m9": -10.0, "g17": -10.0, "mp5": -9.0,
+	"rifle": -7.0, "shotgun": -5.0, "sniper": -6.0,
 }
 
 ## 16 把枪的基准音高。真实录音的音色是固定的，靠 pitch 微调模拟口径/枪管长度差异：
 ## 同一种素材上，口径小、枪管短 → 音高更高；大口径、长枪管 → 更低沉。
 ## 只在 play()/play_at() 内部对枪声 id 叠乘，不改调用方的随机微调。
 var _gunshot_pitch_base: Dictionary = {
-	"m4a1": 1.02, "scar": 0.96, "g36": 1.06, "m249": 0.88,
+	# 口径越小、枪管越短 → 音高越高；大威力长枪管更低沉。
+	"ar15": 1.02, "scar_l": 0.96, "g36c": 1.06, "hk416": 1.03,
+	"m249": 0.88, "rpk": 1.00,
 	"akm": 0.90, "ak74": 1.08,
-	"m14": 0.98, "m24": 0.88, "svd": 0.94,
-	"mp5": 0.92, "mp7": 1.18, "ump45": 0.86,
-	"m870": 0.94,
-	"m9": 1.0, "g17": 1.05, "m1911": 0.90,
+	"dmr": 0.97, "m110": 0.92, "m24": 0.88, "svd": 0.94, "fal": 0.93,
+	"smg": 0.95, "mp7": 1.18, "ump45": 0.86,
+	"m4s90": 0.94,
+	"pistol": 1.0, "glock17": 1.05, "m1911": 0.90,
 	"p320": 1.04, "deagle": 0.80,
+	# 旧 id 兼容
+	"m4a1": 1.02, "scar": 0.96, "g36": 1.06, "m14": 0.98, "m870": 0.94,
+	"m9": 1.0, "g17": 1.05, "mp5": 0.92,
 }
 
 var _streams: Dictionary = {}
@@ -58,6 +73,7 @@ func _ready() -> void:
 	_load_master_volume()
 	_build_synth()
 	_load_real()
+	_load_suppressed()
 
 
 func has_real(name: String) -> bool:
@@ -122,6 +138,90 @@ func play_at(name: String, world_pos: Vector3, volume_db := 0.0, pitch := 1.0) -
 	p.play()
 
 
+## 单发枪声。装消音器时换成消音器的现场录音（见 _load_suppressed），不再把原枪
+## 录音拧小音量：真实消音枪的高频爆音基本没有，只留低频气体声和枪机声。
+func play_shot(name: String, volume_db := 0.0, pitch := 1.0, suppressed := false) -> void:
+	var stream: AudioStream = _pick_suppressed(name) if suppressed else _pick(name)
+	if stream == null:
+		return
+	var p := _get_player2d()
+	p.stream = stream
+	p.set_meta("base_db", volume_db)
+	p.set_meta("sfx_name", name)
+	p.volume_db = _volume_for(p, name)
+	var base_pitch: float = float(_gunshot_pitch_base.get(name, 1.0))
+	p.pitch_scale = pitch * base_pitch
+	p.play()
+
+
+## 3D 版枪声：给联机对手用，远处的消音枪放的也是消音器录音。
+func play_shot_at(name: String, world_pos: Vector3, volume_db := 0.0,
+		pitch := 1.0, suppressed := false) -> void:
+	var stream: AudioStream = _pick_suppressed(name) if suppressed else _pick(name)
+	if stream == null:
+		return
+	var p := _get_player3d()
+	p.stream = stream
+	p.set_meta("base_db", volume_db)
+	p.set_meta("sfx_name", name)
+	p.volume_db = _volume_for(p, name)
+	var base_pitch: float = float(_gunshot_pitch_base.get(name, 1.0))
+	p.pitch_scale = pitch * base_pitch
+	p.global_position = world_pos
+	p.play()
+
+
+## ---- 消音器实录（CC0，见 audio/CREDITS.md） ----
+## 每一类都是真实枪械装上消音器的现场录音，不是用代码合成的：
+##   rifle   射击场里装消音器的机枪（连发中的单发）
+##   smg     装消音器的冲锋枪
+##   pistol  SIG P226 / 1911 / 另一把消音手枪，三条轮换
+##   sniper  消音狙击枪 与 消音 .50
+##   shotgun 消音霰弹枪
+## 同一类里随机取一条，再叠上 _gunshot_pitch_base 的逐枪音高，
+## 于是每把枪的消音声都不完全一样。
+var _supp_real: Dictionary = {}
+var _supp_of: Dictionary = {}
+
+
+func _load_suppressed() -> void:
+	var buckets := {
+		"rifle": ["supp_rifle_1", "supp_rifle_2"],
+		"smg": ["supp_smg_1", "supp_smg_2"],
+		"pistol": ["supp_pistol_1", "supp_pistol_2", "supp_pistol_3"],
+		"sniper": ["supp_sniper_1", "supp_sniper_2"],
+		"shotgun": ["supp_shotgun_1"],
+	}
+	var guns := {
+		"rifle": ["ar15", "scar_l", "g36c", "hk416", "m249", "rpk", "ak74", "akm",
+			"fal", "dmr", "m110", "m4a1", "scar", "g36", "m14"],
+		"smg": ["smg", "mp7", "ump45", "mp5"],
+		"pistol": ["pistol", "glock17", "m1911", "p320", "deagle", "m9", "g17"],
+		"sniper": ["m24", "svd"],
+		"shotgun": ["m4s90", "m870"],
+	}
+	for key: String in buckets:
+		var arr: Array = []
+		for base_name: String in buckets[key]:
+			var path := "res://audio/%s.wav" % base_name
+			if ResourceLoader.exists(path):
+				arr.append(load(path))
+		if arr.is_empty():
+			continue
+		_supp_real[key] = arr
+		for id: String in guns.get(key, []):
+			_supp_of[id] = key
+
+
+## 取一条消音实录。查不到这把枪的类别时按步枪走，绝不再退回未消音的原声。
+func _pick_suppressed(name: String) -> AudioStream:
+	var key: String = String(_supp_of.get(name, "rifle"))
+	var arr: Array = _supp_real.get(key, _supp_real.get("rifle", []))
+	if arr.is_empty():
+		return null
+	return arr[randi() % arr.size()]
+
+
 ## 某把枪的基准音量（dB）。weapon_controller 应用它替代写死的 -7.0。
 func gunshot_volume(id: String) -> float:
 	return float(_gunshot_db.get(id, -7.0))
@@ -131,7 +231,14 @@ func gunshot_volume(id: String) -> float:
 func set_master_volume(v: float) -> void:
 	master_volume = clampf(v, 0.0, 1.0)
 	_refresh_all_volumes()
-	_save_master_volume()
+	_save_volumes()
+
+
+## 世界音效音量：3D 声源额外叠加的 dB 偏移，2D 界面音不受影响。
+func set_world_volume(v: float) -> void:
+	world_volume = clampf(v, 0.0, 1.0)
+	_refresh_all_volumes()
+	_save_volumes()
 
 
 ## 闪光弹耳鸣期间把其他声音压到 10%。tinnitus 本身豁免，保持能听见。
@@ -179,7 +286,29 @@ func _volume_for(player_node: Node, sfx_name: String) -> float:
 	var ducked := 0.0
 	if sfx_name != "tinnitus":
 		ducked = _duck_db()
-	return base + _master_db() + ducked
+	# 世界音效只压 3D 声源：界面提示音（2D）保持在主音量下，不然调小枪声会连按钮音一起听不见。
+	var world_db := _world_db() if player_node is AudioStreamPlayer3D else 0.0
+	var gun_db := _gun_db() if _gunshot_db.has(sfx_name) else 0.0
+	return base + _master_db() + world_db + gun_db + ducked
+
+
+func _world_db() -> float:
+	if world_volume <= 0.001:
+		return -80.0
+	return linear_to_db(world_volume)
+
+
+func set_gun_volume(v: float) -> void:
+	gun_volume = clampf(v, 0.0, 1.0)
+	_save_volumes()
+
+
+func _gun_db() -> float:
+	if gun_volume <= 0.001:
+		return -80.0
+	if is_equal_approx(gun_volume, 1.0):
+		return 0.0
+	return linear_to_db(gun_volume)
 
 
 func _master_db() -> float:
@@ -202,13 +331,17 @@ func _load_master_volume() -> void:
 	if cfg.load(SETTINGS_PATH) != OK:
 		return
 	master_volume = clampf(float(cfg.get_value("audio", "master_volume", 1.0)), 0.0, 1.0)
+	world_volume = clampf(float(cfg.get_value("audio", "world_volume", 0.85)), 0.0, 1.0)
+	gun_volume = clampf(float(cfg.get_value("audio", "gun_volume", 1.0)), 0.0, 1.0)
 
 
-func _save_master_volume() -> void:
+func _save_volumes() -> void:
 	# 先读取已有配置，只改 audio 分区，保留暂停菜单写入的 input 按键绑定。
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS_PATH)
 	cfg.set_value("audio", "master_volume", master_volume)
+	cfg.set_value("audio", "world_volume", world_volume)
+	cfg.set_value("audio", "gun_volume", gun_volume)
 	cfg.save(SETTINGS_PATH)
 
 
@@ -260,18 +393,25 @@ func _load_real() -> void:
 	shotgun_variants.append_array(shotgun_base)
 
 	# 按真实口径分配素材；同类枪之间的音色差异交给 _gunshot_pitch_base 微调。
+	# 按 weapon_defs.gd 的现行 id 逐把分配素材：新材料缺哪个就退回同口径的通用录音。
+	var bolt_fb: Array = bolt if not bolt.is_empty() else sniper_real
+	var sks_fb: Array = sks if not sks.is_empty() else rifle_real
+	var cz_fb: Array = cz52 if not cz52.is_empty() else pistol_real
+	var shot_fb: Array = shotgun_variants if not shotgun_variants.is_empty() else shotgun_base
 	var gun_mapping := {
+		"ar15": rifle_real, "scar_l": rifle_real, "g36c": rifle_real,
+		"hk416": rifle_real, "m249": rifle_real, "rpk": rifle_real,
+		"ak74": rifle_real, "fal": rifle_real,
+		"akm": sks_fb, "dmr": sks_fb, "m110": sks_fb,
+		"m24": bolt_fb, "svd": bolt_fb,
+		"smg": pistol_real, "mp7": pistol_real, "ump45": pistol_real,
+		"pistol": pistol_real, "glock17": pistol_real, "p320": pistol_real,
+		"m1911": cz_fb, "deagle": cz_fb,
+		"m4s90": shot_fb,
+		# 旧 id（老存档里的配装）保持可用
 		"m4a1": rifle_real, "scar": rifle_real, "g36": rifle_real,
-		"m249": rifle_real, "ak74": rifle_real,
-		"akm": sks if not sks.is_empty() else rifle_real,
-		"m14": bolt if not bolt.is_empty() else sniper_real,
-		"m24": bolt if not bolt.is_empty() else sniper_real,
-		"svd": bolt if not bolt.is_empty() else sniper_real,
-		"mp5": pistol_real, "mp7": pistol_real, "ump45": pistol_real,
-		"m9": pistol_real, "g17": pistol_real, "p320": pistol_real,
-		"m1911": cz52 if not cz52.is_empty() else pistol_real,
-		"deagle": cz52 if not cz52.is_empty() else pistol_real,
-		"m870": shotgun_variants if not shotgun_variants.is_empty() else shotgun_base,
+		"m14": bolt_fb, "m870": shot_fb,
+		"m9": pistol_real, "g17": pistol_real, "mp5": pistol_real,
 	}
 	for id in gun_mapping:
 		var list: Array = gun_mapping[id]

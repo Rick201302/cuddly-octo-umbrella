@@ -157,6 +157,174 @@ static func rangefinder_screen_offset() -> Vector3:
 	return RF_SCREEN_POS
 
 
+# ================================================================ 测距仪模型
+
+## 测距仪模型：按军用手持激光测距仪的样子做，不再是"一个方框里嵌块画面"。
+##
+## 近镜头这一面：橡胶目镜罩 + 取景屏（画中画贴图）；
+## 机身：厚装甲壳 + 两侧包胶护板 + 顶部按键区与电池盖 + 电源指示灯；
+## 远端：大口径物镜 + 分开放置的激光发射窗（两个口是测距仪最好认的特征）；
+## 下方：右手握把（带防滑槽与背带环）。
+##
+## 尺寸比临时模型大一圈：机身 26×19×19cm（临时模型 20×15×16cm），目镜罩更高。
+## 但**取景屏的位置与尺寸一个数都没改**（RF_SCREEN_POS / RF_SCREEN_SIZE）：
+## 屏面大小决定画中画在视野里占多大，动了画面就跟着变 —— 那是"别的不变"里
+## 最要紧的一条。屏面贴图由 set_rangefinder_feed() 注入，模型侧不碰。
+func _build_rangefinder() -> void:
+	_rf = Node3D.new()
+	_rf.name = "Rangefinder"
+	_rf.position = RF_REST_POS
+	_rf.rotation = RF_REST_ROT
+	add_child(_rf)
+
+	# 三档明度是刻意的：深黑机身 + 浅灰橄榄面板 + 近黑橡胶。
+	# 全是一个黑度时，模型在暗场景里就塌成一个方块，看不出是台仪器。
+	var shell := _mat(Color(0.17, 0.18, 0.16), 0.58)
+	var panel := _mat(Color(0.32, 0.31, 0.26), 0.45)
+	var rubber := _mat(Color(0.09, 0.09, 0.10), 0.88)
+	var amber := _mat(Color(0.40, 0.28, 0.09), 0.50)
+
+	# ---- 机身：厚装甲壳。宽高深都比临时模型大一圈 ----
+	var body_size := Vector3(0.26, 0.19, 0.19)
+	var body_z := -0.175
+	var body_front: float = body_z + body_size.z * 0.5      # 朝镜头的那一面
+	var body_back: float = body_z - body_size.z * 0.5       # 远端那一面
+	_box(_rf, body_size, Vector3(0.0, 0.0, body_z), shell)
+	# 两侧包胶护板：比壳体略凸出，护住最容易被磕到的两侧。
+	_box(_rf, Vector3(0.014, 0.15, 0.135), Vector3(body_size.x * 0.5, 0.0, body_z), rubber)
+	_box(_rf, Vector3(0.014, 0.15, 0.135), Vector3(-body_size.x * 0.5, 0.0, body_z), rubber)
+	# 背带夹：机顶后侧一片薄钢片，腰持时看得见它 ——
+	# 说明这东西是挂在身上的，不是凭空浮在手里。
+	_box(_rf, Vector3(0.055, 0.008, 0.070),
+		Vector3(0.0, body_size.y * 0.5 + 0.014, body_z - 0.055), panel)
+	# 顶部加强脊 + 电池盖（盖板比脊低一档，接缝看得出来）。
+	_box(_rf, Vector3(0.12, 0.012, 0.16), Vector3(0.0, body_size.y * 0.5, body_z - 0.01), panel)
+	_box(_rf, Vector3(0.085, 0.010, 0.085), Vector3(0.0, body_size.y * 0.5 + 0.010, body_z - 0.045), shell)
+	_box(_rf, Vector3(0.089, 0.004, 0.089), Vector3(0.0, body_size.y * 0.5 + 0.013, body_z - 0.045), rubber)
+	# 按键区：一排三颗琥珀色按键 + 一颗电源指示灯。
+	for i in 3:
+		_box(_rf, Vector3(0.024, 0.009, 0.018),
+			Vector3(-0.042 + 0.042 * float(i), body_size.y * 0.5 + 0.009, body_z + 0.055), amber)
+	_led(_rf, Vector3(0.086, body_size.y * 0.5 + 0.009, body_z + 0.020), Color(0.25, 1.0, 0.45))
+
+	# ---- 目镜端：橡胶目镜罩围住取景屏，罩壁比临时模型薄，画面显得更大 ----
+	var half_w: float = RF_SCREEN_SIZE.x * 0.5
+	var half_h: float = RF_SCREEN_SIZE.y * 0.5
+	var bezel: float = 0.014
+	var cowl_z: float = RF_SCREEN_POS.z - 0.022
+	# 目镜罩做成朝眼睛外扩的喇叭口：四片橡胶边各偏 7°，
+	# 直角方框看着像显示器边框，外扩的喇叭口才像贴在脸上的目镜。
+	var cup_tilt := 0.13
+	var cup_top := _box(_rf, Vector3(half_w * 2.0 + bezel * 2.0, bezel, 0.055),
+		Vector3(0.0, half_h + bezel * 0.5, cowl_z), rubber)
+	cup_top.rotation.x = cup_tilt
+	var cup_bottom := _box(_rf, Vector3(half_w * 2.0 + bezel * 2.0, bezel, 0.055),
+		Vector3(0.0, -(half_h + bezel * 0.5), cowl_z), rubber)
+	cup_bottom.rotation.x = -cup_tilt
+	var cup_left := _box(_rf, Vector3(bezel, RF_SCREEN_SIZE.y, 0.055),
+		Vector3(-(half_w + bezel * 0.5), 0.0, cowl_z), rubber)
+	cup_left.rotation.y = cup_tilt
+	var cup_right := _box(_rf, Vector3(bezel, RF_SCREEN_SIZE.y, 0.055),
+		Vector3(half_w + bezel * 0.5, 0.0, cowl_z), rubber)
+	cup_right.rotation.y = -cup_tilt
+	# 目镜罩后面那块面板：只用机身的深色，不能用浅色肩板 ——
+	# 浅色大板在开镜画面里就是一块相框，仪器感全没了。
+	_box(_rf, Vector3(half_w * 2.0 + 0.055, RF_SCREEN_SIZE.y + 0.055, 0.020),
+		Vector3(0.0, 0.0, body_front + 0.010), shell)
+
+	# ---- 远端：大口径物镜 + 激光发射窗 ----
+	var lens_mat := StandardMaterial3D.new()
+	lens_mat.albedo_color = Color(0.16, 0.34, 0.48, 0.72)
+	lens_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	lens_mat.roughness = 0.10
+	lens_mat.metallic = 0.25
+	var emitter_mat := StandardMaterial3D.new()
+	emitter_mat.albedo_color = Color(0.30, 0.04, 0.04)
+	emitter_mat.emission_enabled = true
+	emitter_mat.emission = Color(0.9, 0.12, 0.08)
+	emitter_mat.emission_energy_multiplier = 0.35
+	# 物镜筒：开口的套筒 + 一片蓝膜玻璃。
+	_cyl(_rf, 0.036, 0.030, Vector3(-0.052, 0.012, body_back - 0.010), shell,
+		Vector3(90.0, 0.0, 0.0), false)
+	_cyl(_rf, 0.029, 0.004, Vector3(-0.052, 0.012, body_back - 0.018), lens_mat,
+		Vector3(90.0, 0.0, 0.0), true)
+	# 激光发射窗：比物镜小一截的深红窗口，紧挨着物镜 —— 这是"测距"而不是"望远镜"。
+	_cyl(_rf, 0.010, 0.010, Vector3(0.052, 0.012, body_back - 0.004), emitter_mat,
+		Vector3(90.0, 0.0, 0.0), true)
+	_cyl(_rf, 0.015, 0.012, Vector3(0.052, 0.012, body_back - 0.002), rubber,
+		Vector3(90.0, 0.0, 0.0), true)
+
+	# ---- 握把：右手握着机身下缘，带防滑槽 ----
+	var grip := _box(_rf, Vector3(0.082, 0.15, 0.105), Vector3(0.050, -0.150, body_z + 0.005), rubber)
+	grip.rotation.x = -0.16
+	for i in 3:
+		var groove := _box(_rf, Vector3(0.070, 0.008, 0.010),
+			Vector3(0.050, -0.105 - 0.030 * float(i), body_z - 0.048), panel)
+		groove.rotation.x = -0.16
+	# 背带环：握把底端一个小挂耳。
+	_cyl(_rf, 0.011, 0.008, Vector3(0.050, -0.222, body_z + 0.010), panel,
+		Vector3(0.0, 0.0, 90.0), true)
+
+	# ---- 取景屏：画面接线不动，尺寸与位置照旧 ----
+	_rf_screen = MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = RF_SCREEN_SIZE
+	_rf_screen.mesh = quad
+	_rf_screen.position = RF_SCREEN_POS
+	_rf_screen.layers = 1 << VIEWMODEL_LAYER_BIT
+	var screen_mat := StandardMaterial3D.new()
+	screen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	# albedo_color 会和贴图相乘：留白才会照原样显示画面，涂黑就是一块黑板。
+	# SubViewport 的画面在主相机里会再走一次色调映射，偏暗，这里补一点亮度。
+	screen_mat.albedo_color = Color(1.45, 1.45, 1.45, 1.0)
+	screen_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
+	_rf_screen.material_override = screen_mat
+	_rf.add_child(_rf_screen)
+
+	# 手持测距仪一律不投影（盾牌、断线钳维持原来的投影行为）。
+	# 两个原因：
+	# 1) 它挂在镜头上，投影落到玩家自己脚边的地上，像凭空多了一块黑斑；
+	# 2) 它在 1<<2 层上，而太阳的 shadow map 默认把这一层也画进去 ——
+	#    模型离镜头只有 26cm，正落在最近一级 cascade 里，于是自己给自己
+	#    打出一层条纹状的自阴影噪点，被太阳照着时最明显。
+	#    （dev/rf_shadow_probe.tscn 可以逐项复现这一档。）
+	for child in _rf.find_children("*", "MeshInstance3D", true, false):
+		(child as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## 圆柱件（物镜筒、发射窗、背带环）。layers 与枪模同层：
+## 测距仪的画中画相机剔除这一层，机身不会被拍进屏里。
+func _cyl(parent: Node3D, radius: float, height: float, pos: Vector3,
+		mat: Material, rot_deg: Vector3, caps := true) -> MeshInstance3D:
+	var mesh_inst := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = radius
+	cyl.bottom_radius = radius
+	cyl.height = height
+	cyl.radial_segments = 16
+	cyl.rings = 1
+	cyl.cap_top = caps
+	cyl.cap_bottom = caps
+	mesh_inst.mesh = cyl
+	mesh_inst.material_override = mat
+	mesh_inst.position = pos
+	mesh_inst.rotation_degrees = rot_deg
+	mesh_inst.layers = 1 << VIEWMODEL_LAYER_BIT
+	parent.add_child(mesh_inst)
+	return mesh_inst
+
+
+## 指示灯：一小点自发光，夜里也能看出仪器是通电的。
+func _led(parent: Node3D, pos: Vector3, color: Color) -> MeshInstance3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color
+	mat.emission_energy_multiplier = 2.2
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return _cyl(parent, 0.004, 0.004, pos, mat, Vector3.ZERO, true)
+
+
 # ================================================================ 断线钳
 
 ## 收起时抱在右下方，剪的时候钳头小幅咬合——只是"手里真有东西"的程度，
@@ -168,17 +336,16 @@ func _update_bolt_cutter(holding: String, cutting: bool) -> void:
 		_refresh_visible()
 	if not shown:
 		return
-	var k := clampf(get_process_delta_time() * 14.0, 0.0, 1.0)
+	var k: float = clampf(get_process_delta_time() * 14.0, 0.0, 1.0)
 	_cutter.position = _cutter.position.lerp(BC_REST_POS, k)
 	_cutter.rotation = _cutter.rotation.lerp(BC_REST_ROT, k)
-	# 咬合角度：没剪时微张，剪的时候开合，玩家一眼知道在施力。
-	var target := BC_BITE_OPEN if cutting else BC_BITE_IDLE
-	_cutter_jaw.rotation.x = lerpf(_cutter_jaw.rotation.x, target, k)
+	# 钳头开合角度（弧度）。
+	_cutter_jaw.rotation.x = BC_BITE_IDLE
 
 
 func _crack_stage(state: Dictionary) -> int:
-	var max_dur := maxf(1.0, float(GearDefs.def("ballistic_shield").get("durability", 900.0)))
-	var dur := float(state.get("shield_durability", max_dur))
+	var max_dur: float = maxf(1.0, float(GearDefs.def("ballistic_shield").get("durability", 900.0)))
+	var dur: float = float(state.get("shield_durability", max_dur))
 	if bool(state.get("shield_cracked", false)) or dur <= max_dur * 0.33:
 		return 2
 	if dur <= max_dur * 0.66:
@@ -196,8 +363,6 @@ func _set_crack_stage(stage: int) -> void:
 
 func _set_shield_shown(shown: bool) -> void:
 	_shield.visible = shown
-	if shown == _shield_shown:
-		return
 	_shield_shown = shown
 	_refresh_visible()
 
@@ -276,48 +441,6 @@ func _build_shield() -> void:
 		line.rotation.z = float(spec[2])
 		line.visible = false
 		_cracks.append(line)
-
-
-# ================================================================ 测距仪模型
-
-## 机身是个带手柄的盒子，目镜屏装在靠近镜头的那一面，四周一圈橡胶目镜罩；
-## 机身在屏后面、屏与镜头之间没有遮挡，屏面尺寸决定画中画在视野里的大小
-## （0.13 x 0.10，离镜头 0.31 米）。
-func _build_rangefinder() -> void:
-	_rf = Node3D.new()
-	_rf.name = "Rangefinder"
-	_rf.position = RF_REST_POS
-	_rf.rotation = RF_REST_ROT
-	add_child(_rf)
-	var shell := _mat(Color(0.13, 0.14, 0.15), 0.62)
-	var rubber := _mat(Color(0.07, 0.07, 0.08), 0.9)
-	# 机身在屏后面：靠近镜头的一侧（-Z 侧是机身远端，+Z 侧朝眼睛）。
-	_box(_rf, Vector3(0.20, 0.15, 0.16), Vector3(0.0, 0.0, -0.13), shell)
-	# 远端的激光窗与物镜小筒，侧看能认出是测距仪而不是手机。
-	_box(_rf, Vector3(0.05, 0.05, 0.02), Vector3(-0.05, 0.02, -0.215), _mat(Color(0.05, 0.05, 0.06), 0.3))
-	_box(_rf, Vector3(0.04, 0.04, 0.02), Vector3(0.05, 0.02, -0.215), _mat(Color(0.05, 0.05, 0.06), 0.3))
-	# 手柄：右手握着机身下缘。
-	_box(_rf, Vector3(0.07, 0.13, 0.09), Vector3(-0.055, -0.13, -0.12), rubber)
-	# 目镜橡胶罩：一圈厚边围住屏面，全部落在屏的同一平面上，不挡画面。
-	_box(_rf, Vector3(0.19, 0.018, 0.05), Vector3(0.0, 0.074, -0.035), rubber)
-	_box(_rf, Vector3(0.19, 0.018, 0.05), Vector3(0.0, -0.074, -0.035), rubber)
-	_box(_rf, Vector3(0.018, 0.15, 0.05), Vector3(-0.084, 0.0, -0.035), rubber)
-	_box(_rf, Vector3(0.018, 0.15, 0.05), Vector3(0.084, 0.0, -0.035), rubber)
-
-	_rf_screen = MeshInstance3D.new()
-	var quad := QuadMesh.new()
-	quad.size = RF_SCREEN_SIZE
-	_rf_screen.mesh = quad
-	_rf_screen.position = RF_SCREEN_POS
-	_rf_screen.layers = 1 << VIEWMODEL_LAYER_BIT
-	var screen_mat := StandardMaterial3D.new()
-	screen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	# albedo_color 会和贴图相乘：留白才会照原样显示画面，涂黑就是一块黑板。
-	# SubViewport 的画面在主相机里会再走一次色调映射，偏暗，这里补一点亮度。
-	screen_mat.albedo_color = Color(1.45, 1.45, 1.45, 1.0)
-	screen_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
-	_rf_screen.material_override = screen_mat
-	_rf.add_child(_rf_screen)
 
 
 func _build_bolt_cutter() -> void:

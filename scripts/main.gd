@@ -101,6 +101,11 @@ var _mission_begin_pending := false
 
 
 func _ready() -> void:
+	# 手柄绑定在运行时补，不写进 project.godot，键鼠布局保持原样。
+	if get_node_or_null("GamepadSupport") == null:
+		var pad := GamepadSupport.new()
+		pad.name = "GamepadSupport"
+		add_child(pad)
 	var online := Net.online()
 	# PVP 只在联机时成立：没有敌人小队，双方玩家互相为敌。
 	_pvp = online and Net.game_mode == "pvp"
@@ -193,6 +198,8 @@ func _ready() -> void:
 	player.name = "Player"
 	add_child(player)
 	player.global_position = level.player_spawn
+	# 生涯：本局地图计数；上一局攒够 100 杀并掷中的特殊武器，开局在地图上刷一把。
+	call_deferred("_career_round_start")
 	# 训练场需要玩家实例来接开火统计，建好后回调一次。
 	if _training and level.has_method("attach_player"):
 		level.attach_player(player)
@@ -601,6 +608,14 @@ func _poll_kills() -> void:
 			if enemy.has_meta("campaign_ally_kill"):
 				continue
 			GameState.on_enemy_killed(String(enemy.kind), Vector3.ZERO, id)
+			# 生涯记账：用玩家当前武器与实际击杀距离。
+			var wid := ""
+			var dist := 0.0
+			if player != null:
+				if player.weapon != null and player.weapon.def != null:
+					wid = String(player.weapon.def.id)
+				dist = player.global_position.distance_to(enemy.global_position)
+			GameState.record_kill(String(enemy.faction_id), wid, dist)
 			# 单人死亡竞赛：本地记分，不经过 Net.scores。
 			if _deathmatch and not Net.online():
 				GameState.dm_player_kills += 1
@@ -1411,6 +1426,11 @@ func _on_match_over(winner_id: int, kills: int, gap: int) -> void:
 			who, kills, gap], 7.0)
 	if DisplayServer.get_name() == "headless":
 		return
+	# 死亡竞赛没有 _settle（不做清剿结算），但打完一局也该把这一局的收益/配装落盘。
+	# 只写当前活动槽，联机局不写（奖励是本地的，不该覆盖单机存档）。
+	if not Net.online() and not GameState.skip_save_load and SaveSystem.save():
+		if hud:
+			hud.show_banner("已自动保存（存档 %d）" % SaveSystem.current_slot, 3.0)
 	await get_tree().create_timer(7.0).timeout
 	if Net.online():
 		Net.leave()
@@ -1429,6 +1449,8 @@ func _on_pvp_round_result(payload: Dictionary) -> void:
 	_dm_respawn_timer = -1.0
 	_show_round_panel(payload)
 	var winner_id := int(payload.get("winner_id", 0))
+	if winner_id == Net.local_id() or (not Net.online() and winner_id == 1):
+		GameState.record_map_win(_career_map_key())
 	var winner := "你" if winner_id == Net.local_id() 		else String(payload.get("winner_name", "玩家"))
 	var wins_line := _team_wins_text(payload.get("team_wins", {}))
 	var overtime := " ｜ 加时" if bool(payload.get("overtime", false)) else ""
@@ -1443,6 +1465,26 @@ func _on_pvp_round_result(payload: Dictionary) -> void:
 
 
 ## 弹小局结算面板（左战报 / 右下一局配装），10 秒到自动关闭，不阻塞倒计时。
+## 生涯：本局地图键 + 保底特殊武器落地。训练场不计。
+func _career_round_start() -> void:
+	if _training or player == null:
+		return
+	GameState.record_map_play(_career_map_key())
+	var pending := GameState.take_pending_special_drop()
+	if pending == "":
+		return
+	var def: WeaponDef = WeaponDefs.by_id(pending)
+	var drop: Node = DroppedItemScript.new()
+	drop.call("setup", pending, def.display_name if def != null else pending, 1)
+	add_child(drop)
+	if drop is Node3D:
+		(drop as Node3D).global_position = player.global_position + player.global_basis.z * -3.0
+
+
+func _career_map_key() -> String:
+	return "%s_%s" % [GameState.map_id, GameState.map_size]
+
+
 func _show_round_panel(payload: Dictionary) -> void:
 	if _round_panel != null and is_instance_valid(_round_panel):
 		_round_panel.queue_free()
@@ -1652,12 +1694,17 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 	var camp_ch: Dictionary = GameState.campaign_chapter() if GameState.campaign_active() else {}
 	if not _pvp:
 		_poll_kills()
+	var save_note := ""
 	var summary := GameState.settle_mission(cleared, time_bonus)
 	SaveSystem.record_mission(cleared)
 	# headless 冒烟测试里的阵亡/清剿不落盘，避免测试状态覆盖玩家真实进度。
 	# 联机结算同样不落盘：只影响本地奖励，不应该写回单机存档。
 	if not Net.online() and DisplayServer.get_name() != "headless" and not GameState.skip_save_load:
-		SaveSystem.save()
+		# 写回"当前活动槽"：ensure_slot 只会对齐到最近一次读/写的槽，
+		# 不会把 2 号存档的进度写进 1 号，别改成固定槽位。
+		var saved_slot := SaveSystem.ensure_slot()
+		if SaveSystem.save():
+			save_note = " ｜ 已自动保存（存档 %d）" % saved_slot
 
 	# 战役进度：通关记录 + 四章全通的一次性奖励；阵亡/中途退出不结算。
 	var camp_note := ""
@@ -1684,11 +1731,11 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 		var total := int(summary.get("total", 0))
 		if cleared:
 			var head := success_text if success_text != "" else "区域清剿完成"
-			hud.show_banner("%s — 击杀 %d · 结算 ¥%d%s — 按 R 重新开始" % [
-				head, killed, total, camp_note])
+			hud.show_banner("%s — 击杀 %d · 结算 ¥%d%s%s — 按 R 重新开始" % [
+				head, killed, total, camp_note, save_note])
 		else:
-			hud.show_banner("阵亡 — 击杀 %d · 结算 ¥%d%s — 按 R 重新开始" % [
-				killed, total, camp_note])
+			hud.show_banner("阵亡 — 击杀 %d · 结算 ¥%d%s%s — 按 R 重新开始" % [
+				killed, total, camp_note, save_note])
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 

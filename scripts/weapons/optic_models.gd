@@ -23,9 +23,9 @@ class_name OpticModels
 ## 只有玻璃与目镜镜片是独立节点（透明材质必须单独排序）。
 
 ## 翻盖镜里全息镜往前（枪口方向）让出的距离。
-## 现成的 _holo_sq 机身长 60mm，而 3× 镜筒前端在 pos.z - 0.016（dz=+0.05、筒长 132mm），
-## 不让的话 3× 档时物镜喇叭口会插进全息后窗框里。往前让 28mm 后两件之间留 6mm。
-const HOLO_FWD := 0.028
+## 现成的 _holo_sq 机身长 60mm，而 3× 镜筒前端在 pos.z - 0.021（dz=+0.05、筒长 142mm），
+## 不让的话 3× 档时物镜喇叭口会插进全息后窗框里。往前让 34mm 后两件之间留 13mm。
+const HOLO_FWD := 0.034
 const PIN_R := 0.003        # 铰链转轴半径（6mm 粗）
 const PIN_LEN := 0.035      # 铰链转轴长度（35mm）
 const RAIL_Y := 0.028       # 导轨夹座底面（机匣上沿，和 WeaponModel._rail_mount 一致）
@@ -152,20 +152,22 @@ static func _scope_dims(r: float, compact: bool) -> Dictionary:
 	# 边框太薄整支镜就读成"一个浮在空中的细圈"，看着像镜筒是透明的。
 	if compact:
 		return {
-			"tube_r": r * 0.78,     # 筒身半径 → 外径约 37mm
-			"length": r * 5.5,      # 镜筒长约 132mm
-			"bell_r": r * 1.00,     # 喇叭口 → 口径 48mm
-			"eye_r": r * 0.92,      # 目镜镜片 → 口径 44mm（镜片圆 ≈ r）
-			"rim": r * 0.26,        # 目镜边框 6mm
-			"ring_w": r * 0.42,     # 调焦环宽 10mm
+			# 镜体整体放大：筒身外径 37mm → 46mm，喇叭口 48mm → 61mm，镜筒 132mm → 142mm。
+			# 目镜镜片（eye_r）不动 —— 它牵着 HUD 分划落点，也是取景画面的边框。
+			"tube_r": r * 0.95,     # 筒身半径 → 外径约 46mm
+			"length": r * 5.9,      # 镜筒长约 142mm
+			"bell_r": r * 1.27,     # 喇叭口 → 口径 61mm
+			"eye_r": r * 0.92,      # 目镜镜片 → 口径 44mm（不动）
+			"rim": r * 0.30,        # 目镜边框 7mm
+			"ring_w": r * 0.50,     # 调焦环宽 12mm
 		}
 	return {
-		"tube_r": r * 0.74,       # 比 _scope 的 0.80 收一圈：叠装时镜筒底要离导轨
-		"length": r * 9.23,       # 240mm
-		"bell_r": r * 1.05,       # 比 _scope 的 1.24 收两圈，喇叭口不压导轨
-		"eye_r": r * 0.98,
-		"rim": r * 0.24,          # 目镜边框 6mm
-		"ring_w": r * 1.31,       # 34mm 调倍率环
+		"tube_r": r * 0.90,       # 比 _scope 的 1.06 收一圈：叠装时镜筒底要离导轨
+		"length": r * 9.8,        # 255mm
+		"bell_r": r * 1.30,       # 喇叭口 68mm，喇叭口不压导轨
+		"eye_r": r * 0.98,        # 不动：镜片半径牵着 HUD 分划
+		"rim": r * 0.26,          # 目镜边框 7mm
+		"ring_w": r * 1.45,       # 38mm 调倍率环
 	}
 
 

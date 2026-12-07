@@ -192,6 +192,8 @@ func try_block_shield(from_dir: Vector3, ammo_id: String, amount: float) -> bool
 	if not ammo.is_empty():
 		wear = amount * maxf(0.6, float(ammo.get("armor_pen", 1.0)))
 	shield_durability = maxf(0.0, shield_durability - wear)
+	# 盾牌吃子弹的震动比挨打更"实"：这一下是被挡住的，不是身上挨的。
+	GamepadSupport.pulse("shield_hit")
 	if shield_durability <= 0.0:
 		# 打碎后立刻收起：本局不能再用，界面层通过 state() 读到 cracked。
 		shield_up = false

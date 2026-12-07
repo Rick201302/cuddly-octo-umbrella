@@ -7,7 +7,7 @@
 
 ## 0. 一句话状态
 
-纯 GDScript、Godot 4.7.2 的程序化废墟城镇战术 FPS：单机清剿 / 合作 / PVP / 死亡竞赛 / 训练场 / 新手教程。当前 **20 把枪**（主武器 17 + 手枪 3），插板/头盔/面罩/夜视/热成像/失血/隐藏血容量/负重/背包网格/局内换镜都已落地，能导出 Windows 单文件运行。
+纯 GDScript、Godot 4.7.2 的程序化废墟城镇战术 FPS：单机清剿 / 合作 / PVP / 死亡竞赛 / 训练场 / 新手教程。当前 **25 把枪**（主武器 22 + 手枪 3；其中 3 把为缴获限定的特殊武器，2 把新枪数据已落地但暂未放进界面），插板/头盔/面罩/夜视/热成像/失血/隐藏血容量/负重/背包网格/局内换镜都已落地，能导出 Windows 单文件运行。
 
 最近三轮改动（本轮交接重点）：
 
@@ -83,7 +83,7 @@ Start-Process $godot -ArgumentList '--headless --path "D:\deepseek\AI_NAS\Tactic
 ## 2. 项目规模与当前状态
 
 - `.gd` 文件：**56 个**（含 `dev/` 与 `.uid` 配对），约 **24,252 行**；lint 只扫项目脚本，当前 **42 个脚本，0 失败**。
-- 武器：**20 把**（主武器 17、手枪 3）。新增 FN FAL 后部署台、空投、存档、配装都按 id 自动覆盖。
+- 武器：**27 把**（主武器 22、手枪 5）。其中 3 把「特殊武器」+ SPAS-12 + M40A5 是新增；特殊武器不进部署台/商店（`WeaponDefs.ui_hidden`），只在击杀塔利班/黑杰克后按 100 杀保底掉落。
 - 已验证：lint 通过；smoke `失败=0`；inventory_check `通过`；工作区干净（提交 `38e9681`）。
 - 未验证/未做：双端联机实测；最新导出的桌面 exe；可关闭窗户；完整实机一局（部署→交火→治疗打断→换弹→上楼→结算）。
 - 已知非致命噪音：启动时 `settings.cfg` 缺 `[input]` 段会刷一串 `Couldn't find section "input"`，是暂停菜单读旧配置的正常回退，不用修。
@@ -233,7 +233,7 @@ MP5 1800 < MP7 2000 < UMP45 2300 < M4A1 3300 < AK-74 3500
 | `scripts/game/game_state.gd` | 全局状态：资金/库存/配件/携带瞄具/设备/部署配置/存档与联机状态 |
 | `scripts/game/items.gd` | 数据表：口径伤害、弹药、配件、头盔/面罩/耳机/胸挂、消耗品、弹匣容量、重量 |
 | `scripts/game/level_builder.gd` / `ruined_city_builder.gd` | 程序化房屋/街道/窗户/掩体/导航烘焙 |
-| `scripts/weapons/weapon_defs.gd` | 20 把枪的 DATA、最终后坐、价格、ERGO、默认瞄具 |
+| `scripts/weapons/weapon_defs.gd` | 25 把枪的 DATA、最终后坐、价格、ERGO、默认瞄具、特殊武器固定配件（`SPECIAL_ATTACHMENTS`）与隐藏名单（`UI_HIDDEN`） |
 | `scripts/weapons/weapon_controller.gd` | 开火/伤害、弹匣、换弹、ADS、倍镜、背包装填、局内换镜、丢弹夹 |
 | `scripts/weapons/weapon_model.gd` | 程序化枪模；`_variant_details()` 是各型号专属外形 |
 | `scripts/weapons/optics.gd` | 瞄具高度/倍率/窗口参数 |
@@ -255,7 +255,7 @@ MP5 1800 < MP7 2000 < UMP45 2300 < M4A1 3300 < AK-74 3500
 
 ### 新增一把枪
 
-1. `weapon_defs.gd` 的 `DATA` 加条目（id、name、caliber、caliber_id、ammo、scale、rpm、fire_interval、mag、reserve、reload、hip、ads、**最终 recoil**、range、optic、style、len、sfx、price）。
+1. `weapon_defs.gd` 的 `DATA` 加条目（id、name、caliber、caliber_id、ammo、scale、rpm、fire_interval、mag、reserve、reload、hip、ads、**最终 recoil**、range、optic、style、len、sfx、price）。缴获限定的特殊武器再加 `"special": true`（见第 14 节）；暂时不想让它出现在部署台/商店列表里的枪，把 id 加进 `UI_HIDDEN`。
 2. `ERGO` 加人机工效。
 3. `game_state.gd` 的 `DEFAULT_OPTICS` 加默认瞄具（如果希望开局就有）。
 4. `game_state.gd` 的 `WEAPON_IDS` 加 id（否则配件 `equip_attachment` 不认）。
@@ -619,3 +619,89 @@ static func build(b, root: Node3D, def: WeaponDef, pos: Vector3, r: float) -> vo
 1. `godot --headless --path . --log-file dev\lint.log res://dev/lint.tscn` → 失败必须 0。
 2. 实机：部署台装 `flip_1_3` / `stack_1_6` → 开镜看档0 → 滚轮换档 → 3× 无分划 / 6× 有密位，镜内倍率对得上。
 3. 截图 `dev/optic_flip_m0/m1.png`、`dev/optic_stack_m0/m1.png`；注意 `dev/optic_mode_shot.tscn` 注入瞄具会被 `refresh_optic()` 还原，实机验证更可靠。
+
+---
+
+## 14. 特殊武器（缴获限定，2026-12-06）
+
+### 14.1 规则
+- **来源**：只有打 **塔利班（`taliban`）掉 1%**、**黑杰克小队（`blackfox`）掉 5%** 才有几率缴获，其它兵种不掉。掉在地上是一个普通武器箱，按 F 拾取。
+- **不卖、不配**：`WeaponDefs.by_slot()` 会跳过所有 `special: true` 的枪，所以部署台/商店/配装界面都不会出现它们。
+- **改装锁死**：配件由 `WeaponDefs.SPECIAL_ATTACHMENTS` 写死；`GameState.equip_attachment()` 对特殊武器直接返回 `false`，`GameState.get_attachment()` 优先返回预设（旧存档里残留的配件配置也会被覆盖）。要看预设，读 `WeaponDefs.special_attachments(id)`。
+- **联机**：掉落判定用 `Net.world_seed + net_index` 的确定性随机（与死亡竞赛掉枪同一套），主机与客户端生成同一个箱子，不需要额外 RPC。
+- **数值定位**：同型量产枪的基础上「更轻/更稳/更快」中的两项，不堆到无脑强；价格字段填 0（不参与整备费与商店）。
+
+### 14.2 三把特殊武器
+
+**HK416 · 破晓**（`hk416x`，5.56×45mm，自动）
+> 黑杰克小队指挥官的自购枪。短行程活塞 + 竞技扳机组，30 发加长弹匣与全枪黑化的夜战套件，枪声在夜里比量产 HK416 更闷。
+
+属性取向量产 HK416：射速 820 rpm、人机工效 1.0、后坐更小、射程 380 米；固定配件是重型消音器 + 战术握把 + 加长弹匣 + 精密枪托 + 红外组合灯 + 长枪管。开镜用叠装瞄具 `stack_1_6`（筒状红点 / 4 倍镜两档）。
+
+**MK14 · 猎手**（`dmrx`，7.62×51mm，半自动）
+> 黑杰克小队神枪手用的 MK14 EBR。加重枪管、竞赛级扳机与 118LR 弹，半自动点射几乎不抬枪；代价是自重比原版还重半公斤。
+
+半自动 320 rpm、单发伤害高于量产 MK14、射程 420 米；固定配件为枪口制退器 + 战术握把 + 加长弹匣 + 狙击枪托 + 红外激光 + 长枪管，瞄具 `scope6x`。
+
+**UMP45 · 寒鸦**（`ump45x`，.45 ACP，自动）
+> 黑杰克小队的静音近战枪。一体式消音枪管 + 30 发加长弹匣，弹速慢但单发重，室内清房时几乎听不到方位。
+
+700 rpm、30 发、射程 130 米；固定配件为消音器 + 短握把 + 加长弹匣 + 轻枪托 + 战术灯 + 标准枪管，瞄具 `reddot_micro`。
+
+### 14.3 两把新枪（数据已落地，界面暂不放出）
+- **SPAS-12**（`spas12`，12 Gauge，半自动霰弹）：6 发管仓、逐发压弹，比 Benelli M4 更重、弹容更小，但弹丸更集中、单发伤害更高，定位是巷战一发换一个。价格 5600。
+- **M40A5**（`m40a5`，7.62×51mm，栓动）：5 发弹仓、拉栓 1.2 秒一发，单发伤害高于 MK14，射程 800 米，适合大图找射击位。价格 6400。
+
+两把都先写进 `UI_HIDDEN`，武器界面那边改完后把 id 从名单里删掉，就会自动出现在 `by_slot()` 列表里。
+
+### 14.5 生涯页与保底
+
+- 大厅「单人游戏 → 生涯」：击杀、塔利班/黑杰克分项、最远击杀、完成任务、缴获特殊武器、塔利班/黑杰克 100 杀计数、枪械使用 TOP5、最常用枪、各地图局数与胜场。存档字段在 `user://armory.cfg`（`career_*`、`special_kill_progress`、`special_drop_pending`）。
+- 保底规则：塔利班每 100 杀掷一次 1%，黑杰克每 100 杀掷一次 5%；命中置 `special_drop_pending`，**下一局开局**在玩家正前方 3 米刷一把随机特殊武器（`GameState.take_pending_special_drop()`，消费后清零并 +1 缴获数）。
+- 联机同样生效：主机与客户端各记自己的击杀，刷枪走各自的开局流程。
+- 手枪瞄具白名单：`Items.PISTOL_OPTICS`（`iron_pistol`、`iron_ar`、`iron_ak`、`reddot_micro`）。`Items.attachment_allowed()` 用 `WeaponDef.slot == "sidearm"` 判断，4 倍/6 倍/棱镜/热像/组合镜一律装不上；白名单只对 `optic` 槽生效，枪口/握把/弹匣等不受影响。
+- 图鉴每把枪的说明来自 `scripts/weapons/weapon_lore.gd` 的 `WeaponLore.text()`（27 条背景），改文案只动这个文件。
+
+### 14.4 新增一把特殊武器的步骤
+1. `weapon_defs.gd` 的 `DATA` 加条目，`"special": true`、`"price": 0`，并把 id 加进 `UI_HIDDEN`。
+2. 同文件 `SPECIAL_ATTACHMENTS` 加 `{id: {muzzle/grip/mag/stock/light/barrel: 配件 id}}`（配件必须是 `items.gd` 里已存在的 id，且要过 `Items.attachment_allowed()`）。
+3. `ERGO` 表加人机工效。
+4. 掉率不用改：`enemy.gd` 的 `SPECIAL_DROP_CHANCE` 已按阵营配置，池子取自 `WeaponDefs.special_ids()`。
+5. 自检：`dev/lint.tscn` 0 失败；实机 `help` 不放，直接跑一场塔利班图反复击杀看掉落（掉率低，可用 `dev/` 里的探针临时把 `SPECIAL_DROP_CHANCE` 调 1.0，验完改回）。
+
+
+## 15. 本机运行约束（硬性，2026-12-07）
+
+这台机器是 **GTX 1660 Ti（6 GB 显存）**，桌面/浏览器常年占掉 4~5 GB，显存余量只有 1 GB 左右。游戏用 Forward+ 渲染，画质到「高 / 极高」时会分配 SDFGI 级联、SSIL、体积雾、光追探针，直接把这 1 GB 吃穿。
+
+**症状**：启动或进图后崩，日志里是一串
+
+```
+ERROR: Couldn't create Vulkan image in memory ... (VkResult error -2).
+ERROR: Cannot create texture: SDFGI Cascade Light Data
+CrashHandlerException: Program crashed with signal 11
+```
+
+`-2` 就是 `VK_ERROR_OUT_OF_DEVICE_MEMORY`，不是代码 bug、不是驱动 bug。
+
+### 15.1 必须遵守
+
+1. **只窗口化，不要全屏。** 全屏会把窗口撑到 3440×1440，SDFGI 级联按视口尺寸分配，显存直接翻倍。
+2. **画质开最低（性能档）。** 性能档等价于：阴影关、全局光照关、体积光关、抗锯齿关、GPU 加速关、光追关。
+3. 想开高画质时，一次只抬一项（先阴影，再全局光照），抬完进图看是否崩；顺序反了很容易一次吃掉全部余量。
+4. 截图/探针脚本一律先压画质再加载主场景，否则探针自己就能把游戏跑崩：
+
+```gdscript
+GameState.skip_save_load = true
+GameState.set_quality(0)
+GameState.set_graphics_option("gpu_accel", false)
+var main: Node = load("res://scenes/main.tscn").instantiate()
+```
+
+5. 不要同时开多个游戏实例做联机测试；每个实例都要独立分配 SDFGI 与阴影缓冲。
+
+### 15.2 代码里已经做的兜底
+
+- `GameState` 的默认值改为：`quality_level = 0`、`display_mode = 2`（窗口化）、`gpu_accel = false`、`shadow/gi/fog = 0`。
+- `load_quality()` 首次读取旧 `user://settings.cfg` 时会做一次 `safe_defaults_v1` 迁移，把上面这些值写回存档；迁移只做一次，之后玩家在设置里动了就听玩家的。
+- 存档位置：`%APPDATA%\Godot\app_userdata\Tactical Strike\settings.cfg`（删除后重进会重新生成安全默认）。

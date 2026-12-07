@@ -277,11 +277,15 @@ class Batch:
 ## 世界模型入口：几何与第一人称完全一致（含按瞄具变化的镜体/准星），
 ## 但不建 ScopeViewport / ScopeCamera，也不放到 VIEWMODEL_LAYER。
 ## 敌人、联机替身、地上的掉落枪都走这条路径，保证「换镜 = 外观跟着变」。
-static func build_world(def: WeaponDef) -> Node3D:
-	return build(def, true)
+static func build_world(def: WeaponDef, attachments := {}) -> Node3D:
+	return build(def, true, attachments)
 
 
-static func build(def: WeaponDef, world := false) -> Node3D:
+## attachments: {slot: 配件 id}，只对有 GLB 的枪生效（握把/枪口/弹匣/枪托）。
+## 缺省时用原厂件；程序化模型忽略这个参数。
+static func build(def: WeaponDef, world := false, attachments := {}) -> Node3D:
+	if WeaponGlb.available(def.id):
+		return _build_glb(def, world, attachments)
 	var prev_world := _build_world
 	_build_world = world
 	var root := Node3D.new()
@@ -334,6 +338,39 @@ static func build(def: WeaponDef, world := false) -> Node3D:
 
 	_build_world = prev_world
 	# 三角面统计：设 WEAPON_MODEL_STATS=1 时打印，用来守住 3 万的预算。
+	if OS.has_environment("WEAPON_MODEL_STATS"):
+		print("WEAPON_STATS %s style=%s tris=%d" % [def.id, def.model_style, _count_tris(root)])
+	return root
+
+
+## GLB 枪：固定件与配件变体来自 Blender（WeaponGlb 负责挑配件、换材质、做 Mag 节点），
+## 瞄具仍在这里按 Optics 数据建 —— 画中画、分划投影、镜片标记都在这条链路上，不能挪。
+static func _build_glb(def: WeaponDef, world: bool, attachments: Dictionary) -> Node3D:
+	var prev_world := _build_world
+	_build_world = world
+	var info := WeaponGlb.build(def, attachments)
+	var root := info["root"] as Node3D
+	root.name = "WeaponModel"
+
+	var batch := Batch.new()
+	_add_sight(batch, root, def)
+	_commit_meshes(root, batch.build_meshes())
+
+	if not is_equal_approx(def.model_len, 1.0):
+		root.scale = Vector3(1.0, 1.0, def.model_len)
+
+	var muzzle := Marker3D.new()
+	muzzle.name = "Muzzle"
+	muzzle.position = info["muzzle"]
+	root.add_child(muzzle)
+	for entry: Array in [["GripRear", info["grip_rear"]], ["GripFront", info["grip_front"]]]:
+		var marker := Marker3D.new()
+		marker.name = String(entry[0])
+		marker.position = entry[1]
+		root.add_child(marker)
+
+	_assign_draw_layers(root)
+	_build_world = prev_world
 	if OS.has_environment("WEAPON_MODEL_STATS"):
 		print("WEAPON_STATS %s style=%s tris=%d" % [def.id, def.model_style, _count_tris(root)])
 	return root
@@ -1848,37 +1885,52 @@ static func _prism(b: Batch, root: Node3D, pos: Vector3, r: float) -> void:
 	_glass(root, pos - Vector3(0.0, 0.0, 0.015), r * 2.0, r * 1.8)
 
 
-## 棱镜：ACOG 式圆柱短镜体 —— 一整根粗管 + 目镜端橡胶眼罩 + 顶面一段斜放的
-## 红色光纤（真品靠采光/氚点亮准星）。开镜时枪身保留，放大画面显示在画中画方窗里；
-## 镜体本身保持原尺寸，不随倍率放大（用户 m00412：视野放大、镜子不放大）。
+## 棱镜（ACOG 式）：粗短圆柱镜体 —— 一整根粗管 + 大口径物镜 + 目镜端橡胶眼罩 +
+## 顶面一段斜放的红色光纤（真品靠采光/氚点亮准星）。
+##
+## 镜体尺寸和倍率是两回事：倍率决定取景画面放大多少（用户 m00412：视野放大、
+## 镜子不放大），这里放大的正是「镜体」本身 —— 旧版外径 66mm / 长 112mm，
+## 现在外径 76mm / 长 145mm，镜体在屏幕上的体量明显大一圈。
+##
+## **目镜端（金属目镜筒 + 橡胶眼罩 + 镜片）保持旧版尺寸**：那一圈正对眼睛，
+## 它就是取景画面的边框，边框一粗镜内画面立刻被挤小；镜片半径还牵着 HUD
+## 分划的落点（hud.gd 用镜片投影半径算 mil 刻度），动了要连 HUD 一起改。
 static func _prism2x(b: Batch, root: Node3D, pos: Vector3, r: float) -> void:
-	var length := 0.112
-	var tube_r: float = r + 0.007
+	var length := 0.145
+	var tube_r: float = r + 0.012
+	var bell_r: float = tube_r + 0.008
 	var front_z: float = pos.z - length * 0.5
 	var rear_z: float = pos.z + length * 0.5
 
-	_rail_mount(b, Vector3(pos.x, pos.y, pos.z - length * 0.16), r * 0.92, 0.026)
+	_rail_mount(b, Vector3(pos.x, pos.y, pos.z - length * 0.20), r * 0.95, 0.030)
+	_scope_ring(b, Vector3(pos.x, pos.y, pos.z - length * 0.22), tube_r, r)
 	# 圆柱镜身：ACOG 的轮廓就是一整根粗管，和 4/8 倍的长镜筒靠长度与眼罩区分。
-	_tube(b, pos, tube_r, length)
-	# 物镜端：外圈金属环 + 圆形镜片（圆片嵌在管口里，不会露边）。
-	_ring(b, Vector3(pos.x, pos.y, front_z + 0.005), tube_r + 0.002, 0.012)
-	_round_glass(root, Vector3(pos.x, pos.y, front_z - 0.002), tube_r * 0.86, "scope_glass")
+	_tube(b, pos, tube_r, length, "steel", 16)
+	# 物镜端：喇叭口 + 遮光罩 + 金属圈 + 圆形镜片（圆片嵌在管口里，不会露边）。
+	_cone_tube(b, Vector3(pos.x, pos.y, front_z + 0.022), bell_r, tube_r, 0.044, "steel", 16)
+	_tube(b, Vector3(pos.x, pos.y, front_z + 0.006), bell_r + 0.005, 0.014, "steel", 16)
+	_ring(b, Vector3(pos.x, pos.y, front_z + 0.014), bell_r + 0.001, 0.005)
+	# 物镜后面一片深色挡片：没有它，从枪口方向能一眼看穿整根镜筒。
+	b.cylinder(Vector3(pos.x, pos.y, front_z + 0.012), bell_r * 0.84, 0.002, "port",
+		Vector3(90.0, 0.0, 0.0), 14, true, true)
+	_round_glass(root, Vector3(pos.x, pos.y, front_z + 0.014), bell_r * 0.84, "scope_glass")
 	# 目镜端：橡胶眼罩比管身粗一圈，挡杂光、也让轮廓一眼认出是 ACOG。
-	_ring(b, Vector3(pos.x, pos.y, rear_z - 0.004), tube_r + 0.004, 0.018)
-	_tube(b, Vector3(pos.x, pos.y, rear_z + 0.008), tube_r * 0.9, 0.020)
+	# 这一段沿用旧版尺寸（目镜筒 r*1.14、眼罩 r*1.42），见上面那段说明。
+	_ring(b, Vector3(pos.x, pos.y, rear_z - 0.004), r * 1.42, 0.018)
+	_tube(b, Vector3(pos.x, pos.y, rear_z + 0.008), r * 1.14, 0.020, "steel", 16)
 	# 顶面加强脊。
 	b.box(Vector3(pos.x, pos.y + tube_r - 0.002, pos.z),
-			Vector3(tube_r * 0.9, 0.008, length * 0.86),
-			"steel", Vector3.ZERO, 0.0015)
+		Vector3(tube_r * 0.9, 0.010, length * 0.86),
+		"steel", Vector3.ZERO, 0.0015)
 	# 红色光纤：一段略粗的红线斜放在镜身顶上（绕 Y 轴 16°），迎光时自己发亮。
-	b.box(Vector3(pos.x + 0.004, pos.y + tube_r + 0.004, pos.z + 0.006),
-			Vector3(0.013, 0.007, length * 0.54),
-			"fiber", Vector3(0.0, 16.0, 0.0), 0.0015)
-	# 顶部 BDC 塔 + 侧面风偏塔。
-	b.cylinder(Vector3(pos.x, pos.y + tube_r + 0.006, pos.z + 0.032),
-			0.011, 0.020, "steel", Vector3.ZERO, 10)
-	b.cylinder(Vector3(pos.x + tube_r + 0.001, pos.y - 0.002, pos.z + 0.030),
-			0.009, 0.016, "steel", Vector3(0.0, 0.0, 90.0), 10)
+	b.box(Vector3(pos.x + 0.005, pos.y + tube_r + 0.007, pos.z + 0.006),
+		Vector3(0.016, 0.008, length * 0.54),
+		"fiber", Vector3(0.0, 16.0, 0.0), 0.0015)
+	# 顶部 BDC 塔 + 侧面风偏塔：塔身带滚花盖，不再是一根光圆柱。
+	_turret(b, Vector3(pos.x, pos.y + tube_r + 0.008, pos.z + 0.036),
+		r * 0.40, r * 0.78, Vector3.ZERO)
+	_turret(b, Vector3(pos.x + tube_r + 0.006, pos.y - 0.002, pos.z + 0.034),
+		r * 0.32, r * 0.62, Vector3(0.0, 0.0, 90.0))
 
 	# 目镜镜片：物理尺寸的真玻璃，圆口外透明，露出后面的橡胶眼罩环和枪身。
 	# 镜片放到橡胶眼罩的最外端面：相机贴近时先看到镜片，不会看穿到镜筒内壁（低模内表面很脏）。
@@ -1891,44 +1943,57 @@ static func _prism2x(b: Batch, root: Node3D, pos: Vector3, r: float) -> void:
 ## 左侧下角带一块模拟电池指示窗（绿框 + 3 个小绿格）。
 ## 圆镜片仍居中：真实热像仪也是"长方形机身 + 圆形目镜"，机身拉宽不改光轴。
 static func _prism_square(b: Batch, root: Node3D, pos: Vector3, r: float) -> void:
-	# 机身横向长方形但比上一版收窄：宽 1.40r、高 1.00r、长 0.104。
+	# 机身横向长方形，比旧版大一圈：宽 1.85r、高 1.25r、长 0.140（旧版 1.40/1.00/0.104）。
 	# 目镜是横向长方屏（宽高比 SCOPE_ASPECT_THERMAL），所以眼罩也做成圆角矩形框，
 	# 圆环套在长方镜片外面会露出四个角。
-	var length := 0.104
-	var half_w: float = r * 1.40
-	var half_h: float = r * 1.00
+	var length := 0.140
+	var half_w: float = r * 1.85
+	var half_h: float = r * 1.25
+	# 目镜镜片尺寸保持旧版不动（镜片大小牵着 HUD 取景圈与热像画面的裁剪）。
+	var lens_h: float = r * 0.60
+	var lens_w: float = lens_h * SCOPE_ASPECT_THERMAL
 	var front_z: float = pos.z - length * 0.5
 	var rear_z: float = pos.z + length * 0.5
 	# 目镜中心略高于机身中线：真实热像仪的目镜偏上，机身下方留出握持与接口区。
 	var eye_y: float = pos.y + 0.0055
-	var lens_h: float = half_h * 0.60
-	var lens_w: float = lens_h * SCOPE_ASPECT_THERMAL
 
-	_rail_mount(b, Vector3(pos.x, pos.y, pos.z - length * 0.18), r * 0.85, 0.022)
+	_rail_mount(b, Vector3(pos.x, pos.y, pos.z - length * 0.20), r * 0.95, 0.024)
 	# 机身：横向长方形壳，顶面一条加强脊。
 	b.box(pos, Vector3(half_w * 2.0, half_h * 2.0, length), "steel", Vector3.ZERO, 0.0025)
 	b.box(Vector3(pos.x, pos.y + half_h - 0.001, pos.z),
-			Vector3(half_w * 1.62, 0.009, length * 0.70),
-			"steel", Vector3.ZERO, 0.0015)
+		Vector3(half_w * 1.62, 0.009, length * 0.70),
+		"steel", Vector3.ZERO, 0.0015)
+	# 四角橡胶护角：机身变大以后，尖角不包一下会显得像一块裸铁皮。
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			b.box(Vector3(pos.x + sx * (half_w - 0.008), pos.y - half_h + 0.008,
+					pos.z + sz * (length * 0.5 - 0.012)),
+				Vector3(0.018, 0.018, 0.022), "rubber", Vector3.ZERO, 0.0020)
 	# 物镜端护罩：机身里嵌圆形物镜，避免整块方形玻璃板露边。
-	b.box(Vector3(pos.x, pos.y, front_z - 0.009),
-			Vector3(half_h * 1.92, half_h * 1.76, 0.018),
-			"steel", Vector3.ZERO, 0.0015)
-	_ring(b, Vector3(pos.x, pos.y, front_z - 0.019), half_h * 0.65, 0.007)
-	_round_glass(root, Vector3(pos.x, pos.y, front_z - 0.021),
-			half_h * 0.57, "scope_glass")
+	b.box(Vector3(pos.x, pos.y, front_z - 0.011),
+		Vector3(half_h * 2.10, half_h * 1.90, 0.022),
+		"steel", Vector3.ZERO, 0.0015)
+	_ring(b, Vector3(pos.x, pos.y, front_z - 0.023), half_h * 0.70, 0.008)
+	# 物镜后面一片深色挡片：没有它，从枪口方向能一眼看穿机身。
+	b.cylinder(Vector3(pos.x, pos.y, front_z - 0.022), half_h * 0.62, 0.002, "port",
+		Vector3(90.0, 0.0, 0.0), 14, true, true)
+	_round_glass(root, Vector3(pos.x, pos.y, front_z - 0.024),
+		half_h * 0.62, "scope_glass")
 	# 目镜：圆角矩形橡胶眼罩框，镜片由 _add_scope_window 建。
 	_rounded_rect_tube(b, Vector3(pos.x, eye_y, rear_z + 0.008),
-			lens_w + 0.0038, lens_h + 0.0038, 0.005, 0.014, 0.0045, "rubber")
+		lens_w + 0.0038, lens_h + 0.0038, 0.005, 0.014, 0.0045, "rubber")
 	# 两侧防滑纹（只放在机身中段，避开电池窗）。
 	for side in [-1.0, 1.0]:
 		b.box(Vector3(pos.x + side * (half_w + 0.002), pos.y + 0.003, pos.z + 0.008),
-				Vector3(0.005, half_h * 0.80, length * 0.42),
-				"port", Vector3.ZERO, 0.0008)
-	b.cylinder(Vector3(pos.x + half_w * 0.30, pos.y + half_h + 0.009, pos.z + 0.024),
-			0.008, 0.014, "steel", Vector3.ZERO, 10)
+			Vector3(0.005, half_h * 0.80, length * 0.42),
+			"port", Vector3.ZERO, 0.0008)
+	# 顶部调焦旋钮（带滚花盖）+ 左右两颗侧键。
+	_turret(b, Vector3(pos.x + half_w * 0.30, pos.y + half_h + 0.010, pos.z + 0.024),
+		r * 0.30, r * 0.52, Vector3.ZERO)
 	b.cylinder(Vector3(pos.x + half_w + 0.002, pos.y + 0.003, pos.z + 0.026),
-			0.007, 0.013, "steel", Vector3(0.0, 0.0, 90.0), 10)
+		0.007, 0.013, "steel", Vector3(0.0, 0.0, 90.0), 10)
+	b.cylinder(Vector3(pos.x - half_w - 0.002, pos.y + 0.003, pos.z + 0.026),
+		0.007, 0.013, "steel", Vector3(0.0, 0.0, 90.0), 10)
 
 	# 电池指示不再做在机身上（用户 m03592：更小、放进热像画面里）：
 	# 由 scope_lens.gdshader 画在镜内画面左下角，随画面一起被目镜框裁剪。
@@ -2008,47 +2073,125 @@ static func _add_scope_window(root: Node3D, lens_pos: Vector3, r: float,
 	root.add_child(lens)
 
 
-## 高倍镜：细长镜筒 + 物镜喇叭口 + 调倍率滚花环 + 橡胶眼罩 + 顶/侧调节塔。
-## 比例按真实战术镜来：镜筒半径比镜片半径细，物镜比筒身粗，目镜段最粗；
-## 4 倍 24cm、8 倍 32cm，越长越像高倍镜，也不再是之前那个"短罐头"。
+## 高倍镜：粗壮镜筒 + 大口径物镜喇叭口 + 遮光罩 + 调倍率滚花环 + 橡胶眼罩 +
+## 三座调节塔 + 带耳镜环。
+##
+## 4 倍镜长 30cm、8 倍镜长 40cm（旧版 24/32cm），筒身外径约 55mm（旧版 42mm），
+## 物镜口径约 77mm（旧版 64mm）。比例按真实战术镜来：镜筒比镜片粗，
+## 物镜比筒身粗，倍率环是全镜最粗的一段。
+##
+## **目镜端（金属目镜筒 + 橡胶眼罩 + 镜片）保持旧版尺寸**：开镜时正对眼睛的就是
+## 那一圈，它是取景画面的边框，边框一粗镜内画面就被挤小；镜片半径还牵着 HUD
+## 分划的落点（hud.gd 用镜片投影半径算 mil 刻度），动了要连 HUD 一起改。
 static func _scope(b: Batch, root: Node3D, pos: Vector3, r: float, zoom: float) -> void:
-	var length: float = 0.24 if zoom <= 4.5 else 0.32
-	var tube_r: float = r * 0.80
-	var bell_len: float = 0.055
-	var bell_r: float = r * 1.24
+	var length: float = 0.30 if zoom <= 4.5 else 0.40
+	var tube_r: float = r * 1.06
+	var bell_len: float = 0.080
+	var bell_r: float = r * 1.48
+	var hood_r: float = bell_r + 0.005
+	var eye_r: float = r * 0.98
+	var eye_cup_r: float = r * 1.06
 	var front_z: float = pos.z - length * 0.5
 	var rear_z: float = pos.z + length * 0.5
-	# 两圈镜环把镜筒架在导轨上，间距按真实镜环位置分（前后各 24% 处）。
-	_rail_mount(b, Vector3(pos.x, pos.y, pos.z - length * 0.24), tube_r, 0.024)
-	_rail_mount(b, Vector3(pos.x, pos.y, pos.z + length * 0.24), tube_r, 0.024)
+
+	# 两圈带耳镜环把镜筒架在导轨上（间距按真实镜环位置：前后各 26%）。
+	_rail_mount(b, Vector3(pos.x, pos.y, pos.z - length * 0.26), tube_r, 0.026)
+	_rail_mount(b, Vector3(pos.x, pos.y, pos.z + length * 0.26), tube_r, 0.026)
+	_scope_ring(b, Vector3(pos.x, pos.y, pos.z - length * 0.26), tube_r, r)
+	_scope_ring(b, Vector3(pos.x, pos.y, pos.z + length * 0.26), tube_r, r)
 
 	# 镜筒本体：空心管，从目镜端能直接看穿到物镜。
-	_tube(b, pos, tube_r, length)
-	# 物镜端：喇叭口从筒身扩到 bell_r，端面一圈金属环，里面嵌物镜玻璃。
-	_tube(b, Vector3(pos.x, pos.y, front_z + bell_len * 0.5 + 0.006), bell_r, bell_len)
-	_ring(b, Vector3(pos.x, pos.y, front_z + 0.004), bell_r, 0.006)
-	_round_glass(root, Vector3(pos.x, pos.y, front_z + 0.010), bell_r * 0.92, "scope_glass")
+	_tube(b, pos, tube_r, length, "steel", 16)
+	# 筒身防滑棱：四条绕轴分布，镜筒不再是一根光管。
+	for i in 4:
+		var ang: float = TAU * float(i) / 4.0 + PI * 0.25
+		b.box(pos + Vector3(cos(ang), sin(ang), 0.0) * (tube_r + 0.0015),
+			Vector3(0.0032, 0.0032, length * 0.50), "steel",
+			Vector3(0.0, 0.0, rad_to_deg(ang)), 0.0008)
 
-	# 目镜段：调倍率滚花环（12 条棱）+ 金属目镜筒 + 橡胶眼罩。
-	var mag_z: float = rear_z - 0.058
-	_ring(b, Vector3(pos.x, pos.y, mag_z), tube_r + 0.006, 0.034)
+	# 物镜：喇叭口从筒身扩到 bell_r，外面再套一圈遮光罩。
+	_cone_tube(b, Vector3(pos.x, pos.y, front_z + bell_len * 0.5), bell_r, tube_r, bell_len, "steel", 16)
+	_tube(b, Vector3(pos.x, pos.y, front_z + 0.008), hood_r, 0.014, "steel", 16)
+	_ring(b, Vector3(pos.x, pos.y, front_z + 0.016), bell_r + 0.0015, 0.005)
+	# 物镜玻璃 + 后面一片深色挡片：没有挡片，从枪口方向能一眼看穿整根镜筒。
+	b.cylinder(Vector3(pos.x, pos.y, front_z + 0.010), bell_r * 0.86, 0.002, "port",
+		Vector3(90.0, 0.0, 0.0), 14, true, true)
+	_round_glass(root, Vector3(pos.x, pos.y, front_z + 0.012), bell_r * 0.86, "scope_glass")
+
+	# 目镜段：金属目镜筒 + 橡胶眼罩（尺寸沿用旧版，见上面那段说明）。
+	_tube(b, Vector3(pos.x, pos.y, rear_z - 0.018), eye_r, 0.034, "steel", 16)
+	_tube(b, Vector3(pos.x, pos.y, rear_z - 0.002), eye_cup_r, 0.022, "rubber", 16)
+	# 目镜端面：一圈实心橡胶唇。少了它，筒口正对眼睛时只剩一张没有厚度的纸。
+	_ring(b, Vector3(pos.x, pos.y, rear_z + 0.009), eye_cup_r, 0.007)
+
+	# 调倍率滚花环 + 12 条棱。棱压在环的外圆上：压在环里面的话全被埋住，
+	# 看上去还是一根光滑的管子（旧版就是这样，12 条棱一条都看不见）。
+	var mag_z: float = rear_z - length * 0.20
+	_ring(b, Vector3(pos.x, pos.y, mag_z), tube_r + 0.006, 0.024)
 	for i in 12:
 		var ang: float = TAU * float(i) / 12.0
-		b.box(Vector3(pos.x + cos(ang) * (tube_r + 0.011), pos.y + sin(ang) * (tube_r + 0.011), mag_z),
-				Vector3(0.005, 0.005, 0.030), "steel", Vector3(0.0, 0.0, rad_to_deg(ang)), 0.0)
-	_tube(b, Vector3(pos.x, pos.y, rear_z - 0.016), r * 0.98, 0.032)
-	_tube(b, Vector3(pos.x, pos.y, rear_z - 0.002), r * 1.06, 0.022, "rubber")
+		b.box(Vector3(pos.x + cos(ang) * (tube_r + 0.0185),
+			pos.y + sin(ang) * (tube_r + 0.0185), mag_z),
+			Vector3(0.005, 0.005, 0.026), "steel", Vector3(0.0, 0.0, rad_to_deg(ang)), 0.0)
 
-	# 顶部弹道塔 + 两侧风偏/视差塔，根部插进镜筒。
-	b.cylinder(Vector3(pos.x, pos.y + tube_r + 0.004, pos.z + 0.030), 0.009, 0.020,
-			"steel", Vector3.ZERO, 12)
-	b.cylinder(Vector3(pos.x + tube_r + 0.003, pos.y, pos.z + 0.030), 0.008, 0.018,
-			"steel", Vector3(0.0, 0.0, 90.0), 12)
-	b.cylinder(Vector3(pos.x - tube_r - 0.003, pos.y, pos.z + 0.030), 0.008, 0.018,
-			"steel", Vector3(0.0, 0.0, 90.0), 12)
+	# 顶部弹道塔 + 两侧风偏/视差塔：塔身带滚花盖，不再是一根光圆柱。
+	var t_z: float = pos.z + length * 0.10
+	_turret(b, Vector3(pos.x, pos.y + tube_r + 0.008, t_z), r * 0.40, r * 0.80, Vector3.ZERO)
+	_turret(b, Vector3(pos.x + tube_r + 0.006, pos.y, t_z), r * 0.32, r * 0.62, Vector3(0.0, 0.0, 90.0))
+	_turret(b, Vector3(pos.x - tube_r - 0.006, pos.y, t_z), r * 0.32, r * 0.62, Vector3(0.0, 0.0, 90.0))
 
 	# 镜片贴在橡胶眼罩外端面：相机贴近时先看到镜片，不会穿过眼罩看到镜筒内壁。
 	_add_scope_window(root, Vector3(pos.x, pos.y, rear_z + 0.024), r * 0.92, true)
+
+
+## 带耳镜环：抱住镜筒的两道金属箍 + 两侧吊耳 + 顶面压紧螺钉。
+## 箍只能用空心环（torus），不能用实心圆柱：实心圆柱的端面正好挡在光路上，
+## 开镜时镜内会黑掉一块。镜环的存在也让"镜筒压在导轨上"这件事画出来，
+## 少了它镜筒就是一根浮在导轨上方的管子。
+static func _scope_ring(b: Batch, pos: Vector3, tube_r: float, r: float) -> void:
+	_ring(b, pos + Vector3(0.0, 0.0, -0.007), tube_r + 0.0045, 0.009)
+	_ring(b, pos + Vector3(0.0, 0.0, 0.007), tube_r + 0.0045, 0.009)
+	# 两侧吊耳：从箍上落到导轨那一层
+	b.box(Vector3(pos.x, pos.y - tube_r - 0.011, pos.z),
+		Vector3(r * 0.30, 0.024, 0.016), "steel", Vector3.ZERO, 0.0012)
+	# 顶面压紧螺钉
+	b.cylinder(Vector3(pos.x, pos.y + tube_r + 0.008, pos.z),
+		r * 0.22, r * 0.26, "steel", Vector3.ZERO, 8)
+
+
+## 调节塔：塔身 + 滚花盖 + 顶面一颗小螺钉。
+## 盖沿塔的轴线摆，所以侧面塔（绕 Z 转 90°）的盖也长在侧面，不会歪。
+static func _turret(b: Batch, pos: Vector3, radius: float, height: float,
+		rot_deg: Vector3) -> void:
+	var rad := Vector3(deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z))
+	var axis: Vector3 = Basis.from_euler(rad) * Vector3(0.0, 1.0, 0.0)
+	b.cylinder(pos, radius, height, "steel", rot_deg, 12)
+	# 盖：比塔身粗一圈的短圆柱，模拟滚花旋钮。
+	b.cylinder(pos + axis * (height * 0.46), radius * 1.18, height * 0.20, "steel", rot_deg, 12)
+	# 顶面小螺钉（深色）
+	b.cylinder(pos + axis * (height * 0.58), radius * 0.45, height * 0.08, "port", rot_deg, 8)
+
+
+## 空心截锥（喇叭口）：r0 在 -Z 端、r1 在 +Z 端，两端不封口。
+## 镜筒接物镜那一段渐扩的锥面用两个同心圆柱拼不出来：拼出来是一圈台阶，
+## 看着像两个零件怼在一起，而不是一根连续的镜子。
+static func _cone_tube(b: Batch, pos: Vector3, r0: float, r1: float,
+		length: float, mat_name: String, segments := 16) -> void:
+	var hz: float = length * 0.5
+	var slope: float = clampf((r1 - r0) / maxf(length, 0.0001), -1.0, 1.0)
+	for i in segments:
+		var a0: float = TAU * float(i) / float(segments)
+		var a1: float = TAU * float(i + 1) / float(segments)
+		var c0 := Vector3(cos(a0), sin(a0), 0.0)
+		var c1 := Vector3(cos(a1), sin(a1), 0.0)
+		var p0: Vector3 = pos + Vector3(c0.x * r0, c0.y * r0, -hz)
+		var p1: Vector3 = pos + Vector3(c1.x * r1, c1.y * r1, -hz)
+		var p2: Vector3 = pos + Vector3(c1.x * r1, c1.y * r1, hz)
+		var p3: Vector3 = pos + Vector3(c0.x * r0, c0.y * r0, hz)
+		var n0: Vector3 = (c0 + Vector3(0.0, 0.0, slope)).normalized()
+		var n1: Vector3 = (c1 + Vector3(0.0, 0.0, slope)).normalized()
+		b.triangle(mat_name, p0, p1, p2, n0, n1, n1, Transform3D.IDENTITY)
+		b.triangle(mat_name, p0, p2, p3, n0, n1, n0, Transform3D.IDENTITY)
 
 
 ## 镜座：从机匣一路托到镜筒下方。顶端顶住镜筒外缘，底端伸进机匣，不会悬空。
@@ -2250,14 +2393,14 @@ static func _mat(name: String) -> StandardMaterial3D:
 		"glass":
 			# 微型红点镜片：m03235 已经调过一轮，这次再要"极高"透明——
 			# alpha 0.055→0.018，只留一层极淡的冷反光，开镜时几乎看不见膜。
-			m.albedo_color = Color(0.52, 0.60, 0.68, 0.012)
+			m.albedo_color = Color(0.56, 0.58, 0.60, 0.012)
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.metallic = 0.1
 			m.roughness = 0.04
 		"tube_glass":
 			# 筒式红点玻璃：中等透明——0.12→0.055，比微型红点更实一点，
 			# 筒内还能看出玻璃边界，但不至于把目标压暗。
-			m.albedo_color = Color(0.35, 0.55, 0.7, 0.026)
+			m.albedo_color = Color(0.52, 0.56, 0.60, 0.026)
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.metallic = 0.2
 			m.roughness = 0.05
@@ -2269,7 +2412,7 @@ static func _mat(name: String) -> StandardMaterial3D:
 			m.metallic = 0.55
 			m.roughness = 0.04
 		"scope_glass":
-			m.albedo_color = Color(0.25, 0.4, 0.55, 0.35)
+			m.albedo_color = Color(0.30, 0.33, 0.37, 0.35)
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.metallic = 0.4
 			m.roughness = 0.02

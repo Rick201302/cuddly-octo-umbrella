@@ -467,10 +467,10 @@ const SPEED_PENALTY_PER_KG := 0.005
 const SPRINT_PENALTY_PER_KG := 0.008
 ## 体力（大头）：冲刺每秒多掉 6%，站定回复慢 1.8%，超过 6kg 走路还会持续流失。
 ## 回复系数比冲刺缓和：装备再重也得回得动气，否则只能站着喘。
-const STAMINA_DRAIN_PER_KG := 0.06
-const STAMINA_REGEN_PENALTY_PER_KG := 0.018
+const STAMINA_DRAIN_PER_KG := 0.045
+const STAMINA_REGEN_PENALTY_PER_KG := 0.014
 ## 体力上限（中头）：每超出基准 1kg 压 0.8%，最多压到 62%。
-const STAMINA_CAP_PENALTY_PER_KG := 0.008
+const STAMINA_CAP_PENALTY_PER_KG := 0.006
 ## 枪械额外压体力回复：超过 1kg 的部分每公斤再慢 1.5%，
 ## 背着 8kg 机枪站定回体力比轻装慢一成多，换枪能感觉到但不至于回不上气。
 const WEAPON_REGEN_FREE_KG := 1.0
@@ -480,7 +480,7 @@ const WALK_DRAIN_FREE_KG := 6.0
 const WALK_DRAIN_PER_KG := 0.010
 const MIN_EQUIP_SPEED := 0.70
 const MIN_EQUIP_SPRINT := 0.62
-const MAX_STAMINA_DRAIN := 2.2
+const MAX_STAMINA_DRAIN := 1.8
 const MIN_STAMINA_REGEN := 0.58
 const MIN_STAMINA_CAP := 0.68
 ## 人机功效惩罚：武器自身的 ergonomics 决定抬手快慢，携带物再从这个基础值上往下扣。

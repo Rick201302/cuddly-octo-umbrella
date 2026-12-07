@@ -81,8 +81,9 @@ func _apply_vsync() -> void:
 		Engine.max_fps = 0
 	else:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-		# 关 vsync 后限个上限，避免笔记本空转发热把 GPU 降频（降频反而更卡）。
-		Engine.max_fps = 62
+		# 关 vsync 后按玩家的「帧率上限」跑（默认无上限）。限帧是为了
+		# 避免笔记本空转发热把 GPU 降频——降频反而更卡，交给玩家自己选。
+		Engine.max_fps = GameState.fps_cap_value()
 
 
 ## 开关在局外定：部署台「任务」页的「场景灯光」选项写 GameState.lights_enabled。

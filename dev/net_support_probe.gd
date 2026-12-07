@@ -77,8 +77,14 @@ func _run_host() -> void:
 
 	# 2) 侦察：主机算名单并广播，客户端应挂到同样 3 个人身上。
 	Support.request_support("drone", Vector3(0.0, 0.0, 0.0), true)
-	await get_tree().create_timer(Support.DRONE_DELAY + 2.0).timeout
-	print("PROBE[host]: 侦察亮标=%d" % Support.drone_marks)
+	# 侦察圈要等进场(DRONE_FLY_IN=6s) + 转正(1.4s) 才开始生效，
+	# 原来只等 DELAY+2 秒，采样时窗口还没开，必然读到 0。
+	var waited := 0.0
+	while waited < 25.0 and Support.drone_marks == 0:
+		await get_tree().create_timer(0.5).timeout
+		waited += 0.5
+	await get_tree().create_timer(1.5).timeout
+	print("PROBE[host]: 侦察亮标=%d（等了 %.1fs）" % [Support.drone_marks, waited])
 	# 留时间让客户端把结论打完。
 	await get_tree().create_timer(6.0).timeout
 
@@ -110,7 +116,11 @@ func _run_client() -> void:
 	print("PROBE[client]: 导弹模型=%d 本机引爆计数=%d（期望 1 / 0）" % [
 		missile_seen, Support.strike_count - own_before])
 
-	# 等主机的侦察广播进来（前摇 2 秒 + 首轮扫描 0.6 秒）。
-	await get_tree().create_timer(6.0).timeout
-	print("PROBE[client]: 侦察亮标=%d 本机引爆计数=%d（期望 3 / 0）" % [
-		Support.drone_marks, Support.strike_count - own_before])
+	# 主机的侦察圈要等进场 6 秒 + 转正 1.4 秒才生效，客户端只等固定 6 秒会采到 0。
+	var waited := 0.0
+	while waited < 25.0 and Support.drone_marks == 0:
+		await get_tree().create_timer(0.5).timeout
+		waited += 0.5
+	await get_tree().create_timer(1.5).timeout
+	print("PROBE[client]: 侦察亮标=%d 本机引爆计数=%d（期望 3 / 0，等了 %.1fs）" % [
+		Support.drone_marks, Support.strike_count - own_before, waited])

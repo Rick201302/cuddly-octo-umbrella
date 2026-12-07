@@ -411,6 +411,15 @@ func _explode() -> void:
 	if _exploded:
 		return
 	_exploded = true
+	GamepadSupport.pulse(_blast_rumble_kind())
+
+
+## 爆炸震动按距离衰减：脚边一发是重振，隔条街只剩轻微抖动。
+func _blast_rumble_kind() -> String:
+	var body := get_tree().get_first_node_in_group("player") as Node3D
+	if body != null and body.global_position.distance_to(global_position) > 18.0:
+		return "explosion_far"
+	return "explosion"
 
 	match kind:
 		"smoke":
@@ -469,6 +478,10 @@ func _apply_blast(node) -> void:
 	# 不管有没有打穿，近处的人都会被震住：玩家和 AI 一样吃压制。
 	if node.has_method("add_suppression"):
 		node.add_suppression(55.0 * falloff, global_position)
+	# 掉落物、探针假人、支援标记这些也在组里但没有 take_damage，
+	# 直接调用会抛 "Nonexistent function 'take_damage' in base 'Node3D'"。
+	if not node.has_method("take_damage"):
+		return
 	node.take_damage(dmg)
 
 

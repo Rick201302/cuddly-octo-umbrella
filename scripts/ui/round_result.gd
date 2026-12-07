@@ -608,7 +608,11 @@ func _add_weapon_block(parent: VBoxContainer, slot_key: String) -> void:
 	weapon_opt.set_item_metadata(0, "")
 	var selected := 0
 	var group := "large" if slot_key != "sidearm" else "sidearm"
+	# PVP 预设没放行的枪不给选：主机那边也会丢掉整份非法配装，不如这里就不列出。
+	var slot_allowed := GameState.match_slot_allowed(slot_key)
 	for def: WeaponDef in WeaponDefs.by_slot(group):
+		if not slot_allowed or not GameState.match_weapon_allowed(def.id):
+			continue
 		if not GameState.weapon_available(def.id):
 			continue
 		weapon_opt.add_item(def.display_name)

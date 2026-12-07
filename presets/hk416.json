@@ -1,0 +1,164 @@
+{
+  "presets": [
+    {
+      "name": "HK416 战斗",
+      "weapons": {
+        "large1": "hk416",
+        "large2": "m4s90",
+        "sidearm": "p320"
+      },
+      "ammo": {
+        "large1": {
+          "type": "ammo_556_m855a1",
+          "magazines": 6,
+          "loose": 120
+        },
+        "large2": {
+          "type": "ammo_12ga_buck",
+          "magazines": 4,
+          "loose": 40
+        },
+        "sidearm": {
+          "type": "ammo_9mm_pp",
+          "magazines": 3,
+          "loose": 34
+        }
+      },
+      "throwables": {
+        "grenade": 2,
+        "impact": 2,
+        "smoke": 2,
+        "flash": 2
+      },
+      "medical": {
+        "medkit": 2,
+        "bandage": 4,
+        "hemostatic": 4,
+        "tourniquet": 2,
+        "bloodbag": 1,
+        "splint": 2,
+        "painkiller": 3,
+        "morphine": 2,
+        "adrenaline": 2,
+        "energy_drink": 2,
+        "defibrillator": 1
+      },
+      "carrier_id": "carrier_assault",
+      "plate_material": "ceramic",
+      "plate_level": 4,
+      "plate_parts": [
+        "chest",
+        "chest",
+        "abdomen",
+        "back",
+        "back"
+      ],
+      "helmet_id": "helmet_fast",
+      "mask_id": "mask_rys",
+      "headset_id": "headset_comtac",
+      "rig_id": "rig_heavy",
+      "attachments": {
+        "hk416": {
+          "muzzle": "muzzle_brake",
+          "grip": "vertical",
+          "mag": "extended",
+          "stock": "heavy",
+          "optic": "flip_1_3",
+          "light": "laser_red",
+          "barrel": "barrel_long"
+        },
+        "m4s90": {
+          "muzzle": "flash_hider",
+          "stock": "standard",
+          "optic": "reddot_micro",
+          "light": "light_tac",
+          "barrel": "barrel_std"
+        },
+        "p320": {
+          "mag": "standard",
+          "optic": "reddot_micro"
+        }
+      },
+      "carried_optics": [
+        "holo_sq"
+      ],
+      "device": "nvg_standard",
+      "support_carry_by_type": {
+        "marker_smoke": 2,
+        "marker_supply": 2,
+        "marker_ir": 1
+      },
+      "equipment": "",
+      "deployable": "",
+      "carried_deployables": [],
+      "carry_deployables": false
+    },
+    {
+      "name": "HK416 机动",
+      "weapons": {
+        "large1": "hk416",
+        "large2": "",
+        "sidearm": "p320"
+      },
+      "ammo": {
+        "large1": {
+          "type": "ammo_556_m855",
+          "magazines": 4,
+          "loose": 60
+        },
+        "sidearm": {
+          "type": "ammo_9mm_pp",
+          "magazines": 3,
+          "loose": 34
+        }
+      },
+      "throwables": {
+        "smoke": 2,
+        "flash": 1
+      },
+      "medical": {
+        "medkit": 1,
+        "bandage": 3,
+        "hemostatic": 2,
+        "splint": 1,
+        "painkiller": 2,
+        "energy_drink": 3
+      },
+      "carrier_id": "carrier_light",
+      "plate_material": "pe",
+      "plate_level": 3,
+      "plate_parts": [
+        "chest",
+        "back"
+      ],
+      "helmet_id": "helmet_fast",
+      "mask_id": "mask_none",
+      "headset_id": "headset_comtac",
+      "rig_id": "rig_light",
+      "attachments": {
+        "hk416": {
+          "muzzle": "comp_light",
+          "grip": "grip_handstop",
+          "mag": "quick",
+          "stock": "stock_carbon",
+          "optic": "reddot_micro",
+          "light": "laser_red",
+          "barrel": "barrel_short"
+        },
+        "p320": {
+          "mag": "standard",
+          "optic": "reddot_micro"
+        }
+      },
+      "carried_optics": [],
+      "device": "nvg_standard",
+      "support_carry_by_type": {
+        "marker_smoke": 1
+      },
+      "equipment": "",
+      "deployable": "",
+      "carried_deployables": [],
+      "carry_deployables": false
+    }
+  ]
+}

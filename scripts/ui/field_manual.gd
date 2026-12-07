@@ -477,8 +477,10 @@ func _add_weapons() -> void:
 			specs.append(["弹丸数", "%d 颗/发" % w.pellets])
 		if w.shell_reload:
 			specs.append(["装填", "逐发压弹"])
-		var desc := "%s 口径的%s，%d 发弹匣，理论射速 %d 发/分，有效射程 %d 米。" % [
-			w.caliber, WeaponDefs.slot_label(w.slot), w.mag_size, rpm, range_m]
+		var desc: String = WeaponLore.text(w.id)
+		if desc == "":
+			desc = "%s 口径的%s，%d 发弹匣，理论射速 %d 发/分，有效射程 %d 米。" % [
+				w.caliber, WeaponDefs.slot_label(w.slot), w.mag_size, rpm, range_m]
 		_add_entry("weapon", w.display_name, w.caliber, desc, specs,
 				"%s %s %s" % [w.id, w.caliber_id, w.ammo_id])
 

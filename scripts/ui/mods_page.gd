@@ -17,9 +17,11 @@ extends Control
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const LoadoutWorkshopScript := preload("res://scripts/ui/loadout_workshop.gd")
+const MatchPresetWorkshopScript := preload("res://scripts/ui/match_preset_workshop.gd")
 
 const MODS_DIR := "user://mods"
 const LOADOUT_DIR := "user://mods/loadouts"
+const MATCH_PRESET_DIR := "user://mods/match_presets"
 const SAVE_DIR := "user://"
 
 const COLOR_BG := Color(0.02, 0.03, 0.04, 1.0)
@@ -29,6 +31,8 @@ var _status: Label
 var _list_box: VBoxContainer
 # 二级页「制作配装」：第一次点开才创建，返回时只隐藏不销毁（再做一次不用重建）。
 var _workshop: Control
+# 二级页「制作模式」：同上，编对局规则（武器/槽位/携带物白名单）。
+var _match_workshop: Control
 
 
 ## 大厅把「返回主页」的回调交进来：模组页不认识大厅的页面表。
@@ -53,6 +57,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		# 二级页开着时先退回模组页，别一下跳回主菜单。
 		if _workshop != null and _workshop.visible:
 			_hide_workshop()
+			return
+		if _match_workshop != null and _match_workshop.visible:
+			_hide_match_workshop()
 			return
 		_request_back()
 
@@ -115,6 +122,7 @@ func _build_layout() -> void:
 	body.add_child(side)
 
 	side.add_child(_wide_button("制作配装", _open_workshop))
+	side.add_child(_wide_button("制作模式", _open_match_workshop))
 	side.add_child(_wide_button("打开文件夹", _open_mods_folder))
 	side.add_child(_wide_button("打开存档文件夹", _open_save_folder))
 	side.add_child(_wide_button("刷新列表", _refresh))
@@ -171,11 +179,27 @@ func _hide_workshop() -> void:
 		_workshop.visible = false
 
 
+## 「制作模式」：编一条对局预设（这一局允许带什么），导出成 .json。
+func _open_match_workshop() -> void:
+	if _match_workshop == null:
+		_match_workshop = MatchPresetWorkshopScript.new()
+		_match_workshop.setup(_hide_match_workshop)
+		add_child(_match_workshop)
+	_match_workshop.visible = true
+	_match_workshop.call("reload")
+
+
+func _hide_match_workshop() -> void:
+	if _match_workshop != null:
+		_match_workshop.visible = false
+
+
 # ---------------------------------------------------------------- 目录
 
 func _ensure_dirs() -> void:
 	DirAccess.make_dir_recursive_absolute(MODS_DIR)
 	DirAccess.make_dir_recursive_absolute(LOADOUT_DIR)
+	DirAccess.make_dir_recursive_absolute(MATCH_PRESET_DIR)
 
 
 func _open_mods_folder() -> void:

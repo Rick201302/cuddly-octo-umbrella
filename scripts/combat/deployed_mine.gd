@@ -98,6 +98,11 @@ func _find_trigger() -> Node3D:
 
 ## 引爆：先算伤害再自毁，触发即消耗。
 func _detonate() -> void:
+	var body := get_tree().get_first_node_in_group("player") as Node3D
+	if body != null and body.global_position.distance_to(global_position) > 18.0:
+		GamepadSupport.pulse("explosion_far")
+	else:
+		GamepadSupport.pulse("explosion")
 	var entry := GearDefs.def(def_id)
 	var radius := float(entry.get("blast_radius", 6.0))
 	var damage := float(entry.get("damage", 100.0))

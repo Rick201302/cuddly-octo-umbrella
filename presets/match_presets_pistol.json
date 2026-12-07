@@ -1,0 +1,40 @@
+{
+  "presets": [
+    {
+      "id": "pistol_only",
+      "name": "手枪对局·纯手枪",
+      "desc": "只能用手枪，三格只剩手枪位，护甲照常",
+      "weapons": [
+        "pistol",
+        "glock17",
+        "m1911",
+        "p320",
+        "deagle"
+      ],
+      "slots": [
+        "sidearm"
+      ],
+      "allow_gear": true,
+      "allow_throwables": true,
+      "allow_medical": true
+    },
+    {
+      "id": "knife_night",
+      "name": "轻装对局·只带手枪与手雷",
+      "desc": "手枪 + 投掷物，不带护甲头盔",
+      "weapons": [
+        "pistol",
+        "glock17",
+        "m1911",
+        "p320",
+        "deagle"
+      ],
+      "slots": [
+        "sidearm"
+      ],
+      "allow_gear": false,
+      "allow_throwables": true,
+      "allow_medical": true
+    }
+  ]
+}

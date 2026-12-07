@@ -33,18 +33,18 @@ const ATTACHMENTS := [
 		"desc": "美军制式鸟笼消焰器，把枪口焰压到原来的三成，夜里不容易暴露位置。"},
 	{"id": "compensator", "name": "SureFire SFMB 制退器", "slot": "muzzle", "price": 480,
 		"spread_mult": 0.88, "recoil_mult": 0.62, "flash_mult": 1.05, "noise_mult": 1.0,
-		"stamina_mult": 1.45,
+		"stamina_mult": 1.15, "ergo_penalty": 0.03,
 		"desc": "侧向导气制退器，后坐力压掉近四成，连发时枪口几乎不跳；代价是气体会往后喷，每发更费体力。"},
 	{"id": "suppressor", "name": "SureFire SOCOM 消音器", "slot": "muzzle", "price": 820,
 		"spread_mult": 0.94, "recoil_mult": 0.82, "flash_mult": 0.0, "noise_mult": 0.22,
 		"desc": "快拆式消音器，枪声降到底噪，枪口焰完全消失，后坐也顺带压了一截。"},
 	{"id": "comp_light", "name": "轻型补偿器", "slot": "muzzle", "price": 380,
 		"spread_mult": 0.95, "recoil_mult": 0.78, "flash_mult": 1.0, "noise_mult": 1.0,
-		"stamina_mult": 1.25,
+		"stamina_mult": 1.08, "ergo_penalty": 0.02,
 		"desc": "铝合金轻型补偿器，压枪口上跳，体力代价也最小。"},
 	{"id": "muzzle_brake", "name": "三室制退器", "slot": "muzzle", "price": 560,
 		"spread_mult": 1.02, "recoil_mult": 0.55, "flash_mult": 1.15, "noise_mult": 1.0,
-		"stamina_mult": 1.70,
+		"stamina_mult": 1.30, "ergo_penalty": 0.05,
 		"desc": "三腔制退，后坐压得最狠；代价是每发都要用身体扛住这股反冲，连射很快掉体力。"},
 	{"id": "muzzle_flash_hd", "name": "四叉消焰器", "slot": "muzzle", "price": 340,
 		"spread_mult": 1.0, "recoil_mult": 0.96, "flash_mult": 0.18, "noise_mult": 1.0,
@@ -107,16 +107,16 @@ const ATTACHMENTS := [
 		"mag_mult": 1.0,
 		"desc": "原厂弹匣，容量按枪械出厂规格。"},
 	{"id": "quick", "name": "Magpul PMAG 20 快拔弹匣", "slot": "mag", "price": 460,
-		"mag_mult": 0.67, "reload_mult": 0.75,
+		"mag_mult": 0.67, "reload_mult": 0.75, "ergo_penalty": 0.02,
 		"desc": "20 发短弹匣，换弹时间缩短 25%。"},
 	{"id": "extended", "name": "SureFire MAG5 35 发扩容弹匣", "slot": "mag", "price": 520,
-		"mag_mult": 1.17, "reload_mult": 1.08,
+		"mag_mult": 1.17, "reload_mult": 1.08, "ergo_penalty": 0.06,
 		"desc": "35 发扩容弹匣，比标准匣更长，换弹略慢。"},
 	{"id": "drum_45", "name": "X-Products X-15 小型弹鼓", "slot": "mag", "price": 760,
-		"mag_mult": 1.5, "reload_mult": 1.15,
+		"mag_mult": 1.5, "reload_mult": 1.15, "ergo_penalty": 0.09,
 		"desc": "45 发小型弹鼓，容量更大，换弹明显变慢。"},
 	{"id": "drum_60", "name": "Magpul D-60 弹鼓", "slot": "mag", "price": 980,
-		"mag_mult": 2.0, "reload_mult": 1.25,
+		"mag_mult": 2.0, "reload_mult": 1.25, "ergo_penalty": 0.12,
 		"desc": "60 发弹鼓，容量翻倍，重量与换弹速度代价最大。"},
 
 	# ---- 枪托（stamina_mult 影响每发子弹的体力消耗） ----
@@ -124,13 +124,13 @@ const ATTACHMENTS := [
 		"recoil_mult": 1.0, "ads_speed_mult": 1.0, "stamina_mult": 1.0,
 		"desc": "原厂枪托。"},
 	{"id": "light", "name": "Magpul CTR 轻型枪托", "slot": "stock", "price": 300,
-		"recoil_mult": 1.08, "ads_speed_mult": 1.15, "stamina_mult": 1.12,
+		"recoil_mult": 1.08, "ads_speed_mult": 1.15, "stamina_mult": 1.06, "ergo_penalty": 0.02,
 		"desc": "骨架化枪托，举镜更快，代价是后坐和体力消耗都略增。"},
 	{"id": "heavy", "name": "Magpul UBR 重型枪托", "slot": "stock", "price": 380,
 		"recoil_mult": 0.82, "ads_speed_mult": 0.88, "stamina_mult": 0.72,
 		"desc": "配重枪托，后坐更小、每发消耗的体力也更少，但举镜变慢。"},
 	{"id": "stock_carbon", "name": "碳纤维轻型枪托", "slot": "stock", "price": 420,
-		"recoil_mult": 1.05, "ads_speed_mult": 1.22, "stamina_mult": 1.08,
+		"recoil_mult": 1.05, "ads_speed_mult": 1.22, "stamina_mult": 1.04, "ergo_penalty": 0.03,
 		"desc": "碳纤维骨架枪托，举镜最快，后坐与体力消耗略增。"},
 	{"id": "stock_precision", "name": "精确射手枪托", "slot": "stock", "price": 480,
 		"recoil_mult": 0.86, "ads_speed_mult": 0.92, "stamina_mult": 0.85,
@@ -159,15 +159,15 @@ const ATTACHMENTS := [
 		"spread_hip_mult": 0.75,
 		"desc": "红外激光，肉眼不可见但对 AI 无效果（本作只做腰射加成）。"},
 
-	# ---- 枪管（改伤害与散布，举镜速度交给武器系统以后处理） ----
+	# ---- 枪管（小幅改伤害与散布，举镜速度交给武器系统处理） ----
 	{"id": "barrel_std", "name": "标准枪管", "slot": "barrel", "price": 0,
 		"damage_mult": 1.0, "spread_mult": 1.0,
 		"desc": "原厂枪管。"},
 	{"id": "barrel_long", "name": "加长枪管", "slot": "barrel", "price": 560,
-		"damage_mult": 1.08, "spread_mult": 0.9,
+		"damage_mult": 1.05, "spread_mult": 0.9,
 		"desc": "更长枪管，伤害与精度小幅提升，但举镜变慢。"},
 	{"id": "barrel_short", "name": "短枪管", "slot": "barrel", "price": 420,
-		"damage_mult": 0.94, "spread_mult": 1.12,
+		"damage_mult": 0.97, "spread_mult": 1.12,
 		"desc": "短枪管，机动性更好但精度下降。"},
 ]
 
@@ -223,13 +223,23 @@ static func optics() -> Array[Dictionary]:
 ## 某件配件能否装到指定枪上。部署台、背包与 GameState 共用这一条规则，
 ## 避免 UI 里能点、实际装不上，或旧存档把不合规配件塞进枪里。
 ## 未收录的 weapon_id 返回 true，保持旧调用方（配装预设/联机）不因缺数据被卡死。
+## 手枪可用的瞄具白名单：4x/6x/棱镜/热像/组合镜一律拒绝。
+const PISTOL_OPTICS := ["iron_pistol", "iron_ar", "iron_ak", "reddot_micro"]
+
+
 static func attachment_allowed(aid: String, weapon_id: String, slot := "") -> bool:
 	var a := attachment_in_slot(slot, aid) if slot != "" else attachment(aid)
 	if a.is_empty():
 		return false
 	var resolved_slot := String(a.get("slot", ""))
-	# 瞄具/激光/手电/枪管不做枪型限制：有对应槽位的枪都能装。
-	if resolved_slot in ["optic", "light", "barrel"]:
+	# 手枪只认机瞄与微型红点：4x/6x/棱镜/热成像/组合镜都装不上。
+	if resolved_slot == "optic":
+		var optic_def: WeaponDef = WeaponDefs.by_id(weapon_id)
+		if optic_def != null and optic_def.slot == "sidearm":
+			return aid in PISTOL_OPTICS
+		return true
+	# 激光/手电/枪管不做枪型限制：有对应槽位的枪都能装。
+	if resolved_slot in ["light", "barrel"]:
 		return true
 	# 原厂默认件只是“卸下/保持原状”，除 mag 外都允许，避免手枪连“无握把”都选不了。
 	if resolved_slot != "mag" and aid == default_attachment(resolved_slot):

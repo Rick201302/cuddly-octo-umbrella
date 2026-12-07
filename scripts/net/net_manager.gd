@@ -38,6 +38,8 @@ signal heli_state(pos: Vector3, yaw: float)
 signal match_started
 ## 房间成员显示名变了（有人改名或新人报到）。大厅与队友头顶标签据此刷新。
 signal names_changed
+## PVP 预设规则变了：部署台据此重建武器列表并裁剪已选配装。
+signal rules_changed
 
 const PORT := 7777
 const MAX_PLAYERS := 4
@@ -76,6 +78,9 @@ var world_respawn := 5.0
 var scores: Dictionary = {}
 ## 目标胜场：主机在部署台确定，_sync_world 与 broadcast_win_target 下发给客户端。
 var world_target_wins := 3
+## PVP 预设模式的规则（见 scripts/game/match_presets.gd）。只在 game_mode == "pvp" 时
+## 有内容；合作与死亡竞赛始终是空字典，校验方按"空 = 不限制"处理。
+var world_rules: Dictionary = {}
 ## 最后一次造成伤害的来源（助攻候选）；last_attacker_id 是击杀归属。
 var last_attacker_prev_id := 0
 ## 最近一次小局包（begin/result），后加入或晚部署的客户端请求补发。
@@ -134,6 +139,10 @@ func host(port: int = PORT, mode: String = "coop") -> Error:
 	world_win_gap = GameState.win_kill_gap
 	world_respawn = GameState.respawn_time
 	world_target_wins = clampi(GameState.match_target_wins, 1, 99)
+	# PVP 预设由主机在部署台重新选；上一场留下的规则不能带进新房间。
+	world_rules.clear()
+	if game_mode == "pvp":
+		GameState.set_match_rules({})
 	scores = {1: _blank_score()}
 	player_slot = 0
 	round_state_kind = ""
@@ -180,11 +189,20 @@ func leave() -> void:
 	peer_names.clear()
 	player_slot = 0
 	game_mode = "coop"
+	world_rules.clear()
+	GameState.set_match_rules({})
 
 
 func online() -> bool:
 	var peer := multiplayer.multiplayer_peer
-	return peer != null and not (peer is OfflineMultiplayerPeer)
+	if peer == null or peer is OfflineMultiplayerPeer:
+		return false
+	# 客户端只认"已连上"：ENet 刚挂上 peer 时状态还是 CONNECTING，
+	# 这时候发 rpc 会报 "Trying to call an RPC via a multiplayer peer which is not connected"，
+	# 名字/准备状态就会丢一次（房间页于是显示"玩家 N"、准备名单为空）。
+	if multiplayer.is_server():
+		return true
+	return peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
 
 
 func is_client() -> bool:
@@ -200,7 +218,7 @@ func local_id() -> int:
 func _sync_world(seed_value: int, faction: String, slot: int, mode: String,
 		night := false, map_size := "medium", enemy_count := -1,
 		win_gap := 10, respawn := 5.0, time_mode := "day", map_id := "ruined",
-		win_target := 3) -> void:
+		win_target := 3, rules := {}) -> void:
 	world_seed = seed_value
 	world_faction = faction
 	player_slot = clampi(slot, 0, MAX_PLAYERS - 1)
@@ -216,6 +234,9 @@ func _sync_world(seed_value: int, faction: String, slot: int, mode: String,
 	world_target_wins = clampi(win_target, 1, 99)
 	# 客户端只读：目标胜场由主机下发，UI 不允许本地改。
 	GameState.match_target_wins = world_target_wins
+	# PVP 预设规则同理：客户端只跟随，部署台里的选择按钮对客户端只读。
+	world_rules = rules.duplicate(true) if typeof(rules) == TYPE_DICTIONARY else {}
+	GameState.set_match_rules(world_rules)
 	seed_ready.emit()
 
 
@@ -248,6 +269,22 @@ func broadcast_world_time(mode: String, night: bool) -> void:
 	world_night = night
 	if online() and multiplayer.is_server():
 		_recv_world_time.rpc(mode, night)
+
+
+## 主机在部署台改 PVP 预设：立刻下发，客户端照着裁剪自己的配装与武器列表。
+@rpc("authority", "call_remote", "reliable")
+func _recv_world_rules(rules: Dictionary) -> void:
+	world_rules = rules.duplicate(true)
+	GameState.set_match_rules(world_rules)
+	rules_changed.emit()
+
+
+func broadcast_world_rules(rules: Dictionary) -> void:
+	world_rules = rules.duplicate(true)
+	GameState.set_match_rules(world_rules)
+	if online() and multiplayer.is_server():
+		_recv_world_rules.rpc(rules)
+	rules_changed.emit()
 
 
 ## 昼夜切换过渡：主机负责计时，到点通知所有端一起黑屏换时段。
@@ -297,6 +334,53 @@ func apply_player_damage(amount: float, part: String,
 				_host_add_damage(sender, multiplayer.get_unique_id(), dealt)
 			else:
 				_host_add_damage.rpc_id(1, sender, multiplayer.get_unique_id(), dealt)
+
+
+## 其他端开枪：我们这边没有这发子弹的射线，只能按"枪口+方向"重放
+## 枪声、掠过头顶的破空声和弹着特效——否则队友/敌人的交火对你完全无声无痕。
+func report_remote_shot(origin: Vector3, dir: Vector3, sfx_id: String,
+		suppressed := false) -> void:
+	if not online() or sfx_id == "":
+		return
+	_recv_remote_shot.rpc(origin, dir, sfx_id, suppressed)
+
+
+@rpc("any_peer", "call_local", "unreliable")
+func _recv_remote_shot(origin: Vector3, dir: Vector3, sfx_id: String,
+		suppressed := false) -> void:
+	if multiplayer.get_remote_sender_id() == multiplayer.get_unique_id():
+		return
+	# 对方装消音器时，我们听到的也必须是闷响，不能是他那边的爆音原样放大。
+	Sfx.play_shot_at(sfx_id, origin, Sfx.gunshot_volume(sfx_id) - 3.0,
+		randf_range(0.95, 1.05), suppressed)
+	var player = get_tree().get_first_node_in_group("player")
+	if player == null:
+		return
+	var ear: Vector3 = player.global_position + Vector3(0, 1.5, 0)
+	var to_ear := ear - origin
+	var along: float = clampf(to_ear.dot(dir), 0.0, 220.0)
+	var closest := origin + dir * along
+	var miss := closest.distance_to(ear)
+	# 真破空声只在子弹确实从身边飞过时出现（0.5~3 米）。
+	if along > 1.0 and miss < 3.0:
+		Sfx.play_at("whiz", closest, -6.0, randf_range(0.92, 1.08))
+	# 弹着：按同一方向重新打一条射线，打中场景就补灰尘/火花。
+	var space: PhysicsDirectSpaceState3D = player.get_world_3d().direct_space_state
+	var query := PhysicsRayQueryParameters3D.create(origin, origin + dir * 220.0)
+	if player is CollisionObject3D:
+		query.exclude = [player.get_rid()]
+	var hit: Dictionary = space.intersect_ray(query)
+	if hit.is_empty():
+		return
+	var collider = hit.get("collider")
+	if collider is CharacterBody3D or collider == null:
+		return
+	var kind := "concrete"
+	if collider.is_in_group("training_targets"):
+		kind = "metal"
+	HitFx.bullet_hole(hit["position"], hit["normal"])
+	if HitFx.has_method("impact"):
+		HitFx.call("impact", kind, hit["position"], hit["normal"])
 
 
 ## 本地玩家死亡时调用：把击杀归属交给主机累计，再广播给所有端。
@@ -567,6 +651,11 @@ func validate_loadout(weapon_ids: Array, slot_keys: Array,
 		if not GameState.WEAPON_IDS.has(wid):
 			return {}
 		if not valid_slots.has(key) or used.has(key):
+			return {}
+		# PVP 预设：这把枪/这个槽位本局不许带就直接判非法，整份提交作废。
+		if not GameState.match_weapon_allowed(wid):
+			return {}
+		if not GameState.match_slot_allowed(key):
 			return {}
 		used[key] = true
 		out_ids.append(wid)
@@ -1229,7 +1318,7 @@ func _on_peer_connected(id: int) -> void:
 		rpc_id(id, "_sync_world", world_seed, world_faction, slot, game_mode,
 			world_night, world_map_size, world_enemy_count,
 			world_win_gap, world_respawn, world_time_mode, world_map_id,
-			world_target_wins)
+			world_target_wins, world_rules)
 		# 对局已经在跑：后加入的人跳过部署界面，直接进战场。
 		if match_running:
 			rpc_id(id, "_recv_start_match")

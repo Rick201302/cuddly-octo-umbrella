@@ -12,6 +12,8 @@ extends Control
 ##   {"version": 1, "presets": [entry]}
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+# 导出这一段（文件名清洗 / 外层结构 / 另存为对话框）与「制作模式」共用，别各写一遍。
+const PresetExportScript := preload("res://scripts/ui/preset_export.gd")
 
 const SLOT_KEYS := ["large1", "large2", "sidearm"]
 const SLOT_LABELS := {"large1": "主武器 1", "large2": "主武器 2", "sidearm": "手枪"}
@@ -549,7 +551,7 @@ func _build_saved_presets() -> void:
 func _weapon_options(slot_key: String) -> Array:
 	var out: Array = [{"id": "", "text": "无"}]
 	var slot := "sidearm" if slot_key == "sidearm" else "large"
-	for def: WeaponDef in WeaponDefs.by_slot(slot):
+	for def: WeaponDef in WeaponDefs.by_slot(slot, true):
 		if not GameState.weapon_available(def.id):
 			continue
 		out.append({"id": def.id, "text": "%s　%s" % [def.display_name, def.caliber]})
@@ -630,19 +632,13 @@ func _delete_preset(preset_name: String) -> void:
 
 func _build_file_dialog() -> void:
 	_file_dialog = FileDialog.new()
-	_file_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
-	_file_dialog.use_native_dialog = true
-	_file_dialog.title = "导出配装"
-	_file_dialog.add_filter("*.json", "配装文件")
 	add_child(_file_dialog)
 	_file_dialog.file_selected.connect(_on_export_path_selected)
 
 
 func _open_export_dialog() -> void:
-	DirAccess.make_dir_recursive_absolute(EXPORT_DIR)
-	_file_dialog.current_dir = ProjectSettings.globalize_path(EXPORT_DIR)
-	_file_dialog.current_file = _safe_file_name(_current_preset_name()) + ".json"
+	PresetExportScript.setup_save_dialog(_file_dialog, EXPORT_DIR,
+		_safe_file_name(_current_preset_name()) + ".json", "导出配装", "配装文件")
 	_file_dialog.popup_centered_ratio(0.6)
 
 
@@ -652,11 +648,9 @@ func _on_export_path_selected(path: String) -> void:
 
 ## 把当前这套配装写成文件。返回是否成功；路径没带 .json 会自动补上。
 func export_to_path(path: String) -> bool:
-	var target := path.strip_edges()
+	var target := PresetExportScript.normalize_path(path)
 	if target == "":
 		return false
-	if not target.to_lower().ends_with(".json"):
-		target += ".json"
 	var entry := GameState.preset_entry_for_export(_current_preset_name(), _slots)
 	return _write_entries(target, [entry], "已导出")
 
@@ -673,13 +667,11 @@ func _export_saved_preset(preset_name: String) -> void:
 
 
 func _write_entries(path: String, entries: Array, verb: String) -> bool:
-	var file := FileAccess.open(path, FileAccess.WRITE)
-	if file == null:
-		_set_status("写入失败：%s" % path)
+	var err := PresetExportScript.write_entries(path, entries)
+	if err != "":
+		_set_status(err)
 		return false
-	file.store_string(JSON.stringify({"version": 1, "presets": entries}, "  "))
-	file.close()
-	_set_status("%s：%s" % [verb, path])
+	_set_status("%s：%s" % [verb, PresetExportScript.normalize_path(path)])
 	return true
 
 
@@ -694,13 +686,7 @@ func _current_preset_name() -> String:
 
 ## 存档名当文件名用：Windows 不允许 \ / : * ? " < > |。
 func _safe_file_name(raw: String) -> String:
-	var out := ""
-	for i in raw.length():
-		var ch := raw[i]
-		out += "_" if ch in ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"] else ch
-	if out.strip_edges() == "":
-		out = "配装"
-	return out
+	return PresetExportScript.safe_file_name(raw, "配装")
 
 
 # ---------------------------------------------------------------- 杂项

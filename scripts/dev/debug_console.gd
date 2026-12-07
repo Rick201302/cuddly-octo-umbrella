@@ -33,6 +33,7 @@ const COMMANDS := {
 	"tp": {"usage": "tp <x> <z>", "desc": "传送到地图坐标"},
 	"damage": {"usage": "damage <伤害>", "desc": "对自己造成一次伤害（测护甲/血条）"},
 	"carry": {"usage": "carry", "desc": "补满全部道具与部署物并全部带上"},
+	"fps": {"usage": "fps", "desc": "打印当前帧率、帧率上限与垂直同步模式"},
 	"cls": {"usage": "cls", "desc": "清屏"},
 	"close": {"usage": "close", "desc": "关闭终端"},
 }
@@ -298,6 +299,8 @@ func _execute(line: String) -> void:
 			_teleport(args)
 		"damage":
 			_damage(args)
+		"fps":
+			_fps_report()
 		"carry":
 			_carry()
 		"cls":
@@ -543,6 +546,27 @@ func _complete() -> void:
 		_apply_completion(_filter_prefix(["0.25", "0.5", "1", "2"], tail), false)
 	else:
 		_say("这条指令没有可补全的参数。")
+
+
+func _fps_report() -> void:
+	# 排查"为什么锁 60fps"用：区分是引擎上限、驱动 vsync 还是显示器刷新率。
+	# 这里的几个调用都返回 Variant/float，必须显式标类型，否则编辑器把警告当错误。
+	var vsync_mode: int = int(DisplayServer.window_get_vsync_mode())
+	var vsync_text: String = String({0: "关", 1: "开", 2: "自适应", 3: "邮箱"}.get(vsync_mode, str(vsync_mode)))
+	var refresh: float = DisplayServer.screen_get_refresh_rate()
+	# 窗口尺寸也要报：全屏下改分辨率用的是独占全屏，这里能确认真的切过去了。
+	var win_mode: int = int(DisplayServer.window_get_mode())
+	var win_mode_text: String = String({
+		0: "窗口化", 1: "最小化", 2: "最大化", 3: "全屏", 4: "独占全屏"}.get(win_mode, str(win_mode)))
+	var win_size: Vector2i = DisplayServer.window_get_size()
+	_say("帧率 %d ｜ 上限 %s ｜ 垂直同步 %s ｜ 显示器 %d Hz" % [
+		int(Engine.get_frames_per_second()),
+		"不限" if Engine.max_fps <= 0 else str(Engine.max_fps),
+		vsync_text,
+		int(round(refresh))])
+	_say("窗口 %s ｜ 输出 %d × %d ｜ 屏幕 %d × %d" % [
+		win_mode_text, win_size.x, win_size.y,
+		DisplayServer.screen_get_size().x, DisplayServer.screen_get_size().y])
 
 
 func _filter_prefix(source: Array, prefix: String) -> Array[String]:

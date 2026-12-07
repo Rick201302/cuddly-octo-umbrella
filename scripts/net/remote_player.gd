@@ -110,6 +110,10 @@ var _spawn_grace_checked := false
 var _push_shape := CapsuleShape3D.new()
 var _push_query := PhysicsShapeQueryParameters3D.new()
 var _push_exclude: Array[RID] = []
+## 脚步：按位置增量换算速度，累计走过一定距离放一次落地声。
+var _last_step_pos := Vector3.ZERO
+var _step_accum := 0.0
+var _step_next := 0.0
 
 
 func _ready() -> void:
@@ -255,6 +259,7 @@ func apply_state(pos: Vector3, yaw: float, new_health := -1.0,
 		health = new_health
 	dead = is_dead or health <= 0.0
 	downed = new_downed and not dead
+	_refresh_prone_hitbox()
 	if new_optic != "":
 		_optic_id = new_optic
 	if new_weapon != weapon_id or _gun == null or not is_instance_valid(_gun):
@@ -447,6 +452,38 @@ func is_alive() -> bool:
 	return not dead
 
 
+## 倒地时替身是趴着的，但胶囊体还是站姿的高度——子弹会从趴着的身体上方飞过去，
+## 表现就是"倒地敌人打不死"。这里把胶囊压成横躺高度并下移，视觉和命中框对齐。
+func _refresh_prone_hitbox() -> void:
+	if _capsule == null or _shape_node == null:
+		return
+	var want_h := 0.92 if downed else 1.8
+	var want_r := 0.46 if downed else 0.42
+	if not is_equal_approx(_capsule.height, want_h) or not is_equal_approx(_capsule.radius, want_r):
+		_capsule.height = want_h
+		_capsule.radius = want_r
+	_shape_node.position = Vector3(0, want_h * 0.5, 0)
+
+
+## 远端玩家的脚步声：只在局域网里由替身自己算，主机/客户端各听各的。
+func _tick_footsteps(delta: float) -> void:
+	if not _has_state or delta <= 0.0:
+		return
+	var moved := global_position.distance_to(_last_step_pos)
+	_last_step_pos = global_position
+	var speed := moved / delta
+	if dead or downed or speed < 0.8:
+		_step_accum = 0.0
+		return
+	# 跑步一步约 1.1 米，走路约 0.8 米；按速度给间隔，踏频才不会像机器人。
+	_step_next = 1.15 if speed > 3.4 else 0.85
+	_step_accum += moved
+	if _step_accum < _step_next:
+		return
+	_step_accum = 0.0
+	Sfx.play_at("step", global_position + Vector3(0, 0.1, 0), -13.0 if speed > 3.4 else -17.0, randf_range(0.92, 1.08))
+
+
 func _refresh_death() -> void:
 	if _visual != null:
 		_visual.visible = not dead
@@ -548,6 +585,7 @@ func _refresh_laser() -> void:
 ## 这里每帧检查一次水平间距：重叠期间沿"替身→玩家"方向把玩家温和推出去；
 ## 四面都是墙（墙角）时临时挂 0.3 秒碰撞例外，让玩家自己走出去。
 func _physics_process(delta: float) -> void:
+	_tick_footsteps(delta)
 	# 出生/兜底免碰撞窗口：只跳过推人，命中层没动，子弹照样能打中替身。
 	if _ghost_time > 0.0:
 		_ghost_time = maxf(0.0, _ghost_time - delta)

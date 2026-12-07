@@ -129,6 +129,8 @@ func _cancel_place() -> void:
 func _finish_place() -> void:
 	_cancel_place()
 	place()
+	# 放好了给一次轻振：读条结束那一下有"落位"的实感。
+	GamepadSupport.pulse("deploy")
 	# 当前类型放完就切到下一个还有存量的类型，都放完了才退出建造模式。
 	if GameState.deployable_left(selected_id) <= 0:
 		var left := available_ids()

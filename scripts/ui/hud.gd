@@ -35,7 +35,6 @@ var _support_label: Label
 var _fire_mode_icon: FireModeIcon
 var _enemy_label: Label
 var _score_label: Label
-var _credits_label: Label
 var _cycle_label: Label
 var _time_curtain: ColorRect
 var _banner: Label
@@ -486,18 +485,6 @@ func _build_status(root: Control) -> void:
 
 	# 资金放右上角，和左上/中上的战斗信息分开，扫一眼就能读。
 	# 资金读数：右上角一行小字。原来 20px 金色，是整套黑白 HUD 里唯一的彩色元素。
-	_credits_label = Label.new()
-	_credits_label.add_theme_font_size_override("font_size", 16)
-	_credits_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
-	_credits_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
-	_credits_label.add_theme_constant_override("outline_size", 4)
-	_credits_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_credits_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_credits_label.offset_left = -260
-	_credits_label.offset_top = 16
-	_credits_label.offset_right = -32
-	_credits_label.offset_bottom = 48
-	root.add_child(_credits_label)
 
 	# 昼夜更替倒计时：放在资金下方，只有任务时段选 cycle 时才显示。
 	_cycle_label = Label.new()
@@ -1561,12 +1548,6 @@ func _process(delta: float) -> void:
 	# 手持道具面板同理：没有武器时道具状态照样要显示。
 	_update_gear_ui()
 	_thermal_flash = maxf(0.0, _thermal_flash - delta)
-
-	# 资金在武器就绪前也要显示，所以放在 early return 之前。
-	if _credits_label:
-		_credits_label.text = "资金 ¥∞" if GameState.infinite_funds \
-			else "¥%d" % GameState.credits
-	_refresh_scoreboard()
 
 	if _note_timer > 0.0:
 		_note_timer -= delta

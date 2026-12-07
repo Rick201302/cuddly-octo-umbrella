@@ -140,6 +140,9 @@ var defs: Array[WeaponDef] = []
 # 出厂定义（带原始 optic）。换镜只改 defs 的副本，卸载配件时能退回原厂瞄具。
 var _base_defs: Array[WeaponDef] = []
 var models: Array[Node3D] = []
+## 每把枪当前配件组合的签名；变了就重建模型（握把/枪口/弹匣/枪托现在都体现在模型上）。
+var _attachment_sigs: Array[String] = []
+var _attachment_poll := 0.0
 var index := 0
 var def: WeaponDef
 
@@ -306,8 +309,10 @@ func setup_with(player_ref: Player, camera_ref: Camera3D, weapon_ids: Array[Stri
 		_apply_optic(resolved, _resolve_optic(_base_defs[i].id, _base_defs[i].optic))
 		defs.append(resolved)
 
+	_attachment_sigs.clear()
 	for i in defs.size():
-		var model := WeaponModel.build(defs[i])
+		var model := WeaponModel.build(defs[i], false, _attachments_for(defs[i].id))
+		_attachment_sigs.append(_attachment_signature(defs[i].id))
 		model.visible = false
 		add_child(model)
 		models.append(model)
@@ -371,6 +376,15 @@ func _laser_id() -> String:
 ## 枪口噪声倍率：消音器把 AI 听觉发现距离压下来（1.0 表示无消音）。
 func noise_multiplier() -> float:
 	return clampf(_attachment_mult("noise_mult"), 0.2, 1.0)
+
+
+## 这两个枪口才算"真消音"：枪口焰 0、且改变了声音频谱。
+## 消焰器/制退器只是不闪光，枪声仍是普通枪声，不能一起闷掉。
+const SUPPRESSOR_MUZZLES := ["suppressor", "muzzle_supp_heavy"]
+
+
+func is_suppressed() -> bool:
+	return SUPPRESSOR_MUZZLES.has(GameState.get_attachment(def.id, "muzzle"))
 
 
 ## 枪口焰倍率：重消音器几乎看不到焰光，夜间被"点亮"的距离也随之缩短。
@@ -710,6 +724,45 @@ func _reset_zoom(optic_id: String) -> void:
 	zoom_level = span.x if span.y > span.x else maxf(1.0, Optics.zoom_of(optic_id))
 
 
+## 会体现在模型上的四类配件。
+const MODEL_ATTACHMENT_SLOTS := ["muzzle", "grip", "mag", "stock"]
+
+
+func _attachments_for(weapon_id: String) -> Dictionary:
+	var out := {}
+	if GameState == null:
+		return out
+	for slot in MODEL_ATTACHMENT_SLOTS:
+		out[slot] = GameState.get_attachment(weapon_id, slot)
+	return out
+
+
+func _attachment_signature(weapon_id: String) -> String:
+	var a := _attachments_for(weapon_id)
+	var parts: Array[String] = []
+	for slot in MODEL_ATTACHMENT_SLOTS:
+		parts.append("%s=%s" % [slot, String(a.get(slot, ""))])
+	return "|".join(parts)
+
+
+## 配件在背包/部署台里换了之后，模型要跟着变。
+## 只重建签名变了的枪；换弹或换镜进行中不打断，等下一次轮询。
+func _poll_attachments() -> void:
+	if reloading or _optic_swap_active:
+		return
+	for i in defs.size():
+		if i >= _attachment_sigs.size():
+			break
+		var sig := _attachment_signature(defs[i].id)
+		if sig == _attachment_sigs[i]:
+			continue
+		_attachment_sigs[i] = sig
+		# 没有 GLB 的枪仍是程序化模型，配件不体现，重建没有意义。
+		if not WeaponGlb.available(defs[i].id):
+			continue
+		_rebuild_weapon_model(i, defs[i].optic, mode_index if i == index else -1)
+
+
 func refresh_optic() -> void:
 	if defs.is_empty() or index < 0 or index >= defs.size():
 		return
@@ -740,7 +793,7 @@ func _rebuild_weapon_model(i: int, optic_id: String, mode := -1) -> void:
 	mode_index = use_mode if mode >= 0 else 0
 	# 不复制运行时副本里的 damage_scale：调试面板的"秒杀"靠每帧扫描新实例
 	# 重新打上 ×100，若把旧值带过来，它会把 ×100 记成基准值，关闭时反而留下倍率。
-	var new_model := WeaponModel.build(rebuilt)
+	var new_model := WeaponModel.build(rebuilt, false, _attachments_for(rebuilt.id))
 	new_model.visible = models[i].visible
 	add_child(new_model)
 
@@ -876,6 +929,12 @@ func _process(delta: float) -> void:
 		_optic_check_timer = OPTIC_CHECK_INTERVAL
 		refresh_optic()
 
+	# 配件换装检测：握把/枪口/弹匣/枪托换了，对应枪的模型要跟着变。
+	_attachment_poll -= delta
+	if _attachment_poll <= 0.0:
+		_attachment_poll = 0.5
+		_poll_attachments()
+
 	# 连发后坐累积的衰减。停火超过 0.4 秒后逐帧归零，
 	# 不用瞬清是为了让准星自己回正，而不是在一帧内跳回原位。
 	_burst_idle += delta
@@ -911,7 +970,8 @@ func _process(delta: float) -> void:
 	# 最后乘携带物的 ergo_mult：背着盾牌或塞满胸挂时，再好的枪也举不快。
 	_ads_blend = move_toward(_ads_blend,
 		1.0 if (_ads and not _drawing) else 0.0,
-		delta * 9.0 * _attachment_mult("ads_speed_mult") * def.ergonomics * _carry_ergo_mult())
+		delta * 9.0 * _attachment_mult("ads_speed_mult") * def.ergonomics
+				* _attachment_ergo_mult() * _carry_ergo_mult())
 
 	# 只有隐藏枪身的高倍镜需要锁住枪身位移：整把枪隐藏后只剩目镜镜片在屏幕上，
 	# 任何位移都会把圆形镜片从屏幕中心推开，和 HUD 遮罩/分划错位。
@@ -1607,21 +1667,75 @@ func _set_mag_alpha(mag_node: MeshInstance3D, alpha: float) -> void:
 		if mag_node.has_meta("reload_mat"):
 			var orig = mag_node.get_meta("reload_mat_orig", null)
 			mag_node.material_override = orig if orig is Material else null
+			if mag_node.has_meta("reload_mat_surf_orig"):
+				var surf_orig: Array = mag_node.get_meta("reload_mat_surf_orig")
+				for i in surf_orig.size():
+					mag_node.set_surface_override_material(i, surf_orig[i])
+				mag_node.remove_meta("reload_mat_surf_orig")
 			mag_node.remove_meta("reload_mat")
 			mag_node.remove_meta("reload_mat_orig")
 		return
-	var mat := mag_node.material_override as StandardMaterial3D
-	if mat == null:
+	# GLB 枪的弹匣没有 material_override（材质是按面给的），以前这里直接 return，
+	# 换弹时弹匣就没有淡出。现在按面处理；整节点覆盖材质存在时仍然优先。
+	var whole := mag_node.material_override
+	var use_whole := whole is StandardMaterial3D
+	var targets: Array = []
+	if use_whole:
+		targets.append(whole)
+	elif mag_node.mesh != null:
+		for i in mag_node.mesh.get_surface_count():
+			var sm := mag_node.get_surface_override_material(i)
+			if sm == null:
+				sm = mag_node.mesh.surface_get_material(i)
+			if sm is StandardMaterial3D:
+				targets.append(sm)
+	if targets.is_empty():
 		return
 	if not mag_node.has_meta("reload_mat"):
-		mag_node.set_meta("reload_mat_orig", mat)
-		mat = mat.duplicate() as StandardMaterial3D
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		# 淡出期间也写深度：弹匣是实体，写深度才能压住自己的背面，
-		# 否则半透明的匣体会和匣壁背面互相穿插，同样读成"薄片"。
-		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
-		mag_node.material_override = mat
+		mag_node.set_meta("reload_mat_orig", whole)
+		if not use_whole:
+			var saved: Array = []
+			for i in mag_node.mesh.get_surface_count():
+				saved.append(mag_node.get_surface_override_material(i))
+			mag_node.set_meta("reload_mat_surf_orig", saved)
+		var faded: Array = []
+		for src: StandardMaterial3D in targets:
+			var mat := src.duplicate() as StandardMaterial3D
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			# 淡出期间也写深度：弹匣是实体，写深度才能压住自己的背面，
+			# 否则半透明的匣体会和匣壁背面互相穿插，同样读成"薄片"。
+			mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
+			faded.append(mat)
+		if use_whole:
+			mag_node.material_override = faded[0]
+		else:
+			var k := 0
+			for i in mag_node.mesh.get_surface_count():
+				var cur := mag_node.get_surface_override_material(i)
+				if cur == null:
+					cur = mag_node.mesh.surface_get_material(i)
+				if cur is StandardMaterial3D:
+					mag_node.set_surface_override_material(i, faded[k])
+					k += 1
 		mag_node.set_meta("reload_mat", true)
+	_apply_mag_alpha(mag_node, alpha)
+
+
+## 把当前生效的弹匣材质（整节点覆盖或按面覆盖）改成指定透明度。
+func _apply_mag_alpha(mag_node: MeshInstance3D, alpha: float) -> void:
+	var whole := mag_node.material_override
+	if whole is StandardMaterial3D:
+		_set_mat_alpha(whole, alpha)
+		return
+	if mag_node.mesh == null:
+		return
+	for i in mag_node.mesh.get_surface_count():
+		var sm := mag_node.get_surface_override_material(i)
+		if sm is StandardMaterial3D:
+			_set_mat_alpha(sm, alpha)
+
+
+func _set_mat_alpha(mat: StandardMaterial3D, alpha: float) -> void:
 	var color := mat.albedo_color
 	color.a = alpha
 	mat.albedo_color = color
@@ -1786,11 +1900,30 @@ func try_fire() -> void:
 ## 每发子弹的体力消耗：基础值 × 所有槽位的 stamina_mult。
 ## 制退器把反冲导向侧面和后方，枪身不再吸收那么多，扣的是射手的体力。
 func shot_stamina_cost() -> float:
-	return 0.6 * _attachment_mult("stamina_mult")
+	return 0.5 * _attachment_mult("stamina_mult")
 
 
 ## 配件数值倍率：遍历当前武器已装的配件，把所有同名字段乘起来。
 ## 每次开火/换弹实时算，改装后立即生效，不需要重建武器。
+## 配件带来的额外人机工效惩罚（加法累计，弹匣最重）。
+## 与 Loadout.ergo_mult()（负重/装备）是两套来源：这里扣的是“枪上挂了东西”。
+func _attachment_ergo_penalty() -> float:
+	var loss := 0.0
+	for slot in ["muzzle", "optic", "grip", "mag", "stock", "light", "barrel"]:
+		var aid: String = GameState.get_attachment(def.id, slot)
+		if aid == "":
+			continue
+		for a in Items.attachments_for_slot(slot):
+			if String(a.get("id", "")) == aid:
+				loss += float(a.get("ergo_penalty", 0.0))
+				break
+	return loss
+
+
+func _attachment_ergo_mult() -> float:
+	return clampf(1.0 - _attachment_ergo_penalty(), 0.55, 1.0)
+
+
 func _attachment_mult(field: String) -> float:
 	var total := 1.0
 	# optic 不在这里：换镜要重建模型，由 refresh_optic() 单独处理。
@@ -1878,6 +2011,10 @@ func _fire() -> void:
 	if player != null and player.has_method("drain_stamina"):
 		player.drain_stamina(shot_stamina_cost())
 	_fire_timer = def.fire_interval
+	# 开火手感：大口径/高后坐给重一点的振，其余按普通枪振。
+	# 重武器（大口径、霰弹）给更强的震；不按型号再维护一张表，也避免引用已删除的后坐字段。
+	var heavy_shot: bool = def.damage >= 80.0 or def.pellets > 1
+	GamepadSupport.pulse("shot_heavy" if heavy_shot else "shot")
 
 	# 连发累积：前 5 发按基础后坐，第 6 发起每发额外 +15%（上限 +75%）。
 	# 停火 0.4 秒后在 _process 里归零，连点单发不会吃到累积惩罚。
@@ -1910,9 +2047,19 @@ func _fire() -> void:
 	var sfx_id: String = _sfx_for(def)
 	var gun_db: float = Sfx.gunshot_volume(sfx_id) + Loadout.ammo_sound_db(ammo_type)
 	var noise_mult: float = _attachment_mult("noise_mult")
-	if noise_mult < 1.0:
+	var suppressed := is_suppressed()
+	if suppressed:
+		# 装消音器时放的是消音器实录，本身已经比原枪轻一截，
+		# 这里不再叠 20log(noise_mult)，否则会变成"枪没响"。
+		pass
+	elif noise_mult < 1.0:
 		gun_db += linear_to_db(maxf(noise_mult, 0.05))
-	Sfx.play(sfx_id, gun_db, randf_range(0.94, 1.06))
+	Sfx.play_shot(sfx_id, gun_db, randf_range(0.94, 1.06), suppressed)
+	# 联机：把这一发的枪口位置和方向播出去，别人那边才有枪声、破空声和弹着特效。
+	if Net.online():
+		var shot_origin: Vector3 = camera.global_position if camera != null else player.global_position
+		var shot_dir: Vector3 = -camera.global_transform.basis.z if camera != null else Vector3.FORWARD
+		Net.report_remote_shot(shot_origin, shot_dir.normalized(), sfx_id, suppressed)
 	# 每发抛一个壳。霰弹枪 9 颗弹丸共用一次击发，也只抛一个。
 	_eject_shell()
 	fired.emit()
@@ -2599,6 +2746,8 @@ func start_reload() -> void:
 		return
 	reloading = true
 	_reload_timer = _reload_duration()
+	# 换弹是"手里的动作"，给一次短振；开火/爆炸另算。
+	GamepadSupport.pulse("reload")
 	# 三段弹匣动画的时长从这里取（_reload_duration），换弹时间本身一点没动。
 	_start_reload_mag_tween()
 	if Sfx.has_real("reload"):
@@ -2662,6 +2811,11 @@ func _finish_reload() -> void:
 ## 当前武器的弹匣只要还在透明通道里，就强制复位成不透明。
 ## 正常路径（Tween 完成）已经会复位，这里只处理被切枪/死亡打断的残留。
 func _guard_mag_alpha() -> void:
+	# 换弹动画正在跑时弹匣本来就该是半透明的，兜底不能在这时把它拉回不透明：
+	# 兜底每 0.5 秒一次，淡出窗口只有 0.24 秒左右，正好撞上就会闪一下不透明。
+	# 换弹被打断时 reloading 会先变 false（切枪/死亡/拿走备弹都会复位），兜底照常生效。
+	if reloading:
+		return
 	if index < 0 or index >= models.size():
 		return
 	var mag_node := models[index].get_node_or_null("Mag") as MeshInstance3D
@@ -2672,8 +2826,17 @@ func _guard_mag_alpha() -> void:
 
 
 func _set_mag_alpha_current_is_transparent(mag_node: MeshInstance3D) -> bool:
-	var mat := mag_node.material_override as StandardMaterial3D
-	return mat != null and mat.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+	var whole := mag_node.material_override
+	if whole is StandardMaterial3D:
+		return whole.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+	if mag_node.mesh == null:
+		return false
+	for i in mag_node.mesh.get_surface_count():
+		var sm := mag_node.get_surface_override_material(i)
+		if sm is StandardMaterial3D \
+				and sm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			return true
+	return false
 
 
 func reload_progress() -> float:
@@ -3355,7 +3518,7 @@ func switch_to(new_index: int) -> void:
 	# 人机功效越高掏得越快；0.55 的重器材仍有约 1.5 倍基础时长。
 	# 携带物扣掉的人机功效同样算进来：满身装备换枪会更慢。
 	_drawing = true
-	var draw_ergo: float = clampf(def.ergonomics * _carry_ergo_mult(), 0.10, 1.0)
+	var draw_ergo: float = clampf(def.ergonomics * _attachment_ergo_mult() * _carry_ergo_mult(), 0.10, 1.0)
 	_draw_timer = DRAW_TIME * clampf(1.55 - 0.55 * draw_ergo, 0.55, 1.6)
 	position = def.hip_pos + Vector3(0.0, -0.45, 0.0)
 	rotation.x = deg_to_rad(-35.0)

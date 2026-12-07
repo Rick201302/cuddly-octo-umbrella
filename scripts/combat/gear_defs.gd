@@ -30,7 +30,7 @@ const EQUIPMENT := [
 		# 举盾时的移动惩罚：走/冲速度乘数，体力消耗乘数。
 		"move_mult": 0.62,
 		"sprint_blocked": true,
-		"stamina_mult": 1.45,
+		"stamina_mult": 1.20,
 	},
 	{
 		"id": "bolt_cutter",

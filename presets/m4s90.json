@@ -1,0 +1,164 @@
+{
+  "presets": [
+    {
+      "name": "M4 喷子 战斗",
+      "weapons": {
+        "large1": "m4s90",
+        "large2": "hk416",
+        "sidearm": "p320"
+      },
+      "ammo": {
+        "large1": {
+          "type": "ammo_12ga_buck",
+          "magazines": 6,
+          "loose": 56
+        },
+        "large2": {
+          "type": "ammo_556_m855a1",
+          "magazines": 5,
+          "loose": 80
+        },
+        "sidearm": {
+          "type": "ammo_9mm_pp",
+          "magazines": 3,
+          "loose": 34
+        }
+      },
+      "throwables": {
+        "grenade": 2,
+        "impact": 2,
+        "smoke": 2,
+        "flash": 2
+      },
+      "medical": {
+        "medkit": 2,
+        "bandage": 4,
+        "hemostatic": 4,
+        "tourniquet": 2,
+        "bloodbag": 2,
+        "splint": 2,
+        "painkiller": 3,
+        "morphine": 2,
+        "adrenaline": 2,
+        "energy_drink": 2,
+        "defibrillator": 1
+      },
+      "carrier_id": "carrier_heavy",
+      "plate_material": "ceramic",
+      "plate_level": 4,
+      "plate_parts": [
+        "chest",
+        "chest",
+        "abdomen",
+        "back",
+        "back",
+        "left_shoulder",
+        "right_shoulder"
+      ],
+      "helmet_id": "helmet_altyn",
+      "mask_id": "mask_altyn",
+      "headset_id": "headset_amp",
+      "rig_id": "rig_heavy",
+      "attachments": {
+        "m4s90": {
+          "muzzle": "flash_hider",
+          "stock": "heavy",
+          "optic": "holo_sq",
+          "light": "light_tac",
+          "barrel": "barrel_std"
+        },
+        "hk416": {
+          "muzzle": "muzzle_brake",
+          "grip": "vertical",
+          "mag": "extended",
+          "stock": "heavy",
+          "optic": "holo_sq",
+          "light": "laser_red",
+          "barrel": "barrel_long"
+        },
+        "p320": {
+          "mag": "standard",
+          "optic": "reddot_micro"
+        }
+      },
+      "carried_optics": [
+        "reddot_micro"
+      ],
+      "device": "nvg_standard",
+      "support_carry_by_type": {
+        "marker_smoke": 2,
+        "marker_supply": 2,
+        "marker_ir": 1
+      },
+      "equipment": "ballistic_shield",
+      "deployable": "",
+      "carried_deployables": [],
+      "carry_deployables": false
+    },
+    {
+      "name": "M4 喷子 机动",
+      "weapons": {
+        "large1": "m4s90",
+        "large2": "",
+        "sidearm": "p320"
+      },
+      "ammo": {
+        "large1": {
+          "type": "ammo_12ga_buck",
+          "magazines": 4,
+          "loose": 40
+        },
+        "sidearm": {
+          "type": "ammo_9mm_pp",
+          "magazines": 3,
+          "loose": 34
+        }
+      },
+      "throwables": {
+        "smoke": 2,
+        "flash": 1
+      },
+      "medical": {
+        "medkit": 1,
+        "bandage": 3,
+        "hemostatic": 2,
+        "splint": 1,
+        "painkiller": 2,
+        "energy_drink": 3
+      },
+      "carrier_id": "carrier_light",
+      "plate_material": "pe",
+      "plate_level": 3,
+      "plate_parts": [
+        "chest",
+        "back"
+      ],
+      "helmet_id": "helmet_fast",
+      "mask_id": "mask_none",
+      "headset_id": "headset_gssh",
+      "rig_id": "rig_light",
+      "attachments": {
+        "m4s90": {
+          "muzzle": "comp_light",
+          "stock": "stock_carbon",
+          "optic": "reddot_micro",
+          "light": "light_tac",
+          "barrel": "barrel_short"
+        },
+        "p320": {
+          "mag": "standard",
+          "optic": "reddot_micro"
+        }
+      },
+      "carried_optics": [],
+      "device": "nvg_standard",
+      "support_carry_by_type": {
+        "marker_smoke": 1
+      },
+      "equipment": "",
+      "deployable": "",
+      "carried_deployables": [],
+      "carry_deployables": false
+    }
+  ]
+}

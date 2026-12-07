@@ -119,8 +119,8 @@ const BLEED_BLOOD_PER_SEC := 110.0
 var blood := MAX_BLOOD
 # 回复速度：用户 m03943「加快一点点」——上限抬到 160 后同步 +13%，满血耗时仍约 12 秒。
 const STAMINA_REGEN := 13.6
-const STAMINA_SPRINT_COST := 18.0
-const STAMINA_JUMP_COST := 15.0
+const STAMINA_SPRINT_COST := 15.0
+const STAMINA_JUMP_COST := 13.0
 const STAMINA_DELAY := 1.5
 # 体力见底时腿发沉：低于 30 后走路/蹲行降速，冲刺本身继续消耗到 0。
 const LOW_STAMINA_THRESHOLD := 30.0
@@ -159,7 +159,7 @@ const MORPHINE_SAFE_DOSES := 2
 const MORPHINE_OD_TIME := 6.0
 # 腿伤：掉到一半就开始生效，归零后幅度加倍。
 const LEG_LIMP_SPEED_MULT := 0.75
-const LEG_WALK_STAMINA_COST := 4.0
+const LEG_WALK_STAMINA_COST := 3.0
 const LEG_SPRINT_COST_MULT := 1.5
 const LEG_REGEN_MULT := 0.6
 const LEG_STEP_PAIN := 1.5
@@ -1041,7 +1041,7 @@ var _view_fill: OmniLight3D
 func _build_view_fill() -> void:
 	_view_fill = OmniLight3D.new()
 	_view_fill.name = "ViewmodelFill"
-	_view_fill.light_color = Color(0.80, 0.86, 1.0)
+	_view_fill.light_color = Color(0.88, 0.90, 0.94)
 	# 视模型补光只负责把背光面从纯黑里拉回来。原来的灯挂在相机前 0.22 米，
 	# 开镜时几乎贴着镜筒端面，衰减一乘就把金属环打成一条白边（瞄具四周那圈"白框"）。
 	# 把灯推到枪身中段前方、压掉高光：近处的目镜环不再过曝，枪身照度反而更均匀。
@@ -1357,7 +1357,10 @@ func _try_pick_up() -> bool:
 			nearest = dropped
 	if nearest == null:
 		return false
-	return nearest.pick_up()
+	var picked := nearest.pick_up()
+	if picked:
+		GamepadSupport.pulse("pickup")
+	return picked
 
 
 func _physics_process(delta: float) -> void:
@@ -1379,6 +1382,7 @@ func _physics_process(delta: float) -> void:
 	elif Input.is_action_just_pressed("jump"):
 		velocity.y = JUMP_VELOCITY
 		drain_stamina(STAMINA_JUMP_COST)
+		GamepadSupport.pulse("jump")
 
 	var input_dir := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var direction := (transform.basis * Vector3(input_dir.x, 0, input_dir.y)).normalized()
@@ -1652,6 +1656,20 @@ func _process(delta: float) -> void:
 
 	_update_body_model(delta)
 	_update_gear_view()
+	_update_gamepad_look(delta)
+
+
+## 手柄右摇杆转视角：换算成和鼠标一样的位移量，走同一条 _look() 灵敏度曲线。
+func _update_gamepad_look(delta: float) -> void:
+	if not _look_enabled():
+		return
+	# 蓝牙手柄可能不在连接列表里，让 GamepadSupport 用最后一条事件的 device 兜底。
+	var pad := GamepadSupport.active_pad()
+	if pad < 0:
+		return
+	var rel := GamepadSupport.look_delta(pad, delta)
+	if rel != Vector2.ZERO:
+		_look(rel)
 
 
 ## 手持道具的视觉与测距仪瞄准镜：每帧从 equipment 的状态刷一次。
@@ -2109,6 +2127,9 @@ func _update_blind(delta: float) -> void:
 ## 滞空时记录最大下落速度，落地那一帧按速度结算伤害。
 func _update_fall_damage(was_on_floor: bool) -> void:
 	if is_on_floor():
+		if not was_on_floor:
+			# 落地给一次短促重振：脚先着地，玩家的手也会跟着"顿"一下。
+			GamepadSupport.pulse("land")
 		if not was_on_floor and _fall_speed > FALL_SAFE_SPEED:
 			_apply_fall_damage(_fall_speed)
 		_fall_speed = 0.0
@@ -2730,6 +2751,8 @@ func take_damage(amount: float, ignore_invincible := false) -> void:
 		if randf() < clampf(0.08 + amount / 160.0, 0.08, 0.45):
 			_start_bleeding(amount)
 	health = maxf(0.0, health - amount)
+	# 挨打给一次重振：护甲挡下来的也会震（挡下的那一瞬间才是最重要的反馈）。
+	GamepadSupport.pulse("hurt")
 	# 每一发打穿都会流失血容量；血量归零也是死亡，和 HP 归零独立判定。
 	blood = maxf(0.0, blood - amount * BLOOD_PER_DAMAGE)
 	damaged.emit(amount)

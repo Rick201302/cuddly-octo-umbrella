@@ -90,6 +90,9 @@ var rule_no_ai_reinforce := false
 var rule_no_player_reinforce := false
 var dm_nvg_unlocked := false
 var dm_thermal_unlocked := false
+## PVP 预设模式的限制（主机在部署台选定，_sync_world 同步给客户端）。
+## 空字典 = 不限制；合作与死亡竞赛永远是空字典。
+var match_rules: Dictionary = {}
 
 # ---- 按武器位的弹药配置 ----
 # 键是槽位名（large1 / large2 / sidearm），值形如：
@@ -172,7 +175,9 @@ const STARTER_ATTACHMENTS := ["flash_hider", "vertical", "heavy"]
 # 全部可选武器 id。equip_attachment 用它校验，缺一把新枪就装不了配件。
 const WEAPON_IDS := [
 	"ar15", "hk416", "akm", "ak74", "scar_l", "g36c", "dmr", "svd", "m110",
-	"m24", "m249", "rpk", "fal",
+	"m24", "m249", "rpk", "fal", "spas12", "m40a5",
+	# 缴获限定的特殊武器：只能从塔利班/黑杰克小队身上捡，不进商店与配装界面。
+	"hk416x", "dmrx", "ump45x",
 	"smg", "mp7", "ump45", "m4s90",
 	"pistol", "glock17", "m1911", "p320", "deagle",
 ]
@@ -280,6 +285,24 @@ var unlock_all := false
 var owned_weapons: Array[String] = []
 var owned_medical: Array[String] = []
 var owned_throwables: Array[String] = []
+## ---- 生涯统计（跨局持久，存 armory.cfg）
+## 只做累计，不做解释；生涯页直接读这些字段。
+var career_kills := 0
+var career_kills_taliban := 0
+var career_kills_blackfox := 0
+var career_best_distance := 0.0
+var career_missions := 0
+var career_special_found := 0
+var career_by_weapon: Dictionary = {}
+var career_maps: Dictionary = {}
+
+## 特殊武器保底：每累计 100 个塔利班/黑杰克击杀掷一次对应掉率，
+## 命中就写 special_drop_pending，下一局开局在地图上刷一把。
+const SPECIAL_DROP_CHANCE := {"taliban": 0.01, "blackfox": 0.05}
+const SPECIAL_DROP_EVERY := 100
+var special_kill_progress: Dictionary = {"taliban": 0, "blackfox": 0}
+var special_drop_pending := false
+
 const ARMORY_PATH := "user://armory.cfg"
 
 # 本局统计。mission_reward 记录已经实时入账的击杀奖励，结算时不再重复加钱。
@@ -340,7 +363,8 @@ const HELMET_DEPLOY_COST := [0, 800, 1600, 2800]
 ## 运行时项（体积雾、SSR、敌人可见距离）立即生效。
 ## 存在 user://settings.cfg 的 [video] 段，与暂停菜单的按键绑定各占一段，互不影响。
 const QUALITY_LABELS := ["性能", "均衡", "高", "极高"]
-var quality_level := 2
+## 默认最低画质：本机 6G 显存在极高档会因 SDFGI 级联纹理分配失败直接崩溃。
+var quality_level := 0
 
 ## ---- 高级画面选项（光影）----
 ## 画质档只是"一键预设"，下面这四项是用户可以单独微调的真正开关：
@@ -352,10 +376,33 @@ const SHADOW_LABELS := ["关", "中", "高"]
 const GI_LABELS := ["关", "SDFGI", "SDFGI + SSIL"]
 const FOG_LABELS := ["关", "薄雾", "光柱"]
 const AA_LABELS := ["关", "TAA", "TAA + MSAA"]
+## 显示模式：0 全屏 / 1 无边框窗口 / 2 窗口化。只改窗口，不影响渲染档位。
+const DISPLAY_LABELS := ["全屏", "无边框窗口", "窗口化"]
+## 默认窗口化：全屏时切窗口/截图容易顶满显存，也便于多开排查。
+var display_mode := 2
+## 帧率上限：0 表示跟随垂直同步/不限。只限制渲染帧率，不改画质。
+## 分辨率：前四项是常见 16:9，第五项给 21:9 曲面/带鱼屏，最后一项跟随显示器。
+## 游戏内部仍按 1600x900 的画布拉伸（stretch=canvas_items + aspect=expand），
+## 所以这里改的是"窗口像素"，越高的分辨率越清晰，视野比例由 aspect 决定。
+const RESOLUTION_LABELS := ["1280 × 720", "1600 × 900", "1920 × 1080", "2560 × 1440",
+		"3440 × 1440（21:9）", "3840 × 2160", "跟随显示器"]
+const RESOLUTION_SIZES := [Vector2i(1280, 720), Vector2i(1600, 900), Vector2i(1920, 1080),
+		Vector2i(2560, 1440), Vector2i(3440, 1440), Vector2i(3840, 2160), Vector2i.ZERO]
+var resolution_index := 2
 
-var shadow_quality := 2
-var gi_mode := 1
-var fog_quality := 2
+const UI_SCALE_LABELS := ["80%", "90%", "100%", "110%", "125%"]
+const UI_SCALE_VALUES := [0.8, 0.9, 1.0, 1.1, 1.25]
+## 界面按 1600x900 设计；窗口小于它时自动缩小，大于它时自动放大，避免小屏看不清。
+const UI_DESIGN_SIZE := Vector2(1600.0, 900.0)
+const FPS_CAP_LABELS := ["30", "60", "120", "240", "无上限"]
+const FPS_CAP_VALUES := [30, 60, 120, 240, 0]
+var fps_cap_index := 4
+var ui_scale_index := 2
+
+
+var shadow_quality := 0
+var gi_mode := 0
+var fog_quality := 0
 var aa_mode := 1
 ## 光线追踪模式（GPU 光线步进）：SDFGI 漫反射光线 + SSIL + 高步进 SSR。
 ## 说明：Godot 4.7 的 Forward+ 场景渲染器没有硬件 RT 核心（DXR/VK_KHR_ray_tracing）接入，
@@ -365,7 +412,7 @@ var aa_mode := 1
 var rt_mode := false
 ## GPU 加速总开关：关掉后停用 SDFGI / SSIL / 体积雾 / SSR 这些 GPU 重负载效果，
 ## 只保留 SSAO + 泛光。显卡型号和驱动信息由 GpuBoot 在启动时探测并写在这里。
-var gpu_accel := true
+var gpu_accel := false
 
 ## 显卡选择：-1 自动（系统默认），>=0 对应 Vulkan/Godot 枚举到的设备序号，
 ## 通过命令行 --gpu-index N 在下次启动生效（笔记本双显卡时用来强制独显）。
@@ -395,6 +442,9 @@ func _ready() -> void:
 	_ensure_medical_stock()
 	_load_devices()
 	load_quality()
+	apply_display_mode()
+	apply_ui_scale()
+	get_tree().root.size_changed.connect(_on_root_size_changed)
 	load_player_name()
 	load_bindings()
 	profile.load_from_disk()
@@ -408,7 +458,21 @@ func load_quality() -> void:
 		return
 	var cfg := ConfigFile.new()
 	if cfg.load("user://settings.cfg") == OK:
-		quality_level = clampi(int(cfg.get_value("video", "quality", 2)), 0, 3)
+		# 一次性迁移到"安全默认"：本机 6G 显存跑全屏 + 极高画质会在启动
+		# 分配 SDFGI 级联时 VkResult -2（显存不足）直接崩溃。
+		# 只做一次，之后玩家在设置里怎么调都尊重玩家。
+		if not bool(cfg.get_value("video", "safe_defaults_v1", false)):
+			cfg.set_value("video", "quality", 0)
+			cfg.set_value("video", "display_mode", 2)
+			cfg.set_value("video", "gpu_accel", false)
+			cfg.set_value("video", "shadow", 0)
+			cfg.set_value("video", "gi", 0)
+			cfg.set_value("video", "fog", 0)
+			cfg.set_value("video", "aa", 0)
+			cfg.set_value("video", "rt", false)
+			cfg.set_value("video", "safe_defaults_v1", true)
+			cfg.save("user://settings.cfg")
+		quality_level = clampi(int(cfg.get_value("video", "quality", 0)), 0, 3)
 		vsync_enabled = bool(cfg.get_value("video", "vsync", false))
 		mouse_sens_mult = clampf(float(cfg.get_value("input", "sensitivity", 1.0)), 0.4, 2.5)
 		fov_setting = clampf(float(cfg.get_value("video", "fov", 80.0)), 70.0, 100.0)
@@ -418,8 +482,14 @@ func load_quality() -> void:
 		gi_mode = clampi(int(cfg.get_value("video", "gi", defaults["gi"])), 0, 2)
 		fog_quality = clampi(int(cfg.get_value("video", "fog", defaults["fog"])), 0, 2)
 		aa_mode = clampi(int(cfg.get_value("video", "aa", defaults["aa"])), 0, 2)
+		# 老存档缺这一项时也落到窗口化：全屏 + 高画质在这台机器上会 OOM。
+		display_mode = clampi(int(cfg.get_value("video", "display_mode", 2)), 0, 2)
+		fps_cap_index = clampi(int(cfg.get_value("video", "fps_cap", 4)), 0, 4)
+		ui_scale_index = clampi(int(cfg.get_value("video", "ui_scale", 2)), 0, UI_SCALE_VALUES.size() - 1)
+		resolution_index = clampi(int(cfg.get_value("video", "resolution", 2)), 0,
+				RESOLUTION_SIZES.size() - 1)
 		rt_mode = bool(cfg.get_value("video", "rt", false))
-		gpu_accel = bool(cfg.get_value("video", "gpu_accel", true))
+		gpu_accel = bool(cfg.get_value("video", "gpu_accel", false))
 		gpu_index = clampi(int(cfg.get_value("video", "gpu_index", -1)), -1, 15)
 
 
@@ -488,6 +558,10 @@ func _save_video() -> void:
 	cfg.set_value("video", "gpu_accel", gpu_accel)
 	cfg.set_value("video", "gpu_index", gpu_index)
 	cfg.set_value("video", "vsync", vsync_enabled)
+	cfg.set_value("video", "display_mode", display_mode)
+	cfg.set_value("video", "fps_cap", fps_cap_index)
+	cfg.set_value("video", "ui_scale", ui_scale_index)
+	cfg.set_value("video", "resolution", resolution_index)
 	cfg.save("user://settings.cfg")
 
 
@@ -498,8 +572,193 @@ func _refresh_graphics() -> void:
 
 
 ## 垂直同步开关：切换后立刻生效，并写进 settings.cfg。
+## 显示模式切换。无边框窗口 = 普通窗口去掉边框并铺满当前屏幕，
+## 这样切出去不会像全屏那样把游戏挂起，也不会有标题栏挡住边。
+## 帧率上限对应的实际值（0 = 不限）。
+func fps_cap_value() -> int:
+	return int(FPS_CAP_VALUES[clampi(fps_cap_index, 0, FPS_CAP_VALUES.size() - 1)])
+
+
+## 界面大小：只放大/缩小 HUD 与菜单，不影响 3D 渲染分辨率。
+func set_ui_scale(index: int) -> void:
+	# 界面大小不闪窗口、也不可能把玩家坑死，改了就立刻生效并存盘（不走草稿）。
+	ui_scale_index = clampi(index, 0, UI_SCALE_VALUES.size() - 1)
+	apply_ui_scale()
+	_save_video()
+
+
+func apply_ui_scale() -> void:
+	if DisplayServer.get_name() == "headless" or get_tree() == null:
+		return
+	var win := get_tree().root
+	if win == null:
+		return
+	win.content_scale_factor = ui_scale_factor()
+
+
+## 实际缩放系数 = 分辨率自适应 × 玩家手动倍率。
+func ui_scale_factor() -> float:
+	var px := DisplayServer.window_get_size()
+	if px.x <= 0 or px.y <= 0:
+		px = Vector2i(1600, 900)
+	var auto := minf(float(px.x) / UI_DESIGN_SIZE.x, float(px.y) / UI_DESIGN_SIZE.y)
+	auto = clampf(auto, 0.7, 1.8)
+	return clampf(auto * float(UI_SCALE_VALUES[ui_scale_index]), 0.5, 2.4)
+
+
+## 窗口尺寸变化时重新算界面缩放（分屏、拖窗口、改分辨率都会触发）。
+func _on_root_size_changed() -> void:
+	apply_ui_scale()
+
+
+## 设置草稿：玩家在设置页里的修改先只改字段，点「应用」才真正生效并存盘。
+## 主要防「改分辨率/显示模式后黑屏又改不回来」。
+var settings_draft := false
+var _draft_snapshot: Dictionary = {}
+
+
+func begin_settings_draft() -> void:
+	if settings_draft:
+		return
+	settings_draft = true
+	_draft_snapshot = {
+		"display_mode": display_mode,
+		"resolution": resolution_index,
+		"fps_cap": fps_cap_index,
+		"ui_scale": ui_scale_index,
+		"vsync": vsync_enabled,
+	}
+
+
+func commit_settings_draft() -> void:
+	if not settings_draft:
+		return
+	settings_draft = false
+	_draft_snapshot.clear()
+	apply_display_mode()
+	apply_ui_scale()
+	_save_video()
+	if not vsync_enabled:
+		Engine.max_fps = fps_cap_value()
+
+
+func revert_settings_draft() -> void:
+	if _draft_snapshot.is_empty():
+		settings_draft = false
+		return
+	display_mode = int(_draft_snapshot.get("display_mode", display_mode))
+	resolution_index = int(_draft_snapshot.get("resolution", resolution_index))
+	fps_cap_index = int(_draft_snapshot.get("fps_cap", fps_cap_index))
+	ui_scale_index = int(_draft_snapshot.get("ui_scale", ui_scale_index))
+	vsync_enabled = bool(_draft_snapshot.get("vsync", vsync_enabled))
+	settings_draft = false
+	_draft_snapshot.clear()
+	apply_display_mode()
+	apply_ui_scale()
+	if not vsync_enabled:
+		Engine.max_fps = fps_cap_value()
+
+
+## 帧率上限：垂直同步开着时由 vsync 管，这里不改 max_fps；关着时直接写到引擎。
+func set_fps_cap(index: int) -> void:
+	# 帧率上限同样即时生效 + 存盘。
+	fps_cap_index = clampi(index, 0, FPS_CAP_VALUES.size() - 1)
+	_save_video()
+	if not vsync_enabled:
+		Engine.max_fps = fps_cap_value()
+
+
+func set_display_mode(mode: int) -> void:
+	display_mode = clampi(mode, 0, 2)
+	if settings_draft:
+		return
+	apply_display_mode()
+	_save_video()
+
+
+## 当前选择的分辨率；"跟随显示器"直接用主屏尺寸。
+func resolution_size() -> Vector2i:
+	var preset: Vector2i = RESOLUTION_SIZES[clampi(resolution_index, 0, RESOLUTION_SIZES.size() - 1)]
+	if preset == Vector2i.ZERO:
+		return DisplayServer.screen_get_size(DisplayServer.window_get_current_screen())
+	return preset
+
+
+## 分辨率只影响窗口化/无边框；全屏永远铺满当前显示器（引擎自己处理缩放）。
+func set_resolution(index: int) -> void:
+	resolution_index = clampi(index, 0, RESOLUTION_SIZES.size() - 1)
+	if settings_draft:
+		return
+	apply_display_mode()
+	_save_video()
+
+
+func apply_display_mode() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var screen := DisplayServer.window_get_current_screen()
+	var screen_size := DisplayServer.screen_get_size(screen)
+	var screen_pos := DisplayServer.screen_get_position(screen)
+	match display_mode:
+		0:
+			DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+			# 选具体分辨率就用独占全屏：Godot 里独占全屏下改窗口尺寸才会真正切换显示分辨率。
+			# 选「跟随显示器」则用普通全屏，保持桌面原生分辨率，避免来回切模式黑屏。
+			# 全屏切独占会黑一下（这是玩家要的效果），但 Godot 没有"改显示器分辨率"的
+			# API：window_set_size 在独占全屏里会被忽略。真正的"低分辨率"由
+			# apply_render_resolution() 用视口缩放做，画面会按所选分辨率渲染再拉满。
+			if resolution_index < RESOLUTION_SIZES.size() - 1:
+				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+			else:
+				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		1:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+			DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
+			DisplayServer.window_set_position(screen_pos)
+			DisplayServer.window_set_size(screen_size)
+		_:
+			DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+			# 窗口化时用选好的分辨率；超过当前屏幕就等比缩到 90% 内，避免窗口伸出屏幕。
+			var want := resolution_size()
+			var limit := Vector2i(int(screen_size.x * 0.9), int(screen_size.y * 0.9))
+			if want.x > limit.x or want.y > limit.y:
+				var fit := minf(float(limit.x) / float(want.x), float(limit.y) / float(want.y))
+				want = Vector2i(int(want.x * fit), int(want.y * fit))
+			DisplayServer.window_set_size(want)
+			DisplayServer.window_set_position(screen_pos + (screen_size - want) / 2)
+	apply_render_resolution()
+
+
+## 渲染分辨率：全屏/无边框下按所选分辨率渲染整帧再放大到窗口，
+## 效果等同于"改分辨率"（画面更糊、GPU 更省），但显示器模式不变、不会黑屏。
+func apply_render_resolution() -> void:
+	if DisplayServer.get_name() == "headless" or get_tree() == null:
+		return
+	var win := get_tree().root
+	if win == null:
+		return
+	var native := DisplayServer.screen_get_size()
+	var target := resolution_size()
+	var low_res := display_mode != 2 \
+			and resolution_index < RESOLUTION_SIZES.size() - 1 \
+			and (target.x < native.x or target.y < native.y)
+	if low_res:
+		win.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
+		win.content_scale_size = target
+		win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		win.content_scale_factor = ui_scale_factor()
+	else:
+		win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+		win.content_scale_size = Vector2i.ZERO
+		win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		win.content_scale_factor = ui_scale_factor()
+
+
 func set_vsync(enabled: bool) -> void:
 	vsync_enabled = enabled
+	if settings_draft:
+		return
 	var cfg := ConfigFile.new()
 	cfg.load("user://settings.cfg")
 	cfg.set_value("video", "vsync", vsync_enabled)
@@ -833,6 +1092,81 @@ func apply_campaign_loadout() -> void:
 		deployed_throwables[id] = int(lo.get("throwables", {}).get(id, 0))
 	for id in MEDICAL_IDS:
 		deployed_medical[id] = int(lo.get("medical", {}).get(id, 0))
+
+
+# ---- PVP 预设模式 ----
+
+## 主机选定预设后落到这里（客户端由 _sync_world 写）；写完立刻裁剪当前配装，
+## 免得界面上还挂着一把本局根本带不上的枪。
+func set_match_rules(rules: Dictionary) -> void:
+	match_rules = rules.duplicate(true) if typeof(rules) == TYPE_DICTIONARY else {}
+	prune_loadout_to_match_rules()
+
+
+## 这套预设允许这把枪吗。空规则 / 没写 weapons = 不限制。
+func match_weapon_allowed(weapon_id: String) -> bool:
+	var list: Array = match_rules.get("weapons", [])
+	return true if list.is_empty() else list.has(weapon_id)
+
+
+## 这套预设允许这个槽位吗。空规则 / 没写 slots = 三格都能填。
+func match_slot_allowed(slot_key: String) -> bool:
+	var list: Array = match_rules.get("slots", [])
+	return true if list.is_empty() else list.has(slot_key)
+
+
+func match_gear_allowed() -> bool:
+	return bool(match_rules.get("allow_gear", true))
+
+
+func match_throwables_allowed() -> bool:
+	return bool(match_rules.get("allow_throwables", true))
+
+
+func match_medical_allowed() -> bool:
+	return bool(match_rules.get("allow_medical", true))
+
+
+## 规则变了以后把已经配好的东西裁到合规：
+## 不许的槽位/武器连着它的配件一起清，轻装对局直接脱掉全部护具，
+## 不许的投掷物与医疗数量归零。重复调用是安全的（幂等）。
+func prune_loadout_to_match_rules() -> void:
+	var ids: Array[String] = []
+	var keys: Array[String] = []
+	for i in deployed_weapon_ids.size():
+		var wid := String(deployed_weapon_ids[i])
+		var key := String(deployed_slot_keys[i]) if i < deployed_slot_keys.size() else ""
+		# 槽位和枪必须同时合规：手枪对局里把步枪塞进 sidearm 也要被挡掉。
+		if not match_weapon_allowed(wid) or not match_slot_allowed(key):
+			attachments_by_weapon.erase(wid)
+			continue
+		ids.append(wid)
+		keys.append(key)
+	deployed_weapon_ids = ids
+	deployed_slot_keys = keys
+
+	if not match_gear_allowed():
+		var no_parts: Array[String] = []
+		player_loadout.set_carrier("carrier_none")
+		player_loadout.set_plate_parts(no_parts)
+		player_loadout.set_helmet("helmet_none")
+		player_loadout.set_mask("mask_none")
+		player_loadout.set_headset("headset_none")
+		player_loadout.set_rig("rig_none")
+		equipped_device = ""
+		optic_device = ""
+		carried_optics.clear()
+		equipped_equipment = ""
+		carried_deployables.clear()
+		support_carry_by_type.clear()
+
+	if not match_throwables_allowed():
+		for id in THROWABLE_IDS:
+			deployed_throwables[id] = 0
+
+	if not match_medical_allowed():
+		for id in MEDICAL_IDS:
+			deployed_medical[id] = 0
 
 
 func campaign_loadout_ids() -> Array[String]:
@@ -1274,6 +1608,89 @@ func set_item_count(id: String, count: int) -> void:
 # ================================================================ 军械库：解锁与买断
 
 ## 训练场与 F1 调试开关跳过一切解锁/买断限制。
+func _parse_dict(text: String) -> Dictionary:
+	var out: Dictionary = {}
+	if text.strip_edges() == "":
+		return out
+	var parsed: Variant = JSON.parse_string(text)
+	if parsed is Dictionary:
+		out = parsed
+	return out
+
+
+## 击杀记账：武器使用、阵营击杀、最远距离，以及特殊武器 100 杀保底。
+func record_kill(faction: String, weapon_id: String, distance: float) -> void:
+	career_kills += 1
+	if distance > career_best_distance:
+		career_best_distance = distance
+	if weapon_id != "":
+		career_by_weapon[weapon_id] = int(career_by_weapon.get(weapon_id, 0)) + 1
+	if faction == "taliban":
+		career_kills_taliban += 1
+	elif faction == "blackfox":
+		career_kills_blackfox += 1
+	if not SPECIAL_DROP_CHANCE.has(faction):
+		_save_armory()
+		return
+	var progress := int(special_kill_progress.get(faction, 0)) + 1
+	special_kill_progress[faction] = progress
+	if progress >= SPECIAL_DROP_EVERY:
+		special_kill_progress[faction] = 0
+		if randf() < float(SPECIAL_DROP_CHANCE[faction]):
+			special_drop_pending = true
+	_save_armory()
+
+
+func record_map_play(map_key: String) -> void:
+	var entry: Dictionary = career_maps.get(map_key, {"plays": 0, "wins": 0})
+	entry["plays"] = int(entry.get("plays", 0)) + 1
+	career_maps[map_key] = entry
+	_save_armory()
+
+
+func record_map_win(map_key: String) -> void:
+	var entry: Dictionary = career_maps.get(map_key, {"plays": 0, "wins": 0})
+	entry["wins"] = int(entry.get("wins", 0)) + 1
+	career_maps[map_key] = entry
+	_save_armory()
+
+
+func record_mission_done() -> void:
+	career_missions += 1
+	_save_armory()
+
+
+## 生涯页：枪械使用榜 [{id, name, count}]，按次数降序。
+func career_weapon_ranking(limit := 5) -> Array:
+	var rows: Array = []
+	for wid: String in career_by_weapon.keys():
+		var def: WeaponDef = WeaponDefs.by_id(wid)
+		rows.append({"id": wid, "name": def.display_name if def != null else wid,
+				"count": int(career_by_weapon.get(wid, 0))})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["count"]) > int(b["count"]))
+	if limit > 0 and rows.size() > limit:
+		rows = rows.slice(0, limit)
+	return rows
+
+
+func career_favorite_weapon() -> Dictionary:
+	var rows := career_weapon_ranking(1)
+	return rows[0] if not rows.is_empty() else {}
+
+
+## 下一局开局要刷的那把特殊武器（消费型：取出即清空并落盘）。
+func take_pending_special_drop() -> String:
+	if not special_drop_pending:
+		return ""
+	special_drop_pending = false
+	var pool := WeaponDefs.special_ids()
+	if pool.is_empty():
+		return ""
+	career_special_found += 1
+	_save_armory()
+	return pool[randi() % pool.size()]
+
+
 func armory_active() -> bool:
 	return unlock_all or training_range or campaign_active()
 
@@ -1305,6 +1722,9 @@ func weapon_unlocked(weapon_id: String) -> bool:
 
 ## 是否已买断。开局三把枪视为自带，其余空手就是空手。
 func weapon_owned(weapon_id: String) -> bool:
+	# 特殊武器只有缴获一条路：拿到就永久可用，不进商店。
+	if WeaponDefs.is_special(weapon_id):
+		return true
 	return armory_active() or STARTER_WEAPONS.has(weapon_id) or owned_weapons.has(weapon_id)
 
 
@@ -1654,6 +2074,16 @@ func _save_armory() -> void:
 	cfg.set_value("armory", "throwables", PackedStringArray(owned_throwables))
 	cfg.set_value("armory", "gear", PackedStringArray(owned_gear))
 	cfg.set_value("armory", "unlock_all", unlock_all)
+	cfg.set_value("armory", "career_kills", career_kills)
+	cfg.set_value("armory", "career_kills_taliban", career_kills_taliban)
+	cfg.set_value("armory", "career_kills_blackfox", career_kills_blackfox)
+	cfg.set_value("armory", "career_best_distance", career_best_distance)
+	cfg.set_value("armory", "career_missions", career_missions)
+	cfg.set_value("armory", "career_special_found", career_special_found)
+	cfg.set_value("armory", "career_by_weapon", JSON.stringify(career_by_weapon))
+	cfg.set_value("armory", "career_maps", JSON.stringify(career_maps))
+	cfg.set_value("armory", "special_kill_progress", JSON.stringify(special_kill_progress))
+	cfg.set_value("armory", "special_drop_pending", special_drop_pending)
 	cfg.save(ARMORY_PATH)
 
 
@@ -1673,6 +2103,18 @@ func _load_armory() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(ARMORY_PATH) != OK:
 		return
+	career_kills = int(cfg.get_value("armory", "career_kills", 0))
+	career_kills_taliban = int(cfg.get_value("armory", "career_kills_taliban", 0))
+	career_kills_blackfox = int(cfg.get_value("armory", "career_kills_blackfox", 0))
+	career_best_distance = float(cfg.get_value("armory", "career_best_distance", 0.0))
+	career_missions = int(cfg.get_value("armory", "career_missions", 0))
+	career_special_found = int(cfg.get_value("armory", "career_special_found", 0))
+	career_by_weapon = _parse_dict(String(cfg.get_value("armory", "career_by_weapon", "{}")))
+	career_maps = _parse_dict(String(cfg.get_value("armory", "career_maps", "{}")))
+	special_kill_progress = _parse_dict(String(cfg.get_value("armory", "special_kill_progress", "{}")))
+	if special_kill_progress.is_empty():
+		special_kill_progress = {"taliban": 0, "blackfox": 0}
+	special_drop_pending = bool(cfg.get_value("armory", "special_drop_pending", false))
 	for raw in cfg.get_value("armory", "weapons", PackedStringArray()):
 		var wid := String(raw)
 		if WEAPON_IDS.has(wid) and not owned_weapons.has(wid):
@@ -2897,6 +3339,11 @@ func owned_attachment(id: String) -> bool:
 ## 某把枪当前槽位上的配件 id；空串表示原厂状态。
 ## 弹匣槽没配过时按 standard 处理，WeaponController 的容量计算不需要再判空。
 func get_attachment(weapon_id: String, slot: String) -> String:
+	# 特殊武器（缴获限定）的配件是出厂的，玩家改不了：这里优先返回预设，
+	# 覆盖存档里可能残留的旧配件配置。
+	var preset: Dictionary = WeaponDefs.special_attachments(weapon_id)
+	if preset.has(slot):
+		return String(preset[slot])
 	var map: Dictionary = attachments_by_weapon.get(weapon_id, {})
 	var aid := String(map.get(slot, ""))
 	if aid == "" and slot == "mag":
@@ -2918,6 +3365,9 @@ func effective_optic(weapon_id: String) -> String:
 ## 把配件装到武器的指定槽位。传 none 或空串表示卸下。
 func equip_attachment(weapon_id: String, slot: String, attachment_id: String) -> bool:
 	if not Items.SLOTS.has(slot) or not weapon_id in WEAPON_IDS:
+		return false
+	# 特殊武器锁死改装：配件由 WeaponDefs.SPECIAL_ATTACHMENTS 决定。
+	if WeaponDefs.is_special(weapon_id):
 		return false
 	if attachment_id == "" or attachment_id == "none":
 		_clear_slot(weapon_id, slot)
