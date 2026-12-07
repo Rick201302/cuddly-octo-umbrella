@@ -14,6 +14,8 @@ func _ready() -> void:
 		await get_tree().process_frame
 	print("SET: 实景层可见=%s 耗时=%d ms" % [str(_live_visible(lobby)), Time.get_ticks_msec() - t0])
 	lobby.call("_show_page", "settings")
+	# 「大厅背景」在「画面」分页（index 1），默认停在「显示」分页。
+	lobby.call("_on_settings_tab", 1)
 	await get_tree().create_timer(1.0).timeout
 	var btns: Array = lobby.get("_lobby_bg_buttons")
 	print("SET: 大厅背景按钮数=%d" % btns.size())

@@ -942,6 +942,7 @@ func _rebuild_settings_body() -> void:
 	_fps_buttons.clear()
 	_ui_scale_buttons.clear()
 	_resolution_buttons.clear()
+	_lobby_bg_buttons.clear()
 	_gpu_info_label = null
 	for i in _settings_tab_buttons.size():
 		_style_mode_button(_settings_tab_buttons[i], i == _settings_tab)

@@ -270,5 +270,9 @@ func _add_quad(parent: Node3D, pos: Vector3, _unused: Vector3, _rot: float, mat:
 
 func _teardown() -> void:
 	if _vp != null and is_instance_valid(_vp):
-		_vp.queue_free()
+		# 立即释放而不是 queue_free：预热用的 SubViewport 带着自己的 World3D 和
+		# 一堆 RID，等到帧末才释放的话，退出游戏时会报 ObjectDB 泄漏。
+		if _vp.get_parent() != null:
+			_vp.get_parent().remove_child(_vp)
+		_vp.free()
 	_vp = null
