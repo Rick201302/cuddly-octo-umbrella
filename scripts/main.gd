@@ -14,6 +14,7 @@ const EncounterDirectorScript := preload("res://scripts/game/encounter_director.
 const GridMapBuilderScript := preload("res://scripts/game/grid_map_builder.gd")
 const MapStoreScript := preload("res://scripts/game/map_store.gd")
 const TerminalOverlayScript := preload("res://scripts/ui/terminal_overlay.gd")
+const EnterOverlayScript := preload("res://scripts/ui/enter_overlay.gd")
 ## 远郊长街的预设名（assets/maps/presets/远郊长街.json，tools/gen_presets.py 生成）。
 const LONGSTREET_PRESET := "远郊长街"
 const Ind04GenScript := preload("res://scripts/maps/ind04_gen.gd")
@@ -32,6 +33,8 @@ var mission_director: Node
 ## 遭遇战导演；只订阅任务导演信号，不反向调用。
 var encounter_director: Node
 # 昼夜切换要改这些节点的属性，_setup_environment 里保存引用。
+## 进图过渡遮罩：建图、摆敌人、烘导航、首帧编译全在它后面完成。
+var _enter_overlay: CanvasLayer
 var _world_env: WorldEnvironment
 var _sky_mat: ProceduralSkyMaterial
 var _sun: DirectionalLight3D
@@ -101,6 +104,11 @@ var _mission_begin_pending := false
 
 
 func _ready() -> void:
+	# 进图要建整张地图、摆敌人、烘焙导航、提交首帧渲染，实测七八秒。
+	# 遮罩先挂上并画出一帧，后面这些重活就都落在它背后：
+	# 同样的耗时，观感从「大厅画面冻住」变成「在部署战场」。
+	await _begin_enter_overlay("正在部署战场…")
+
 	# 手柄绑定在运行时补，不写进 project.godot，键鼠布局保持原样。
 	if get_node_or_null("GamepadSupport") == null:
 		var pad := GamepadSupport.new()
@@ -190,7 +198,13 @@ func _ready() -> void:
 	level = _make_level()
 	level.name = "Level"
 	add_child(level)
-	level.build()
+	# 分帧建图：阶段之间让出帧，遮罩的进度条能往前走。
+	# 没有分帧版的建图器（例如网格预设图）退回同步构建，遮罩仍然挡在前面。
+	if level.has_method("build_staged"):
+		await level.build_staged(_on_build_step)
+	else:
+		_on_build_step(0.45, "正在建造战场")
+		level.build()
 	_built_map_size = _district_fingerprint()
 	_built_enemy_count = GameState.enemy_count_override
 
@@ -284,11 +298,44 @@ func _ready() -> void:
 	await get_tree().process_frame
 	# 纯 PVP 不生成敌人；合作与死亡竞赛都要激活小队。
 	if _has_enemies:
-		squad.activate()
+		# 敌人逐个生成（实测十几个要两秒），分帧后遮罩能继续推进度。
+		await squad.activate_staged(_on_build_step)
 	if Net.online():
 		_setup_net()
 	_world_ready = true
 	_maybe_begin_mission()
+	_finish_enter_overlay()
+
+
+## 挂上过渡遮罩并画出一帧，之后那些同步重活就都落在它背后。
+func _begin_enter_overlay(hint: String) -> void:
+	_enter_overlay = EnterOverlayScript.new()
+	_enter_overlay.name = "EnterOverlay"
+	add_child(_enter_overlay)
+	if _enter_overlay.has_method("set_progress"):
+		_enter_overlay.set_progress(0.02, hint)
+	# 先把这一帧画出来，否则遮罩要等重活干完才第一次出现。
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+
+
+## 建图进度 → 遮罩进度条。
+func _on_build_step(ratio: float, text: String) -> void:
+	if _enter_overlay != null:
+		_enter_overlay.set_progress(ratio, text)
+
+
+## 首帧渲染要把这张图的网格与管线全部提交（实测两秒左右），
+## 等两帧再淡出，这团时间也落在遮罩后面，玩家不会看到"部署台突然卡一下"。
+func _finish_enter_overlay() -> void:
+	if _enter_overlay == null:
+		return
+	var overlay := _enter_overlay
+	_enter_overlay = null
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		await RenderingServer.frame_post_draw
+	overlay.finish()
 
 
 ## 开发用终端：贴着出生点摆一台机柜，先验证「走近 → F → 敲命令 → ESC」这条链路。
@@ -540,6 +587,9 @@ func apply_time_of_day() -> void:
 
 
 func _process(delta: float) -> void:
+	# 生涯计时：只在真正跑关时累加，菜单和暂停不计。
+	if _mission_running() and not get_tree().paused:
+		GameState.career_best("playtime", GameState.career_stat("playtime") + delta)
 	# 夜视/热成像开关会改变环境光照；只在状态切换的那一帧重设，避免每帧刷材质。
 	var optic_day := GameState.night_mode and GameState.optic_device != ""
 	if optic_day != _optic_day_applied:
@@ -754,7 +804,9 @@ func _on_deployed() -> void:
 			# 联机敌人按下标同步，换派系必须整图重建并重新编敌方下标。
 			rebuild = true
 	if rebuild:
+		_begin_enter_overlay_now("正在重建战场…")
 		_rebuild_world()
+		_finish_enter_overlay()
 	apply_time_of_day()
 	restart_squad()
 	_last_faction = GameState.faction_id
@@ -949,6 +1001,15 @@ func _rebuild_world() -> void:
 	else:
 		_world_ready = true
 		_maybe_begin_mission()
+
+
+## 只挂遮罩、不等帧：重建是同步的，等帧反而会让调用点在重建之前就继续往下跑。
+func _begin_enter_overlay_now(hint: String) -> void:
+	_enter_overlay = EnterOverlayScript.new()
+	_enter_overlay.name = "EnterOverlay"
+	add_child(_enter_overlay)
+	if _enter_overlay.has_method("set_progress"):
+		_enter_overlay.set_progress(0.02, hint)
 
 
 ## 任务行动只在单机、非 PVP/死亡竞赛、非训练场成立。
@@ -1154,7 +1215,9 @@ func _on_world_params_changed(map_id: String, map_size: String, enemy_count: int
 	if deploy != null and deploy.has_method("_rebuild_content"):
 		deploy._rebuild_content()
 	if rebuild:
+		_begin_enter_overlay_now("正在重建战场…")
 		_rebuild_world()
+		_finish_enter_overlay()
 		apply_time_of_day()
 		if squad != null and _has_enemies:
 			squad.apply_night_gear(GameState.night_mode)
@@ -1217,6 +1280,7 @@ func _on_boss_killed() -> void:
 	# _settle 之后场景会重开，读不到本局的受伤记录。
 	var boss_ctx := GameState._daily_ctx()
 	GameState.daily.report("boss_kill", 1, boss_ctx)
+	GameState.career_bump("boss_kills", 1)
 	if player != null and is_instance_valid(player) and not bool(player.get("took_damage_session")):
 		GameState.daily.report("boss_no_damage", 1, boss_ctx)
 	# 升级树「特殊任务」门槛：击毙 Boss 一次即可解锁 fal 这类终局武器。

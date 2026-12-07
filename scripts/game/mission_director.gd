@@ -1103,6 +1103,7 @@ func _finish(success: bool) -> void:
 	# 每日任务「成功撤离」：只有真从撤离区走出去才算（失败/中止不算）。
 	if success:
 		GameState.daily.report("extraction", 1, GameState._daily_ctx())
+		GameState.career_bump("extractions", 1)
 		# 升级树的「特殊任务」门槛：完成一次任务行动即计数。
 		GameState.profile.report_quest("mission", 1)
 	mission_ended.emit(success)

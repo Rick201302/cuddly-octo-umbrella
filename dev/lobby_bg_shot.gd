@@ -6,7 +6,7 @@ extends Node
 func _ready() -> void:
 	GameState.skip_save_load = true
 	# 提前加载的遮罩会盖住整个大厅，取证时关掉。
-	GameState.preload_enabled = false
+	GameState.set("preload_enabled", false)
 	var lobby = load("res://scenes/lobby.tscn").instantiate()
 	add_child(lobby)
 	var t0 := Time.get_ticks_msec()

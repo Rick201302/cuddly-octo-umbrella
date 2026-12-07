@@ -94,6 +94,57 @@ var _sight_walls := 0
 
 
 func build() -> void:
+	var rng := _begin_build()
+	_add_ground()
+	_add_street()
+	_add_sidewalks()
+	_add_buildings(rng)
+	_add_sight_breakers(rng)
+	_add_street_props(rng)
+	_add_forest(rng)
+	_set_enemy_spawns(rng)
+	# 街道/地面/道具的静态视觉件统一合成，draw call 从几百降到十几个。
+	_flush_merge(self)
+	_bake()
+	_report_build(rng)
+
+
+## 分帧建图：把各阶段摊到多帧上跑，配合进入对局的遮罩显示进度。
+## 产出与 build() 完全一致（rng 调用顺序没变），只是不再一次性卡住主线程。
+## 楼体是最大的一块（中号图三秒左右），所以那一阶段按「每栋一帧」切。
+func build_staged(on_step: Callable = Callable()) -> void:
+	var rng := _begin_build()
+	await _advance(on_step, 0.06, "正在铺设地面")
+	_add_ground()
+	await _advance(on_step, 0.14, "正在铺街道")
+	_add_street()
+	_add_sidewalks()
+	await _advance(on_step, 0.20, "正在砌楼体")
+	await _add_buildings_staged(rng, on_step)
+	await _advance(on_step, 0.62, "正在摆放街道道具")
+	_add_sight_breakers(rng)
+	_add_street_props(rng)
+	_add_forest(rng)
+	await _advance(on_step, 0.72, "正在布置敌人出生点")
+	_set_enemy_spawns(rng)
+	await _advance(on_step, 0.80, "正在合并静态网格")
+	_flush_merge(self)
+	await _advance(on_step, 0.90, "正在烘焙导航")
+	_bake()
+	await _advance(on_step, 0.97, "战场就绪")
+	_report_build(rng)
+
+
+## 一次让出一帧，顺便把进度报给遮罩。没有回调也能跑（测试脚本会直接调）。
+func _advance(on_step: Callable, ratio: float, text: String) -> void:
+	if on_step.is_valid():
+		on_step.call(ratio, text)
+	await get_tree().process_frame
+
+
+## 清空状态、定尺寸与随机种子、定出生点。同步版与分帧版共用，
+## 任何会消耗 rng 的调用都必须留在这里，否则两张图的布局会分叉。
+func _begin_build() -> RandomNumberGenerator:
 	cover_points.clear()
 	enemy_spawns.clear()
 	furniture_obstacles.clear()
@@ -122,19 +173,10 @@ func build() -> void:
 	# 出生点先定下来：楼体布局、街道道具和敌人出生点都要避开南端清空区。
 	player_spawn = Vector3(0.0, 0.1, PLAY_HALF_Z - 10.0)
 	_set_pvp_spawns()
+	return rng
 
-	_add_ground()
-	_add_street()
-	_add_sidewalks()
-	_add_buildings(rng)
-	_add_sight_breakers(rng)
-	_add_street_props(rng)
-	_add_forest(rng)
-	_set_enemy_spawns(rng)
-	# 街道/地面/道具的静态视觉件统一合成，draw call 从几百降到十几个。
-	_flush_merge(self)
-	_bake()
 
+func _report_build(rng: RandomNumberGenerator) -> void:
 	print("RUINED: seed=%d buildings=%d static_boxes=%d cover=%d enemy_spawns=%d pvp_spawns=%d" % [
 		rng.seed, buildings.size(), _box_bodies, cover_points.size(),
 		enemy_spawns.size(), pvp_spawns.size()])
@@ -253,9 +295,51 @@ func _add_sidewalks() -> void:
 
 
 func _add_buildings(rng: RandomNumberGenerator) -> void:
+	var plan := _plan_buildings(rng)
+	if plan.is_empty():
+		return
+	var cells: Array = plan["cells"]
+	var apartments: Array = plan["apartments"]
+	var target: int = plan["target"]
+	var placed := 0
+	for cell: Rect2 in cells:
+		if placed >= target:
+			break
+		if _add_one_building(cell, placed, apartments, rng):
+			placed += 1
+	_add_roofs(rng)
+
+
+## 分帧版：每栋楼之间让出一帧。楼体阶段占总建图时间的一半以上，
+## 一次性做完会冻住三秒，切成一栋一帧后至少遮罩的进度条能往前走。
+func _add_buildings_staged(rng: RandomNumberGenerator, on_step: Callable) -> void:
+	var plan := _plan_buildings(rng)
+	if plan.is_empty():
+		return
+	var cells: Array = plan["cells"]
+	var apartments: Array = plan["apartments"]
+	var target: int = plan["target"]
+	var placed := 0
+	for cell: Rect2 in cells:
+		if placed >= target:
+			break
+		if _add_one_building(cell, placed, apartments, rng):
+			placed += 1
+		await _advance(on_step, lerpf(0.20, 0.58,
+			clampf(float(placed) / float(maxi(target, 1)), 0.0, 1.0)), "正在砌楼体")
+	for i in buildings.size():
+		_add_roof_access(buildings[i], i, rng)
+		_add_roof_sandbags(buildings[i], rng)
+		await _advance(on_step, lerpf(0.58, 0.62,
+			float(i + 1) / float(maxi(buildings.size(), 1))), "正在加屋顶掩体")
+
+
+## 决定这一局摆哪些楼：抽格子、留小广场、锁定公寓位。
+## 会消耗 rng，所以同步版和分帧版都从这里开始，保证同一 seed 出同一张图。
+func _plan_buildings(rng: RandomNumberGenerator) -> Dictionary:
 	var usable := _layout_cells(rng)
 	if usable.size() < 2:
-		return
+		return {}
 
 	var target := rng.randi_range(BUILDING_COUNT_MIN, BUILDING_COUNT_MAX)
 	target = mini(target, usable.size() - 1)
@@ -269,25 +353,29 @@ func _add_buildings(rng: RandomNumberGenerator) -> void:
 	# 多地块要求：大图保证 2 栋三层公寓（CQB 据点），中小图至少 1 栋。
 	# 先锁定 1~2 个格子强制出公寓，其余格子走随机种类；保证每图必有 CQB 大楼。
 	var want_apartments := 2 if map_size_used == "large" else 1
-	var apartment_cells: Array[Rect2] = []
+	var apartment_cells: Array = []
 	for i in want_apartments:
 		var pick := usable[1 + i] if usable.size() > 1 + i else usable[0]
 		apartment_cells.append(pick)
 
-	var placed := 0
-	for cell in usable:
-		if placed >= target:
-			break
-		var plan := _plan_in_cell(cell, rng)
-		if plan.is_empty():
-			continue
-		if cell in apartment_cells:
-			plan["kind"] = "apartment"
-		_add_building(plan, placed, rng)
-		placed += 1
+	return {"cells": usable, "apartments": apartment_cells, "target": target}
 
-	# 所有楼体落位后再找坡道：四边哪边真正空着已经确定，
-	# 不会把坡道插进邻楼、主街/横街或出生清空区；实在放不下的楼就只保留女儿墙。
+
+## 在某个格子里落一栋楼。返回 true 表示这个格子真的摆上了（计数要 +1）。
+func _add_one_building(cell: Rect2, index: int, apartments: Array,
+		rng: RandomNumberGenerator) -> bool:
+	var plan := _plan_in_cell(cell, rng)
+	if plan.is_empty():
+		return false
+	if cell in apartments:
+		plan["kind"] = "apartment"
+	_add_building(plan, index, rng)
+	return true
+
+
+## 所有楼体落位后再找坡道：四边哪边真正空着已经确定，
+## 不会把坡道插进邻楼、主街/横街或出生清空区；实在放不下的楼就只保留女儿墙。
+func _add_roofs(rng: RandomNumberGenerator) -> void:
 	for i in buildings.size():
 		_add_roof_access(buildings[i], i, rng)
 		# 屋顶掩体：所有楼都有机会摆 1~2 组沙袋，给楼上交火提供低掩体。

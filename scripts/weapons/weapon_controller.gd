@@ -2140,6 +2140,7 @@ func _fire() -> void:
 		dir = dir.rotated(Vector3.UP, randf_range(-spread, spread))
 		dir = dir.rotated(camera.global_basis.x, randf_range(-spread, spread))
 		# 弹道按抛物线逐段推进：先积分速度再射线，命中点本身就是下坠后的位置。
+		GameState.career_bump("shots", 1)
 		var traced := _trace_bullet(space, from, dir, def.max_range)
 		var hit: Dictionary = traced["hit"]
 		var end_pos: Vector3 = traced["end"]
@@ -2147,6 +2148,7 @@ func _fire() -> void:
 			end_pos = hit.position
 			# 每日任务「冷枪」词条：记这一发到命中点的距离，爆头和击杀都要读。
 			GameState.daily_shot_distance = from.distance_to(hit.position)
+			GameState.career_bump("hits", 1)
 			var collider = hit.collider
 			# 命中特效的类型：这一发按"打到了什么"标好，命中后统一交给 HitFx.impact。
 			var impact_kind := ""
@@ -2183,6 +2185,7 @@ func _fire() -> void:
 							and not collider.is_in_group("training_targets"):
 						dmg *= HEADSHOT_MULT
 						GameState.daily.report("headshots", 1, GameState._daily_ctx())
+						GameState.career_bump("headshots", 1)
 					if collider.has_method("take_hit"):
 						var part := _hit_part(collider, hit.position)
 						# 头部被护甲覆盖时算头盔，其余算肉体 —— 只影响特效类型，不影响伤害。

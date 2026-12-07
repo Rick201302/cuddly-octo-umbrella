@@ -155,6 +155,15 @@ func activate() -> void:
 	_spawn()
 
 
+## 分帧版激活：进图时用这个，敌人逐个生成，不在一帧里堵两秒。
+func activate_staged(on_step: Callable = Callable()) -> void:
+	if _active:
+		return
+	_active = true
+	faction_id = _resolve_faction_id()
+	await spawn_staged(on_step)
+
+
 ## 重建小队：部署台换了派系后调用，清理旧单位再按当前派系重新生成。
 func respawn() -> void:
 	for e in enemies:
@@ -209,12 +218,39 @@ func _resolve_faction_id() -> String:
 
 
 func _spawn() -> void:
+	var plan := _spawn_plan()
+	if plan.is_empty():
+		return
+	var kinds: Array = plan["kinds"]
+	var pool: Array = plan["pool"]
+	for i in kinds.size():
+		_spawn_one(i, String(kinds[i]), pool)
+
+
+## 分帧生成：进图时这一步实测两秒左右（十几个敌人的模型、AI、导航一起建），
+## 放到一帧里就是一次明显的卡顿。每生成一个让一帧，遮罩的进度条能继续走。
+func spawn_staged(on_step: Callable = Callable()) -> void:
+	var plan := _spawn_plan()
+	if plan.is_empty():
+		return
+	var kinds: Array = plan["kinds"]
+	var pool: Array = plan["pool"]
+	for i in kinds.size():
+		_spawn_one(i, String(kinds[i]), pool)
+		if on_step.is_valid():
+			on_step.call(0.985 + 0.013 * float(i + 1) / float(kinds.size()), "正在部署敌人")
+		await get_tree().process_frame
+
+
+## 决定这一局生成多少人、什么兵种、从哪些点出。
+## 会写 _reinforce_budget 等状态，所以同步与分帧两条路都从这里进。
+func _spawn_plan() -> Dictionary:
 	# respawn() 不经过 activate()；未激活时绝不能再把敌人建出来。
 	if not _active or level == null:
-		return
+		return {}
 	var spawns := level.enemy_spawns
 	if spawns.is_empty():
-		return
+		return {}
 	# 人数 = 派系模板 × 场地大小系数 × 合作模式 1.6 倍。正式城区扩到 100×140 后
 	# 敌人太稀，会变成逐个点名；提高密度但不超过出生点数量，避免敌人叠点。
 	# 至少 10 人，保证大城区里始终有足够的目标可打。
@@ -258,25 +294,29 @@ func _spawn() -> void:
 			kind_pick = "rifleman"
 		kinds.append(kind_pick)
 		pick += 1
-	for i in kinds.size():
-		var kind: String = kinds[i]
-		var type_def := Factions.apply_modifiers(faction_id, EnemyTypes.by_kind(kind))
-		var enemy := EnemyAgent.new()
-		# 派系必须在 add_child 之前写入：模型在 _ready 里按派系加黑色标记。
-		enemy.faction_id = faction_id
-		enemy.name = "Enemy%d_%s" % [i, kind]
-		add_child(enemy)
-		enemy.global_position = _spawn_position(spawn_pool, i)
-		enemy.role = _role_for(kind, i)
-		enemy.configure(level, self, player, type_def)
-		# 黑杰克小队全员热成像：可见的红点标记 + 透烟观察。
-		if bool(Factions.by_id(faction_id).get("thermal_all", false)):
-			enemy.add_thermal_device()
-		enemies.append(enemy)
-		# Boss 占指挥官位置：协同战术（围房/狙击待命）靠 is_leader_alive() 和
-		# is_commander 的实例调 assign_orders()，不把 Boss 放进这个槽位就永远没人下命令。
-		if kind == "commander" or kind == "boss":
-			commander = enemy
+	return {"kinds": kinds, "pool": spawn_pool}
+
+
+## 建一个敌人。顺序不能换：派系要在 add_child 之前写（模型在 _ready 里按派系加标记），
+## configure() 要在 add_child 之后（它依赖节点已入树）。
+func _spawn_one(index: int, kind: String, pool: Array) -> void:
+	var type_def := Factions.apply_modifiers(faction_id, EnemyTypes.by_kind(kind))
+	var enemy := EnemyAgent.new()
+	# 派系必须在 add_child 之前写入：模型在 _ready 里按派系加黑色标记。
+	enemy.faction_id = faction_id
+	enemy.name = "Enemy%d_%s" % [index, kind]
+	add_child(enemy)
+	enemy.global_position = _spawn_position(pool, index)
+	enemy.role = _role_for(kind, index)
+	enemy.configure(level, self, player, type_def)
+	# 黑杰克小队全员热成像：可见的红点标记 + 透烟观察。
+	if bool(Factions.by_id(faction_id).get("thermal_all", false)):
+		enemy.add_thermal_device()
+	enemies.append(enemy)
+	# Boss 占指挥官位置：协同战术（围房/狙击待命）靠 is_leader_alive() 和
+	# is_commander 的实例调 assign_orders()，不把 Boss 放进这个槽位就永远没人下命令。
+	if kind == "commander" or kind == "boss":
+		commander = enemy
 
 
 ## 运行时补刷一个敌人（Boss 二阶段召唤支援）。返回新建的实例，失败返回 null。

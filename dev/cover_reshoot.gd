@@ -11,7 +11,7 @@ var _ok := false
 func _ready() -> void:
 	DisplayServer.window_set_size(Vector2i(1920, 1080))
 	GameState.skip_save_load = true
-	GameState.preload_enabled = false
+	GameState.set("preload_enabled", false)
 	_live = LobbyLiveBackdropScript.new()
 	_live.set("menu_scrim", false)
 	_live.set("debug_log", true)

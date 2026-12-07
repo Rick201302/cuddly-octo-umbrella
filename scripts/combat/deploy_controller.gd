@@ -127,6 +127,7 @@ func _cancel_place() -> void:
 
 
 func _finish_place() -> void:
+	GameState.career_bump("deployables", 1)
 	_cancel_place()
 	place()
 	# 放好了给一次轻振：读条结束那一下有"落位"的实感。

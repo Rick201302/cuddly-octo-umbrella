@@ -295,6 +295,26 @@ var career_missions := 0
 var career_special_found := 0
 var career_by_weapon: Dictionary = {}
 var career_maps: Dictionary = {}
+## 通用累计计数器（键 → 数值）。成就系统读这里，新增指标只需 career_bump，
+## 不必每加一项就在这个文件里加一个字段。
+var career_stats: Dictionary = {}
+
+## 打一枪/命中一次/爆头一次这类高频计数，读起来都是整数。
+func career_bump(key: String, amount: int = 1) -> void:
+	if amount == 0:
+		return
+	career_stats[key] = int(career_stats.get(key, 0)) + amount
+
+## 最大记录类（最远击杀、挑战最高分）。
+func career_best(key: String, value: float) -> void:
+	if value > float(career_stats.get(key, 0.0)):
+		career_stats[key] = value
+
+func career_stat(key: String) -> float:
+	return float(career_stats.get(key, 0.0))
+
+func career_stat_int(key: String) -> int:
+	return int(career_stats.get(key, 0))
 
 ## 特殊武器保底：每累计 100 个塔利班/黑杰克击杀掷一次对应掉率，
 ## 命中就写 special_drop_pending，下一局开局在地图上刷一把。
@@ -1649,6 +1669,9 @@ func record_kill(faction: String, weapon_id: String, distance: float) -> void:
 		career_kills_taliban += 1
 	elif faction == "blackfox":
 		career_kills_blackfox += 1
+	# 夜间击杀单独计数：成就「夜间作业」只认晚上打的（和每日任务同一个判定）。
+	if night_mode:
+		career_bump("night_kills", 1)
 	if not SPECIAL_DROP_CHANCE.has(faction):
 		_save_armory()
 		return
@@ -2102,6 +2125,7 @@ func _save_armory() -> void:
 	cfg.set_value("armory", "career_special_found", career_special_found)
 	cfg.set_value("armory", "career_by_weapon", JSON.stringify(career_by_weapon))
 	cfg.set_value("armory", "career_maps", JSON.stringify(career_maps))
+	cfg.set_value("armory", "career_stats", JSON.stringify(career_stats))
 	cfg.set_value("armory", "special_kill_progress", JSON.stringify(special_kill_progress))
 	cfg.set_value("armory", "special_drop_pending", special_drop_pending)
 	cfg.save(ARMORY_PATH)
@@ -2131,6 +2155,7 @@ func _load_armory() -> void:
 	career_special_found = int(cfg.get_value("armory", "career_special_found", 0))
 	career_by_weapon = _parse_dict(String(cfg.get_value("armory", "career_by_weapon", "{}")))
 	career_maps = _parse_dict(String(cfg.get_value("armory", "career_maps", "{}")))
+	career_stats = _parse_dict(String(cfg.get_value("armory", "career_stats", "{}")))
 	special_kill_progress = _parse_dict(String(cfg.get_value("armory", "special_kill_progress", "{}")))
 	if special_kill_progress.is_empty():
 		special_kill_progress = {"taliban": 0, "blackfox": 0}

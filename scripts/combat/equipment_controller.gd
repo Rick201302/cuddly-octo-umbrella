@@ -100,6 +100,7 @@ func unequip() -> void:
 
 ## 左键按下：盾牌举起 / 断线钳开始剪 / 测距仪测一次。
 func press_use() -> void:
+	GameState.career_bump("tools", 1)
 	match current_id:
 		"ballistic_shield":
 			if shield_durability > 0.0:

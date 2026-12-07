@@ -68,17 +68,7 @@ var _console_tip: Label3D
 
 
 func build() -> void:
-	cover_points.clear()
-	enemy_spawns.clear()
-	furniture_obstacles.clear()
-	buildings.clear()
-	_box_bodies = 0
-	_merge_buffer.clear()
-	play_bounds = Rect2(-RANGE_HALF_W, -RANGE_HALF_D,
-		RANGE_HALF_W * 2.0, RANGE_HALF_D * 2.0)
-	# 射击线在 z=78，面向 -Z。
-	player_spawn = Vector3(0.0, 0.25, 78.0)
-
+	_begin_range_build()
 	_add_range_ground()
 	_add_berms()
 	_add_targets()
@@ -91,6 +81,51 @@ func build() -> void:
 	# 这里不 flush 的话整块地坪和挡墙会变成"只有碰撞、看不见"。
 	_flush_merge(self)
 	_bake()
+	_report_range_build()
+
+
+## 分帧建图：和 build() 一样，只是每一步之间让出帧，遮罩的进度条能走。
+func build_staged(on_step: Callable = Callable()) -> void:
+	_begin_range_build()
+	await _advance(on_step, 0.10, "正在铺设靶场地面")
+	_add_range_ground()
+	_add_berms()
+	await _advance(on_step, 0.40, "正在摆放靶子")
+	_add_targets()
+	_add_signs()
+	_add_scoreboard()
+	_add_challenge_console()
+	await _advance(on_step, 0.62, "正在架设灯架")
+	_add_timer()
+	_add_floodlights()
+	await _advance(on_step, 0.78, "正在合并静态网格")
+	_flush_merge(self)
+	await _advance(on_step, 0.90, "正在烘焙导航")
+	_bake()
+	await _advance(on_step, 0.97, "靶场就绪")
+	_report_range_build()
+
+
+func _advance(on_step: Callable, ratio: float, text: String) -> void:
+	if on_step.is_valid():
+		on_step.call(ratio, text)
+	await get_tree().process_frame
+
+
+func _begin_range_build() -> void:
+	cover_points.clear()
+	enemy_spawns.clear()
+	furniture_obstacles.clear()
+	buildings.clear()
+	_box_bodies = 0
+	_merge_buffer.clear()
+	play_bounds = Rect2(-RANGE_HALF_W, -RANGE_HALF_D,
+		RANGE_HALF_W * 2.0, RANGE_HALF_D * 2.0)
+	# 射击线在 z=78，面向 -Z。
+	player_spawn = Vector3(0.0, 0.25, 78.0)
+
+
+func _report_range_build() -> void:
 	print("RANGE: static_boxes=%d targets=%d polys=%d" % [
 		_box_bodies, get_tree().get_nodes_in_group("training_targets").size(),
 		navigation_mesh.get_polygon_count()])
@@ -269,6 +304,8 @@ func _start_challenge() -> void:
 
 
 func _finish_challenge() -> void:
+	GameState.career_best("range_best", float(_challenge_score))
+	GameState.career_bump("range_runs", 1)
 	_challenge_active = false
 	for target in _popups:
 		target.call("set_stowed", true)

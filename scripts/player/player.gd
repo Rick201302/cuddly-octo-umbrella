@@ -2533,6 +2533,7 @@ func _finish_medical() -> void:
 	GameState.remove_item(item_id, 1)
 	# 读条走完、物品真的扣掉了才算"使用医疗品"；中途取消的不记。
 	GameState.daily.report("heals", 1, GameState._daily_ctx())
+	GameState.career_bump("medkit", 1)
 	var heal := float(item.get("heal", 0))
 	if heal > 0.0:
 		health = minf(MAX_HEALTH, health + heal)
@@ -2844,6 +2845,7 @@ func revive_from_downed(revive_health := 30.0) -> void:
 ## 带了一件就这一趟三次电击、六十秒冷却；没带就等倒地时间耗尽。
 ## 联机（合作 / PVP）不给自救——多人里自救会让"队友拉人"失去意义。
 func _try_self_revive() -> void:
+	GameState.career_bump("self_revives", 1)
 	if not downed or _defib_game != null:
 		return
 	# 多人（合作 / PVP）一律不给自救：否则四个人各带一件起搏器，
@@ -3090,6 +3092,7 @@ func revive_at(pos: Vector3) -> void:
 
 
 func _die() -> void:
+	GameState.career_bump("deaths", 1)
 	# 失血死亡时 health 可能仍是满的；不归零会让 is_alive() 继续为真，
 	# 下一帧 _update_bleeding 再次触发 _die()，形成每帧死亡/爆装的死循环。
 	health = 0.0

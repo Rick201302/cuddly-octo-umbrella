@@ -188,21 +188,7 @@ var _player_ref: Node3D
 
 
 func build() -> void:
-	cover_points.clear()
-	enemy_spawns.clear()
-	furniture_obstacles.clear()
-	buildings.clear()
-	_street_blocked.clear()
-	_box_bodies = 0
-	_merge_buffer.clear()
-
-	var rng := RandomNumberGenerator.new()
-	if forced_seed >= 0:
-		rng.seed = forced_seed
-	else:
-		rng.randomize()
-	print("LEVEL: seed=%d" % rng.seed)
-
+	var rng := _begin_level_build()
 	_add_floor()
 	_add_perimeter()
 	_add_sidewalks()
@@ -217,8 +203,60 @@ func build() -> void:
 	# 免得几百个独立 MeshInstance3D 每个占一次 draw call。
 	_flush_merge(self)
 	_bake()
+	_report_level_build()
 
-	print("LEVEL: buildings=%d static_boxes=%d cover_points=%d" % [buildings.size(), _box_bodies, cover_points.size()])
+
+## 分帧建图：与 build() 产出一致，只是阶段之间让出帧，供进入对局的遮罩推进进度。
+func build_staged(on_step: Callable = Callable()) -> void:
+	var rng := _begin_level_build()
+	await _advance(on_step, 0.06, "正在铺设地面")
+	_add_floor()
+	_add_perimeter()
+	_add_sidewalks()
+	await _advance(on_step, 0.20, "正在砌楼体")
+	_add_blocks(rng)
+	await _advance(on_step, 0.62, "正在摆放街道道具")
+	_add_street_cover(rng)
+	_add_street_clutter(rng)
+	_add_spawn_room()
+	# 路灯先于敌人出生点生成：灯杆占地会登记进 _street_blocked，出生点必须避开。
+	_add_field_lights()
+	_add_spawns(rng)
+	await _advance(on_step, 0.78, "正在合并静态网格")
+	_flush_merge(self)
+	await _advance(on_step, 0.90, "正在烘焙导航")
+	_bake()
+	await _advance(on_step, 0.97, "战场就绪")
+	_report_level_build()
+
+
+func _advance(on_step: Callable, ratio: float, text: String) -> void:
+	if on_step.is_valid():
+		on_step.call(ratio, text)
+	await get_tree().process_frame
+
+
+func _begin_level_build() -> RandomNumberGenerator:
+	cover_points.clear()
+	enemy_spawns.clear()
+	furniture_obstacles.clear()
+	buildings.clear()
+	_street_blocked.clear()
+	_box_bodies = 0
+	_merge_buffer.clear()
+
+	var rng := RandomNumberGenerator.new()
+	if forced_seed >= 0:
+		rng.seed = forced_seed
+	else:
+		rng.randomize()
+	print("LEVEL: seed=%d" % rng.seed)
+	return rng
+
+
+func _report_level_build() -> void:
+	print("LEVEL: buildings=%d static_boxes=%d cover_points=%d" % [
+		buildings.size(), _box_bodies, cover_points.size()])
 
 
 ## 场地半边长（米）。AI 把巡逻点/包抄锚点钳在场地内时必须读这里，

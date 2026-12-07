@@ -34,6 +34,10 @@ func _ready() -> void:
 	print("PRELOAD: phase1 用时 %d ms（含 0.45 秒停留与淡出）" % (Time.get_ticks_msec() - t0))
 	print("PRELOAD: phase1_done=%s phase2_done=%s" % [
 		str(Preloader.phase1_done), str(Preloader.phase2_done)])
+	var lb: Node = _lobby.find_child("LiveBackdrop", true, false)
+	print("PRELOAD: live_backdrop=%s ready=%s" % [
+		"yes" if lb != null else "no",
+		str(lb.get("world_ready_emitted")) if lb != null else "-"])
 
 	await RenderingServer.frame_post_draw
 	var img2 := get_viewport().get_texture().get_image()

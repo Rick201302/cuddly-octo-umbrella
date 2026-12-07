@@ -604,41 +604,247 @@ func _build_action_modes() -> VBoxContainer:
 	return group
 
 
-## 生涯页：这局之外的累计数据，全部只摆标题和数值。
+## 生涯页：这局之外的累计数据，以及成就墙。
+## 数据页一屏放不下就滚动；成就单独一页，按分类分组，带进度条。
+const CAREER_TAB_DATA := "data"
+const CAREER_TAB_ACH := "achievements"
+
+var _career_tab := CAREER_TAB_DATA
+var _career_body: VBoxContainer = null
+var _career_tab_buttons: Dictionary = {}
+
+
 func _build_career_page() -> VBoxContainer:
 	var parts := _build_page_shell(PAGE_CAREER, "生涯", "", PAGE_SOLO)
 	var shell: VBoxContainer = parts[0]
 	var content: VBoxContainer = parts[1]
 
-	content.add_child(_section("战绩"))
-	content.add_child(_career_row("击杀", "%d" % GameState.career_kills))
-	content.add_child(_career_row("塔利班", "%d" % GameState.career_kills_taliban))
-	content.add_child(_career_row("黑杰克小队", "%d" % GameState.career_kills_blackfox))
-	content.add_child(_career_row("最远击杀", "%d m" % int(round(GameState.career_best_distance))))
-	content.add_child(_career_row("完成任务", "%d" % GameState.career_missions))
-	content.add_child(_career_row("缴获特殊武器", "%d" % GameState.career_special_found))
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 8)
+	content.add_child(tabs)
 
-	content.add_child(_section("特殊武器"))
+	for pair in [[CAREER_TAB_DATA, "数据"], [CAREER_TAB_ACH, "成就"]]:
+		var tab_id := String(pair[0])
+		var button := _make_button(String(pair[1]))
+		button.custom_minimum_size = Vector2(150, 34)
+		button.pressed.connect(_on_career_tab.bind(tab_id))
+		tabs.add_child(button)
+		_career_tab_buttons[tab_id] = button
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	content.add_child(scroll)
+
+	_career_body = VBoxContainer.new()
+	_career_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_career_body.add_theme_constant_override("separation", 8)
+	scroll.add_child(_career_body)
+
+	_set_career_tab(CAREER_TAB_DATA)
+	return shell
+
+
+func _on_career_tab(tab_id: String) -> void:
+	_set_career_tab(tab_id)
+
+
+func _set_career_tab(tab_id: String) -> void:
+	_career_tab = tab_id
+	for raw_id in _career_tab_buttons.keys():
+		var key := String(raw_id)
+		var button: Button = _career_tab_buttons[key]
+		var selected := key == tab_id
+		_style_mode_button(button, selected)
+		if key == CAREER_TAB_ACH:
+			button.text = "成就 %d / %d" % [Achievements.unlocked_count(), Achievements.total()]
+	if _career_body == null:
+		return
+	for child in _career_body.get_children():
+		child.queue_free()
+	if tab_id == CAREER_TAB_ACH:
+		_fill_career_achievements()
+	else:
+		_fill_career_data()
+
+
+func _fill_career_data() -> void:
+	var shots := GameState.career_stat_int("shots")
+	var hits := GameState.career_stat_int("hits")
+	var deaths := GameState.career_stat_int("deaths")
+	var kd := float(GameState.career_kills) / float(maxi(1, deaths))
+
+	_career_body.add_child(_section("战绩"))
+	_career_body.add_child(_career_row("击杀", "%d" % GameState.career_kills))
+	_career_body.add_child(_career_row("塔利班 / 黑杰克",
+		"%d / %d" % [GameState.career_kills_taliban, GameState.career_kills_blackfox]))
+	_career_body.add_child(_career_row("指挥官击杀", "%d" % GameState.career_stat_int("boss_kills")))
+	_career_body.add_child(_career_row("最远击杀", "%d m" % int(round(GameState.career_best_distance))))
+	_career_body.add_child(_career_row("击杀 / 阵亡", "%.2f : 1" % kd))
+	_career_body.add_child(_career_row("阵亡", "%d" % deaths))
+
+	_career_body.add_child(_section("射击"))
+	_career_body.add_child(_career_row("开火 / 命中", "%d / %d" % [shots, hits]))
+	_career_body.add_child(_career_row("命中率", "%.1f%%" % (100.0 * float(hits) / float(maxi(1, shots)))))
+	_career_body.add_child(_career_row("爆头", "%d" % GameState.career_stat_int("headshots")))
+	_career_body.add_child(_career_row("夜间击杀", "%d" % GameState.career_stat_int("night_kills")))
+
+	_career_body.add_child(_section("任务"))
+	_career_body.add_child(_career_row("完成任务", "%d" % GameState.career_missions))
+	_career_body.add_child(_career_row("成功撤离", "%d" % GameState.career_stat_int("extractions")))
+	_career_body.add_child(_career_row("局内时长", _fmt_duration(GameState.career_stat("playtime"))))
+
+	_career_body.add_child(_section("战术"))
+	_career_body.add_child(_career_row("部署物放置", "%d" % GameState.career_stat_int("deployables")))
+	_career_body.add_child(_career_row("手持道具使用", "%d" % GameState.career_stat_int("tools")))
+	_career_body.add_child(_career_row("医疗物资使用", "%d" % GameState.career_stat_int("medkit")))
+	_career_body.add_child(_career_row("爆头率",
+		"%.1f%%" % (100.0 * float(GameState.career_stat_int("headshots")) / float(maxi(1, hits)))))
+
+	_career_body.add_child(_section("靶场"))
+	_career_body.add_child(_career_row("挑战最高分", "%d" % int(GameState.career_stat("range_best"))))
+	_career_body.add_child(_career_row("挑战次数", "%d" % GameState.career_stat_int("range_runs")))
+	_career_body.add_child(_career_row("清空每日任务", "%d 天" % GameState.career_stat_int("daily_clears")))
+
+	_career_body.add_child(_section("特殊武器"))
 	var per_faction: Dictionary = GameState.special_kill_progress
-	content.add_child(_career_row("塔利班计数", "%d / %d" % [int(per_faction.get("taliban", 0)), GameState.SPECIAL_DROP_EVERY]))
-	content.add_child(_career_row("黑杰克计数", "%d / %d" % [int(per_faction.get("blackfox", 0)), GameState.SPECIAL_DROP_EVERY]))
+	_career_body.add_child(_career_row("已缴获", "%d / %d" % [GameState.career_special_found, 6]))
+	_career_body.add_child(_career_row("塔利班计数",
+		"%d / %d" % [int(per_faction.get("taliban", 0)), GameState.SPECIAL_DROP_EVERY]))
+	_career_body.add_child(_career_row("黑杰克计数",
+		"%d / %d" % [int(per_faction.get("blackfox", 0)), GameState.SPECIAL_DROP_EVERY]))
 	if GameState.special_drop_pending:
-		content.add_child(_career_row("下一局", "必刷特殊武器"))
+		_career_body.add_child(_career_row("下一局", "必出特殊武器"))
 
-	content.add_child(_section("枪械使用"))
+	_career_body.add_child(_section("枪械使用"))
 	var ranking: Array = GameState.career_weapon_ranking(5)
 	for entry in ranking:
 		var row_data: Dictionary = entry
-		content.add_child(_career_row(String(row_data.get("name", "—")), "%d" % int(row_data.get("count", 0))))
+		_career_body.add_child(_career_row(String(row_data.get("name", "—")),
+			"%d" % int(row_data.get("count", 0))))
 	var favorite: Dictionary = GameState.career_favorite_weapon()
-	content.add_child(_career_row("最常用", String(favorite.get("name", "无"))))
+	_career_body.add_child(_career_row("最常用", String(favorite.get("name", "无"))))
+	_career_body.add_child(_career_row("用过的武器", "%d 把" % GameState.career_by_weapon.size()))
 
-	content.add_child(_section("地图"))
+	_career_body.add_child(_section("地图"))
+	var wins_total := 0
 	var maps: Dictionary = GameState.career_maps
 	for key in maps.keys():
 		var rec: Dictionary = maps[key]
-		content.add_child(_career_row(String(key), "%d 局 / %d 胜" % [int(rec.get("plays", 0)), int(rec.get("wins", 0))]))
-	return shell
+		wins_total += int(rec.get("wins", 0))
+		_career_body.add_child(_career_row(String(key),
+			"%d 局 / %d 胜" % [int(rec.get("plays", 0)), int(rec.get("wins", 0))]))
+	_career_body.add_child(_career_row("合计", "%d 张 / %d 胜" % [maps.size(), wins_total]))
+
+
+func _fill_career_achievements() -> void:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	var summary := Label.new()
+	summary.text = "已解锁 %d / %d" % [Achievements.unlocked_count(), Achievements.total()]
+	summary.add_theme_font_size_override("font_size", 15)
+	summary.add_theme_color_override("font_color", COLOR_TEXT)
+	head.add_child(summary)
+	var fill := Control.new()
+	fill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_child(fill)
+	var percent := Label.new()
+	percent.text = "%d%%" % int(round(100.0 * float(Achievements.unlocked_count()) / float(maxi(1, Achievements.total()))))
+	percent.add_theme_font_size_override("font_size", 15)
+	percent.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+	head.add_child(percent)
+	_career_body.add_child(head)
+
+	for raw_cat in Achievements.CATEGORIES:
+		var cat: Dictionary = raw_cat
+		var entries := Achievements.entries_of(String(cat.get("id", "")))
+		var done := 0
+		for raw_entry in entries:
+			var entry: Dictionary = raw_entry
+			if bool(Achievements.progress(entry).get("unlocked", false)):
+				done += 1
+		_career_body.add_child(_section(String(cat.get("title", "")), "%d / %d" % [done, entries.size()]))
+		for raw_entry in entries:
+			_career_body.add_child(_achievement_row(raw_entry))
+
+
+## 一条成就：名字 + 进度数值 + 2px 进度条 + 一句说明。
+## 解锁后名字转白、进度条拉满，未解锁整体压暗——不额外加图标，和别的页面统一。
+func _achievement_row(entry: Dictionary) -> VBoxContainer:
+	var info := Achievements.progress(entry)
+	var unlocked := bool(info.get("unlocked", false))
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 3)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+
+	var name_label := Label.new()
+	name_label.text = String(entry.get("name", ""))
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_label.add_theme_font_size_override("font_size", 15)
+	name_label.add_theme_color_override("font_color", COLOR_TEXT if unlocked else COLOR_TEXT_SUB)
+	head.add_child(name_label)
+
+	var value_label := Label.new()
+	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	value_label.add_theme_font_size_override("font_size", 13)
+	value_label.add_theme_color_override("font_color", COLOR_TEXT if unlocked else COLOR_TEXT_DESC)
+	if unlocked:
+		value_label.text = "已解锁"
+	else:
+		value_label.text = "%s / %s" % [_fmt_goal(float(info.get("value", 0.0))),
+			_fmt_goal(float(info.get("goal", 1.0)))]
+	head.add_child(value_label)
+	row.add_child(head)
+
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 0)
+	bar.custom_minimum_size = Vector2(0, 2)
+	var ratio := Achievements.ratio(entry)
+	if ratio > 0.0:
+		var on := ColorRect.new()
+		on.color = COLOR_TEXT if unlocked else COLOR_BORDER
+		on.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		on.size_flags_stretch_ratio = maxf(0.001, ratio)
+		on.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.add_child(on)
+	if ratio < 1.0:
+		var off := ColorRect.new()
+		off.color = COLOR_LINE
+		off.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		off.size_flags_stretch_ratio = maxf(0.001, 1.0 - ratio)
+		off.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.add_child(off)
+	row.add_child(bar)
+
+	var desc := Label.new()
+	desc.text = String(entry.get("desc", ""))
+	desc.add_theme_font_size_override("font_size", 12)
+	desc.add_theme_color_override("font_color", COLOR_TEXT_DESC if unlocked else COLOR_TEXT_OFF)
+	row.add_child(desc)
+	return row
+
+
+## 时长按「小时+分钟」显示，超过 100 小时就不再显示分钟。
+func _fmt_duration(seconds: float) -> String:
+	var total := int(maxf(0.0, seconds))
+	var hours := total / 3600
+	var minutes := (total % 3600) / 60
+	if hours <= 0:
+		return "%d 分钟" % minutes
+	if hours >= 100:
+		return "%d 小时" % hours
+	return "%d 小时 %d 分" % [hours, minutes]
+
+
+## 成就进度数值：整数就不带小数点，命中率这类才保留一位。
+func _fmt_goal(value: float) -> String:
+	if absf(value - roundf(value)) < 0.05:
+		return "%d" % int(roundf(value))
+	return "%.1f" % value
 
 
 func _career_row(title_text: String, value_text: String) -> HBoxContainer:
@@ -1047,7 +1253,7 @@ func _build_settings_video() -> void:
 
 	# 显卡型号只留一行信息：排查画面问题时能直接报，不再给"指定显卡/强制重启"这类坑。
 	_gpu_info_label = Label.new()
-	_gpu_info_label.text = "显卡：" + _gpu_text()
+	_gpu_info_label.text = _gpu_line()
 	_gpu_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_gpu_info_label.add_theme_font_size_override("font_size", 12)
 	_gpu_info_label.add_theme_color_override("font_color", COLOR_TEXT_DESC)
@@ -1274,6 +1480,16 @@ func _enter_mission_now() -> void:
 		return
 	# 联机对局的模式由 Net.game_mode 决定，清掉单机残留即可。
 	GameState.session_mode = "coop"
+	# 先盖一层遮罩再换场景：释放大厅（连同菜单后面那局实景世界）与实例化
+	# main.tscn 都在这一帧里，实测一秒多。没有遮罩的话玩家看到的是菜单卡住。
+	# main 那边有自己的遮罩，两边接得上，玩家只看到一张连续的过渡图。
+	var cover: CanvasLayer = load("res://scripts/ui/enter_overlay.gd").new()
+	cover.name = "EnterCover"
+	add_child(cover)
+	if cover.has_method("set_progress"):
+		cover.set_progress(0.02, "正在部署战场…")
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
 
 
@@ -2065,6 +2281,12 @@ func _setting_choice(row: HBoxContainer, labels: Array, meta_key: String,
 	return buttons
 
 
+## 显卡一行：型号 + 加速开关状态。点了按钮没有这行反馈的话，
+## 玩家会以为"按了没反应"——实际上 SDFGI 那些只在进图后才看得出来。
+func _gpu_line() -> String:
+	return "显卡：%s　加速：%s" % [_gpu_text(), "开" if GameState.gpu_accel else "关"]
+
+
 func _gpu_text() -> String:
 	var gpu := get_node_or_null("/root/GpuBoot")
 	if gpu != null and gpu.has_method("describe"):
@@ -2152,8 +2374,11 @@ func _refresh_graphics_choices() -> void:
 	_style_choice(_fog_buttons, "fog_value", GameState.fog_quality)
 	_style_choice(_aa_buttons, "aa_value", GameState.aa_mode)
 	_style_choice(_preload_buttons, "preload_value", int(GameState.preload_enabled))
+	# 显卡加速这一行以前没进刷新表：点了按钮，值确实写进了 settings.cfg，
+	# 但高亮一直停在旧档，看起来就是"按了没反应"。
+	_style_choice(_gpu_accel_buttons, "gpu_value", int(GameState.gpu_accel))
 	if _gpu_info_label != null:
-		_gpu_info_label.text = "显卡：" + _gpu_text()
+		_gpu_info_label.text = _gpu_line()
 		_gpu_info_label.add_theme_color_override("font_color",
 				COLOR_TEXT if GameState.gpu_software else COLOR_TEXT_DESC)
 

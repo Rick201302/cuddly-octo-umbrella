@@ -508,6 +508,10 @@ func _entry_ok(entry_id: String, ctx: Dictionary) -> bool:
 
 
 func _settle(task: Dictionary) -> void:
+	# 当天清空只记一次：读档、重进、重复调用都不会重复加。
+	if all_done() and String(GameState.career_stats.get("daily_clear_day", "")) != date_key:
+		GameState.career_stats["daily_clear_day"] = date_key
+		GameState.career_bump("daily_clears", 1)
 	GameState.credits += reward_credits(task)
 	GameState.profile.add_xp(reward_xp(task))
 	# 记下这一类做过，后面出现更难的类型时才有前置依据。
