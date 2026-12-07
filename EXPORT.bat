@@ -1,8 +1,14 @@
 @echo off
-chcp 65001 >nul
-setlocal
-rem ä¸€é”®å¯¼å‡º Windows å¯æ‰§è¡Œæ–‡ä»¶ï¼šå•æ–‡ä»¶ exeï¼ˆpck å†…åµŒï¼‰ï¼Œå¯¼å‡ºç›®æ ‡å°±æ˜¯ export_presets.cfg é‡Œçš„
-rem export_pathã€‚åŒå‡»å³å¯ï¼›æ—§ exe ä¼šè¢«æŒªæˆã€ŒTacticalStrike_ä¸Šä¸€ä¸ªç‰ˆæœ¬.exeã€ï¼Œå¯¼å‡ºå¤±è´¥åˆ™åŽŸæ–‡ä»¶ä¸åŠ¨ã€‚
+chcp 936 >nul
+setlocal EnableExtensions
+rem ==========================================================================
+rem  Ò»¼üµ¼³ö Windows ¿ÉÖ´ÐÐÎÄ¼þ£¨µ¥ÎÄ¼þ exe£¬pck ÄÚÇ¶£©
+rem  Ë«»÷¼´¿É£¬È«³Ì²»ÓÃ°´ÈÎºÎ¼ü£º
+rem    - ³É¹¦ºó 3 Ãë×Ô¶¯¹Ø´°¿Ú
+rem    - Ê§°ÜÊ±°Ñ Godot Êä³öÐ´½ø¡¸µ¼³öÈÕÖ¾.txt¡¹²¢×Ô¶¯´ò¿ª
+rem    - ÓÎÏ·ÔÚÔËÐÐÊ±£¬µ¹¼ÆÊ± 8 Ãëºó×Ô¶¯½áÊø½ø³Ì¼ÌÐø£¨°´ N È¡Ïû£©
+rem  ¾É exe »á¸ÄÃû³É¡¸TacticalStrike_ÉÏÒ»¸ö°æ±¾.exe¡¹£¬Ê§°ÜÔòÔ­ÎÄ¼þ²»¶¯¡£
+rem ==========================================================================
 
 set "GODOT=D:\steam\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe"
 set "PRESET=Windows Desktop"
@@ -12,57 +18,77 @@ set "PROJ=%~dp0"
 if "%PROJ:~-1%"=="\" set "PROJ=%PROJ:~0,-1%"
 for %%I in ("%OUT%") do set "OUTDIR=%%~dpI"
 for %%I in ("%OUT%") do set "OUTNAME=%%~nxI"
-set "OLD=%OUTDIR%TacticalStrike_ä¸Šä¸€ä¸ªç‰ˆæœ¬.exe"
+set "OLD=%OUTDIR%TacticalStrike_ÉÏÒ»¸ö°æ±¾.exe"
 set "TMP=%OUTDIR%TacticalStrike_export_tmp.exe"
+set "LOG=%OUTDIR%µ¼³öÈÕÖ¾.txt"
 set "RC=0"
+rem ÏµÍ³ÃüÁîÓÅÏÈ×ß System32£¬±ÜÃâ PATH ÀïÆäËüÍ¬Ãû¹¤¾ßÇÀÏÈ
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%PATH%"
 
-if not exist "%GODOT%" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° Godot: %GODOT%
-    echo è¯·æ”¹è¿™ä¸ª bat å¼€å¤´çš„ GODOT å˜é‡ã€‚
-    set "RC=1"
-    goto end
-)
+if not exist "%GODOT%" goto no_godot
+if not exist "%OUTDIR%" mkdir "%OUTDIR%" >nul 2>&1
 
-tasklist /fi "IMAGENAME eq %OUTNAME%" 2>nul | find /i "%OUTNAME%" >nul
-if not errorlevel 1 (
-    echo [é”™è¯¯] æ¸¸æˆæ­£åœ¨è¿è¡Œï¼Œå…ˆå…³æŽ‰ %OUTNAME% å†å¯¼å‡ºã€‚
-    set "RC=1"
-    goto end
-)
+rem ---- ÓÎÏ·ÔÚÔËÐÐ¾ÍÏÈ½áÊøËü ----
+tasklist /fi "IMAGENAME eq %OUTNAME%" /nh 2>nul | find /i "%OUTNAME%" >nul
+if errorlevel 1 goto not_running
+echo ÓÎÏ·ÕýÔÚÔËÐÐ£¬8 Ãëºó×Ô¶¯½áÊøËü²¢¼ÌÐøµ¼³ö¡£
+echo ÏëÏÈ×Ô¼º´æÅÌÇë°´ N È¡Ïû¡£
+choice /c CN /n /t 8 /d C /m "¼ÌÐøµ¼³ö"
+if errorlevel 2 goto cancelled
+taskkill /f /im "%OUTNAME%" >nul 2>&1
+ping -n 2 127.0.0.1 >nul
 
-if not exist "%OUTDIR%" mkdir "%OUTDIR%"
-if exist "%TMP%" del /f /q "%TMP%"
+:not_running
+rem ---- ÇåµôÒÔÇ°Ê§°ÜÁôÏÂµÄ°ë½ØÁÙÊ±ÎÄ¼þ ----
+if exist "%TMP%" del /f /q "%TMP%" >nul 2>&1
+for %%F in ("%OUTDIR%TacticalStrike_export_tmp*.tmp") do if exist "%%F" del /f /q "%%F" >nul 2>&1
 
-echo [1/3] å¯¼å‡ºä¸­ï¼š%PRESET%
-"%GODOT%" --headless --path "%PROJ%" --export-release "%PRESET%" "%TMP%"
+echo [1/3] ÕýÔÚµ¼³ö: %PRESET%
+echo       ¹¤³Ì: %PROJ%
+"%GODOT%" --headless --path "%PROJ%" --export-release "%PRESET%" "%TMP%" >"%LOG%" 2>&1
 if errorlevel 1 goto fail
 if not exist "%TMP%" goto fail
 for %%A in ("%TMP%") do set "SIZE=%%~zA"
 if "%SIZE%"=="0" goto fail
 
-echo [2/3] å¯¼å‡ºæˆåŠŸï¼Œæ›¿æ¢æ—§æ–‡ä»¶
-if exist "%OUT%" (
-    if exist "%OLD%" del /f /q "%OLD%"
-    move /y "%OUT%" "%OLD%" >nul
-)
+echo [2/3] µ¼³ö³É¹¦£¬Ìæ»»¾ÉÎÄ¼þ
+if not exist "%OUT%" goto replace
+if exist "%OLD%" del /f /q "%OLD%" >nul 2>&1
+move /y "%OUT%" "%OLD%" >nul
+if errorlevel 1 goto fail
+
+:replace
 move /y "%TMP%" "%OUT%" >nul
 if errorlevel 1 goto fail
 
-echo [3/3] å®Œæˆ
-echo   æ–‡ä»¶ï¼š%OUT%
-echo   å¤§å°ï¼š%SIZE% å­—èŠ‚
-echo   æ—§ç‰ˆï¼š%OLD%
+echo [3/3] Íê³É
+echo       ÎÄ¼þ: %OUT%
+echo       ´óÐ¡: %SIZE% ×Ö½Ú
+echo       ¾É°æ: %OLD%
 echo.
-echo æç¤ºï¼šå¯¼å‡ºçš„æ˜¯å½“å‰å·¥ä½œæ ‘ï¼ŒåŒ…å«æœªæäº¤çš„æ”¹åŠ¨ã€‚
+echo 3 Ãëºó×Ô¶¯¹Ø±Õ¡£
+ping -n 4 127.0.0.1 >nul
 goto end
+
+:cancelled
+echo ÒÑÈ¡Ïû£¬Ã»ÓÐ¸Ä¶¯ÈÎºÎÎÄ¼þ¡£
+goto end
+
+:no_godot
+echo [´íÎó] ÕÒ²»µ½ Godot: %GODOT%
+>"%LOG%" echo ÕÒ²»µ½ Godot: %GODOT%
+>>"%LOG%" echo ÇëÐÞ¸Ä EXPORT.bat ¿ªÍ·µÄ GODOT ±äÁ¿¡£
+set "RC=1"
+goto fail
 
 :fail
 echo.
-echo [é”™è¯¯] å¯¼å‡ºå¤±è´¥ï¼Œæ—§ exe æœªæ”¹åŠ¨ã€‚
-if exist "%TMP%" del /f /q "%TMP%"
+echo [´íÎó] µ¼³öÊ§°Ü£¬¾É exe Î´±»¸Ä¶¯¡£
+if exist "%TMP%" del /f /q "%TMP%" >nul 2>&1
 set "RC=1"
+if exist "%LOG%" echo ÏêÏ¸Ô­Òò¼û: %LOG%
+if exist "%LOG%" start "" notepad "%LOG%"
 
 :end
 if /i "%EXPORT_NO_PAUSE%"=="1" exit /b %RC%
-pause
 exit /b %RC%
