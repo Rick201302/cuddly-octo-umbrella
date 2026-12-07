@@ -23,10 +23,13 @@ const PHASE_LIGHT := 3
 ## 它们共用同一套关卡构建器，提前编译的着色器对四张都生效。
 const MAP_IDS := ["ruined", "longstreet", "district", "custom"]
 
-## 着色器预热用的资源根目录：地图建筑、武器、角色用的都是这几类材质。
+## 预热用的资源根目录：地图建筑、武器、角色用的都是这几类材质。
+## assets/maps/models 是关卡会摆的静态道具（掩体、车残骸、集装箱、发电机），
+## 大厅那张实景背景建图时也要用，提前读进内存能让它建得更快。
 const ASSET_DIRS := [
 	"res://assets/weapons",
 	"res://assets/characters",
+	"res://assets/maps/models",
 ]
 
 var phase1_done := false

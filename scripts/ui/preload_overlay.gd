@@ -9,6 +9,8 @@ const COVER := "res://assets/ui/cover.png"
 var _status: Label
 var _bar: ProgressBar
 var _done := false
+## 正在等实景背景建图：这期间别再让阶段进度把状态文字改回去。
+var _waiting_live := false
 
 
 func _ready() -> void:
@@ -83,6 +85,7 @@ func _build() -> void:
 
 func _start() -> void:
 	await Preloader.run_phase_one()
+	await _wait_live_backdrop()
 	_done = true
 	_status.text = "就绪"
 	_bar.value = 1.0
@@ -94,8 +97,37 @@ func _start() -> void:
 	queue_free()
 
 
+## 菜单后面那张实景背景（真跑一局的小世界）也在这里建完再放行。
+## 它是大厅里最慢的一步：建图会卡主线程两三秒。原来等遮罩消失后才建，
+## 玩家会先看到一张空矢量图、几秒后实景才淡入；现在这团时间同样被启动图盖住，
+## 遮罩撤掉的第一帧就是跑起来的实景。设置里关掉实景背景则不等待。
+func _wait_live_backdrop() -> void:
+	if not GameState.lobby_live_bg:
+		return
+	var node: Node = null
+	# 菜单是在遮罩挂上一帧之后才建的，LiveBackdrop 还没进树，先等它出现。
+	for i in 240:
+		node = get_tree().root.find_child("LiveBackdrop", true, false)
+		if node != null:
+			break
+		await get_tree().process_frame
+	if node == null or node.get("world_ready_emitted") == null:
+		return
+	_waiting_live = true
+	_status.text = "正在布置实景背景…"
+	_bar.value = 0.97
+	# 先把这句话画到屏幕上，再去让主线程建图（建图期间画面不会重绘）。
+	await RenderingServer.frame_post_draw
+	var deadline := Time.get_ticks_msec() + 30000
+	while Time.get_ticks_msec() < deadline:
+		if not is_instance_valid(node) or bool(node.get("world_ready_emitted")):
+			break
+		await get_tree().process_frame
+	_waiting_live = false
+
+
 func _on_progress(_phase: int, ratio: float, text: String) -> void:
-	if _done:
+	if _done or _waiting_live:
 		return
 	_bar.value = clampf(ratio, 0.0, 1.0)
 	# 0% 的那一两秒里保持"正在准备战场…"，免得像卡死了。

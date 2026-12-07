@@ -64,6 +64,8 @@ var _stage := Vector3.ZERO
 var _stage_dir := Vector3.FORWARD
 var _stage_len := 0.0
 var _built := false
+## 世界建完、镜头摆好之后置 true。加载画面靠它判断实景能不能露脸。
+var world_ready_emitted := false
 
 
 func _ready() -> void:
@@ -103,11 +105,19 @@ func _ready() -> void:
 	call_deferred("_deferred_build")
 
 
-## 预加载遮罩还在时先别建图：建图会卡住主线程几秒，藏在遮罩后面玩家看不出来。
+## 建图要花几秒。这里**不**等「提前加载」遮罩消失才建，而是等它把资源与基础
+## 着色器编完就立刻建：那几秒主线程卡顿仍然被启动图盖住，但遮罩一撤，
+## 菜单后面已经是跑起来的实景，不用再对着矢量图等世界淡入。
+## 「提前加载」关掉时遮罩不存在（或 phase1 会瞬间置位），立即建图，行为跟以前一致。
 func _deferred_build() -> void:
 	var guard := 0
 	while guard < 900 and is_inside_tree():
 		if get_tree().root.find_child("PreloadOverlay", true, false) == null:
+			break
+		# Preloader 是另一个模块的自动加载：不在（或没开提前加载）就按"没有遮罩"处理，
+		# 这样本文件不依赖它也能单独编译运行。
+		var pre := get_tree().root.get_node_or_null("Preloader")
+		if pre != null and bool(pre.get("phase1_done")):
 			break
 		await get_tree().process_frame
 		guard += 1
@@ -191,6 +201,7 @@ func _build_world() -> void:
 	_apply_mode(MODE_FLY)
 	_fade = 0.0
 	_fade_target = 1.0
+	world_ready_emitted = true
 	world_ready.emit()
 
 
