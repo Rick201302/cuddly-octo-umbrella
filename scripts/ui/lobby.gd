@@ -10,6 +10,8 @@ extends Control
 ## 视觉：扁平、直角、无渐变、无投影、无缓动；配色统一走 TacticalUI。
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const LobbyBackdropScript := preload("res://scripts/ui/lobby_backdrop.gd")
+## 实时实景背景：菜单后面真跑一局（地图 + AI 小队 + 玩家），三个镜头轮播。
+const LobbyLiveBackdropScript := preload("res://scripts/ui/lobby_live_backdrop.gd")
 ## 装备图鉴：整屏子页，武器/物品/医疗物资按分类查，见 field_manual.gd。
 const FieldManualScript := preload("res://scripts/ui/field_manual.gd")
 const ModsPageScript := preload("res://scripts/ui/mods_page.gd")
@@ -132,9 +134,12 @@ var _fog_buttons: Array[Button] = []
 var _aa_buttons: Array[Button] = []
 var _gpu_buttons: Array[Button] = []
 var _gpu_accel_buttons: Array[Button] = []
+var _preload_buttons: Array[Button] = []
 var _gpu_index_buttons: Array[Button] = []
 var _gpu_info_label: Label
 var _display_buttons: Array[Button] = []
+## 大厅背景：矢量 / 实景。
+var _lobby_bg_buttons: Array[Button] = []
 ## 设置页二级菜单：当前页签、页签按钮、正文容器（切页时整段重建）。
 var _settings_tab := 0
 var _settings_tab_buttons: Array[Button] = []
@@ -145,6 +150,8 @@ var _page_holder: VBoxContainer
 var _pages: Dictionary = {}
 ## 背景场景层：可动场景，铺在所有页面之下。
 var _backdrop: Control
+## 实时实景背景层：建图要花一点时间，建好之前先显示矢量背景。
+var _live_backdrop: Control
 var _current_page := PAGE_HOME
 var _rebinding := ""
 var _rebind_button: Button = null
@@ -172,11 +179,28 @@ func _ready() -> void:
 	# 从战役简报/关卡退回大厅算中途退出：清掉未结算的章节，别把锁带进下一局。
 	if GameState.campaign != null and GameState.campaign.run_active:
 		GameState.campaign.end_run()
+	# 先把加载画面挂上去并画一帧，再建菜单：这样连建菜单的时间也盖在启动图后面，
+	# 不会出现"画面还是黑的，其实正在编译"。
+	_show_preload_overlay()
+	await get_tree().process_frame
 	_build()
+	var overlay := get_node_or_null("PreloadOverlay")
+	if overlay != null:
+		move_child(overlay, get_child_count() - 1)
 	Net.seed_ready.connect(_on_seed_ready)
 	Net.connection_failed.connect(_on_connection_failed)
 	Net.match_started.connect(_enter_mission)
 	Net.peer_left.connect(_on_peer_left)
+
+
+## 进主菜单先把四张地图和任务/Boss/训练场要用的着色器编译掉，挡在启动图上。
+## 设置里关掉「提前加载」就完全不出现，行为和以前一样。
+func _show_preload_overlay() -> void:
+	if not GameState.preload_enabled:
+		return
+	var overlay: Control = load("res://scripts/ui/preload_overlay.gd").new()
+	overlay.name = "PreloadOverlay"
+	add_child(overlay)
 
 
 func _build() -> void:
@@ -211,6 +235,33 @@ func _build_background() -> void:
 	_backdrop = LobbyBackdropScript.new()
 	_backdrop.name = "Backdrop"
 	add_child(_backdrop)
+
+	_apply_lobby_bg()
+
+
+## 按设置挂实时实景或只留矢量背景。实景层插在矢量层之上、菜单之下。
+func _apply_lobby_bg() -> void:
+	if GameState.lobby_live_bg:
+		if _live_backdrop == null or not is_instance_valid(_live_backdrop):
+			_live_backdrop = LobbyLiveBackdropScript.new()
+			_live_backdrop.name = "LiveBackdrop"
+			# 建图期间不显示：先让矢量背景顶着，世界建好再淡入。
+			_live_backdrop.visible = false
+			_live_backdrop.world_ready.connect(_on_live_ready)
+			add_child(_live_backdrop)
+			move_child(_live_backdrop, _backdrop.get_index() + 1)
+	else:
+		if _live_backdrop != null and is_instance_valid(_live_backdrop):
+			_live_backdrop.queue_free()
+		_live_backdrop = null
+		_backdrop.visible = true
+
+
+func _on_live_ready() -> void:
+	if _live_backdrop == null or not is_instance_valid(_live_backdrop):
+		return
+	_backdrop.visible = false
+	_live_backdrop.visible = true
 
 
 # ---------------------------------------------------------------- 左栏
@@ -293,6 +344,10 @@ func _show_page(page_id: String) -> void:
 	# 每次进房间都按当前模式重建，否则"玩家对抗"房里也会摆着空投设置。
 	if page_id == PAGE_ROOM:
 		_rebuild_room_page()
+	# 玩家点开「单人游戏」（模式选择入口）时，再补编光影那一批着色器；
+	# 这时他还在看菜单，编译的几百毫秒被界面盖住，不会在进图那一下卡。
+	if page_id == PAGE_SOLO:
+		Preloader.warm_lighting()
 	if not _pages.has(page_id):
 		return
 	_current_page = page_id
@@ -974,6 +1029,20 @@ func _build_settings_video() -> void:
 			"gpu_value", _on_gpu_accel)
 	_refresh_gpu_accel_buttons()
 	_settings_body.add_child(gpu_row)
+
+	# 提前加载：进主菜单就把四张地图与任务/Boss/训练场要用的着色器编好；
+	# 关掉后主菜单立刻可用，但第一次进图会多等一下编译。
+	var preload_row := _setting_row("提前加载")
+	_preload_buttons = _setting_choice(preload_row, ["关", "开"],
+			"preload_value", _on_preload)
+	_settings_body.add_child(preload_row)
+
+	# 大厅背景：实景会在菜单后面真跑一局（地图 + AI 小队），显卡吃紧时切回矢量。
+	var lobby_bg_row := _setting_row("大厅背景")
+	_lobby_bg_buttons = _setting_choice(lobby_bg_row, ["矢量", "实景"],
+			"lobby_bg_value", _on_lobby_bg)
+	_refresh_lobby_bg_buttons()
+	_settings_body.add_child(lobby_bg_row)
 
 	# 显卡型号只留一行信息：排查画面问题时能直接报，不再给"指定显卡/强制重启"这类坑。
 	_gpu_info_label = Label.new()
@@ -2007,6 +2076,22 @@ func _on_vsync_index(choice: int) -> void:
 	_refresh_vsync_buttons()
 
 
+func _on_lobby_bg(index: int) -> void:
+	GameState.set_lobby_live_bg(index == 1)
+	_apply_lobby_bg()
+	_refresh_lobby_bg_buttons()
+
+
+func _refresh_lobby_bg_buttons() -> void:
+	for btn in _lobby_bg_buttons:
+		_style_mode_button(btn, int(btn.get_meta("lobby_bg_value")) == int(GameState.lobby_live_bg))
+
+
+func _on_preload(index: int) -> void:
+	GameState.set_graphics_option("preload", index == 1)
+	_refresh_graphics_choices()
+
+
 func _on_resolution(index: int) -> void:
 	GameState.set_resolution(index)
 	_refresh_resolution_buttons()
@@ -2065,6 +2150,7 @@ func _refresh_graphics_choices() -> void:
 	_style_choice(_gi_buttons, "gi_value", GameState.gi_mode)
 	_style_choice(_fog_buttons, "fog_value", GameState.fog_quality)
 	_style_choice(_aa_buttons, "aa_value", GameState.aa_mode)
+	_style_choice(_preload_buttons, "preload_value", int(GameState.preload_enabled))
 	if _gpu_info_label != null:
 		_gpu_info_label.text = "显卡：" + _gpu_text()
 		_gpu_info_label.add_theme_color_override("font_color",

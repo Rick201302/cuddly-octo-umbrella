@@ -115,19 +115,26 @@ const KINDS := [
 		"steps": [3, 6, 10, 16], "credits": 12, "xp": 6, "mode": "死亡竞赛", "ready": true,
 		"tip": "第一次 300 秒换天后开始计数", "fail": "换天前的击杀不计数", "requires": {"mode": "dm"}},
 
-	# —— 训练场 4 项（25 / 50 / 75 / 100 / 150 米靶与记分牌）——
+	# —— 训练场 6 项（10 / 25 / 50 / 75 / 100 / 120 / 150 米靶、弹出靶与记分牌）——
+	# sandbox：靶场没有昼夜、任务计时、支援这些东西，挂上对应词条就永远做不完，直接不抽。
 	{"id": "range_100", "name": "100 米靶命中", "titles": ["百米", "定点", "百米连中", "百步穿杨"], "unit": "次",
-		"steps": [10, 20, 35, 50], "credits": 4, "xp": 2, "mode": "训练场", "ready": true,
+		"steps": [10, 20, 35, 50], "credits": 4, "xp": 2, "mode": "训练场", "ready": true, "sandbox": true,
 		"tip": "100 米靶位命中，脱靶不计", "fail": "脱靶不计数", "requires": {"mode": "range"}},
 	{"id": "accuracy", "name": "精度达标", "titles": ["准头", "六成命中", "八成准星", "九成九"], "unit": "%",
-		"steps": [60, 70, 80, 90], "credits": 4, "xp": 2, "mode": "训练场", "ready": true,
+		"steps": [60, 70, 80, 90], "credits": 4, "xp": 2, "mode": "训练场", "ready": true, "sandbox": true,
 		"tip": "一弹夹打完，命中数 / 射击数 ≥ 百分比", "fail": "打出弹夹外不计数", "requires": {"mode": "range"}},
 	{"id": "moving_target", "name": "移动靶命中", "titles": ["追靶", "移动靶场", "追踪射击", "不放过"], "unit": "次",
-		"steps": [5, 10, 20, 35], "credits": 4, "xp": 2, "mode": "训练场", "ready": true,
+		"steps": [5, 10, 20, 35], "credits": 4, "xp": 2, "mode": "训练场", "ready": true, "sandbox": true,
 		"tip": "50 米、75 米移动靶命中", "fail": "静止靶不计数", "requires": {"mode": "range"}},
 	{"id": "range_headshots", "name": "连续爆头", "titles": ["三连爆", "连珠", "爆头连击", "头骨连击"], "unit": "轮",
-		"steps": [2, 3, 5, 8], "credits": 4, "xp": 2, "mode": "训练场", "ready": true,
+		"steps": [2, 3, 5, 8], "credits": 4, "xp": 2, "mode": "训练场", "ready": true, "sandbox": true,
 		"tip": "连续 3 发以上爆头，脱靶即断", "fail": "脱靶一次即中断", "requires": {"mode": "range"}},
+	{"id": "range_challenge_runs", "name": "完成靶场挑战", "titles": ["开火许可", "挑战常客", "限时猎手", "一分钟战争"], "unit": "次",
+		"steps": [1, 2, 3, 5], "credits": 120, "xp": 80, "mode": "训练场", "ready": true, "sandbox": true,
+		"tip": "射击线西侧挑战台按 E，打完 60 秒", "fail": "中途退出不算", "requires": {"mode": "range"}},
+	{"id": "range_challenge_score", "name": "靶场挑战得分", "titles": ["热身", "手感回暖", "枪枪到肉", "人枪合一"], "unit": "分",
+		"steps": [15, 25, 40, 60], "credits": 12, "xp": 8, "mode": "训练场", "ready": true, "sandbox": true,
+		"tip": "单次挑战得分：躯干 1 分、爆头 2 分", "fail": "只记单次最高分", "requires": {"mode": "range"}},
 
 	# —— 夜战场景 3 项（可叠加在清剿 / 死亡竞赛上的夜间条件）——
 	{"id": "night_kills", "name": "夜间击杀", "titles": ["夜色", "黑暗中", "夜枭", "无月之夜"], "unit": "人",
@@ -262,6 +269,9 @@ func roll(key: String) -> void:
 ## 抽 0–2 个词条：35% 不带，45% 带 1 个，20% 带 2 个。
 ## 与模板同源的词条不重复挂（夜间模板 + 夜间词条只留一个）。
 func _draw_entries(kind_def: Dictionary, rng: RandomNumberGenerator, used: Dictionary) -> Array:
+	# 靶场这类"沙盒"模板不挂词条：它没有昼夜、任务计时、支援可判，挂上去等于给个做不完的任务。
+	if bool(kind_def.get("sandbox", false)):
+		return []
 	var avail: Array = []
 	for entry: Dictionary in ENTRIES:
 		if not bool(entry.get("ready", false)) or float(entry.get("credits", 0.0)) <= 0.0:

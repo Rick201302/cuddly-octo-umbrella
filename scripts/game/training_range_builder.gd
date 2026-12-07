@@ -9,6 +9,7 @@ const RANGE_HALF_D := 90.0
 # 靶位：z 是靶面位置，距离按射击线 z=78 计算。
 ## move = [单侧行程 m, 角速度]；不写的靶是固定靶。
 const TARGET_LINES := [
+	{"z": 68.0, "label": "10 m", "xs": [-7.0, 0.0, 7.0], "size": Vector2(0.45, 0.5)},
 	{"z": 53.0, "label": "25 m", "xs": [-5.0, 0.0, 5.0], "size": Vector2(0.5, 0.6)},
 	{"z": 28.0, "label": "50 m", "xs": [-6.0, 6.0], "size": Vector2(0.55, 0.7)},
 	{"z": 28.0, "label": "", "xs": [0.0], "size": Vector2(0.55, 0.7),
@@ -17,8 +18,24 @@ const TARGET_LINES := [
 		"move": Vector2(5.0, 1.1)},
 	{"z": -22.0, "label": "100 m", "xs": [-6.0, 0.0, 6.0], "size": Vector2(0.7, 0.9)},
 	{"z": -72.0, "label": "150 m", "xs": [-3.0, 3.0], "size": Vector2(1.0, 1.2)},
+	{"z": -42.0, "label": "120 m", "xs": [-9.0, 9.0], "size": Vector2(0.85, 1.0)},
 ]
 const PLATE_COLOR := Color(0.86, 0.42, 0.12)
+
+## 靶场挑战：射击线西侧的挑战台，按 E 开始 60 秒限时打靶。
+## 躯干 1 分、爆头 2 分；结束后成绩上报「靶场挑战」两个每日任务。
+const CHALLENGE_SECONDS := 60.0
+const CHALLENGE_HEAD_POINTS := 2
+const CONSOLE_POS := Vector3(-19.0, 0.0, 76.0)
+## 挑战开始时才升起的弹出靶位置（普通练习时压在地下）。
+const POPUP_SPOTS := [
+	[Vector3(-13.0, 0.0, 40.0), Vector2(0.5, 0.62)],
+	[Vector3(13.0, 0.0, 30.0), Vector2(0.5, 0.62)],
+	[Vector3(-6.0, 0.0, 12.0), Vector2(0.55, 0.7)],
+	[Vector3(6.0, 0.0, -4.0), Vector2(0.55, 0.7)],
+	[Vector3(-16.0, 0.0, -26.0), Vector2(0.6, 0.75)],
+	[Vector3(16.0, 0.0, -50.0), Vector2(0.7, 0.85)],
+]
 
 const TrainingTargetScript := preload("res://scripts/game/training_target.gd")
 
@@ -37,6 +54,17 @@ var _mag_hits := 0
 # 连续爆头：一发只统计一次，任何脱靶或躯干命中断掉连击。
 var _head_streak := 0
 var _shot_hit := false
+# 靶场挑战状态
+var _challenge_active := false
+var _challenge_left := 0.0
+var _challenge_score := 0
+var _challenge_hits := 0
+var _challenge_heads := 0
+var _challenge_best := 0
+var _challenge_near := false
+var _popups: Array = []
+var _timer: Label3D
+var _console_tip: Label3D
 
 
 func build() -> void:
@@ -56,6 +84,8 @@ func build() -> void:
 	_add_targets()
 	_add_signs()
 	_add_scoreboard()
+	_add_challenge_console()
+	_add_timer()
 	_add_floodlights()
 	# 训练场的静态视觉件也走合并（_add_box 只把视觉件排队，不建 mesh），
 	# 这里不 flush 的话整块地坪和挡墙会变成"只有碰撞、看不见"。
@@ -99,19 +129,30 @@ func _add_targets() -> void:
 		var size: Vector2 = line["size"]
 		var move: Vector2 = line.get("move", Vector2.ZERO)
 		for x: float in line["xs"]:
-			var target := TrainingTargetScript.new()
-			target.name = "Target"
-			target.position = Vector3(x, 0.0, z)
-			target.add_to_group("training_targets")
-			add_child(target)
-			target.build(size.x, size.y, PLATE_COLOR)
-			if move != Vector2.ZERO:
-				# 每个靶错开相位，避免整排同步摆动。
-				target.set_motion(move.x, move.y, absf(x) * 0.6)
-			# 每日任务取数用：距离按射击线 z=78 折算，移动靶单独标出来。
-			target.set_meta("range_m", 78.0 - z)
-			target.set_meta("moving", move != Vector2.ZERO)
-			target.hit.connect(_on_target_hit.bind(target))
+			_make_target(Vector3(x, 0.0, z), size, move, false)
+	# 弹出靶：只在挑战期间出现，藏在挡墙位置以下。
+	for spot: Array in POPUP_SPOTS:
+		_popups.append(_make_target(spot[0], spot[1], Vector2.ZERO, true))
+
+
+func _make_target(pos: Vector3, size: Vector2, move: Vector2, popup: bool) -> Node3D:
+	var target := TrainingTargetScript.new()
+	target.name = "Target"
+	target.position = pos
+	target.add_to_group("training_targets")
+	add_child(target)
+	target.build(size.x, size.y, PLATE_COLOR)
+	if move != Vector2.ZERO:
+		# 每个靶错开相位，避免整排同步摆动。
+		target.set_motion(move.x, move.y, absf(pos.x) * 0.6)
+	# 每日任务取数用：距离按射击线 z=78 折算，移动靶 / 弹出靶单独标出来。
+	target.set_meta("range_m", 78.0 - pos.z)
+	target.set_meta("moving", move != Vector2.ZERO)
+	target.set_meta("popup", popup)
+	target.hit.connect(_on_target_hit.bind(target))
+	if popup:
+		target.call("set_stowed", true)
+	return target
 
 
 func _add_signs() -> void:
@@ -166,6 +207,92 @@ func _add_scoreboard() -> void:
 	_update_score()
 
 
+## 射击线西侧的挑战台：靠近按 E 开 60 秒挑战。
+func _add_challenge_console() -> void:
+	_add_box(CONSOLE_POS + Vector3(0.0, 0.55, 0.0), Vector3(0.9, 1.1, 0.6),
+		Color(0.24, 0.26, 0.24), 1.0)
+	_add_box(CONSOLE_POS + Vector3(0.0, 1.16, 0.0), Vector3(1.0, 0.12, 0.7),
+		Color(0.46, 0.50, 0.42), 0.8)
+	_console_tip = Label3D.new()
+	_console_tip.font_size = 56
+	_console_tip.pixel_size = 0.009
+	_console_tip.modulate = Color(0.96, 0.90, 0.55)
+	_console_tip.outline_size = 16
+	_console_tip.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	_console_tip.position = CONSOLE_POS + Vector3(0.0, 1.9, 0.0)
+	add_child(_console_tip)
+	_update_console_tip()
+
+
+func _add_timer() -> void:
+	_timer = Label3D.new()
+	_timer.font_size = 96
+	_timer.pixel_size = 0.012
+	_timer.modulate = Color(0.98, 0.86, 0.40)
+	_timer.outline_size = 22
+	_timer.position = Vector3(0.0, 5.2, 73.0)
+	_timer.visible = false
+	add_child(_timer)
+
+
+func _process(delta: float) -> void:
+	if _challenge_active:
+		_challenge_left = maxf(0.0, _challenge_left - delta)
+		_update_score()
+		if _challenge_left <= 0.0:
+			_finish_challenge()
+		return
+	var player := get_tree().get_first_node_in_group("player")
+	var near := player != null \
+		and (player as Node3D).global_position.distance_to(CONSOLE_POS) <= 3.4
+	if near != _challenge_near:
+		_challenge_near = near
+		_update_console_tip()
+	if near and Input.is_action_just_pressed("interact"):
+		_start_challenge()
+
+
+func _start_challenge() -> void:
+	if _challenge_active:
+		return
+	_challenge_active = true
+	_challenge_left = CHALLENGE_SECONDS
+	_challenge_score = 0
+	_challenge_hits = 0
+	_challenge_heads = 0
+	for target in _popups:
+		target.call("set_stowed", false)
+	if _timer != null:
+		_timer.visible = true
+	_update_console_tip()
+	_update_score()
+
+
+func _finish_challenge() -> void:
+	_challenge_active = false
+	for target in _popups:
+		target.call("set_stowed", true)
+	if _timer != null:
+		_timer.visible = false
+	_challenge_best = maxi(_challenge_best, _challenge_score)
+	var ctx: Dictionary = GameState._daily_ctx()
+	GameState.daily.report_best("range_challenge_score", _challenge_score, ctx)
+	GameState.daily.report("range_challenge_runs", 1, ctx)
+	_update_console_tip()
+	_update_score()
+
+
+func _update_console_tip() -> void:
+	if _console_tip == null:
+		return
+	if _challenge_active:
+		_console_tip.text = "挑战进行中  ·  打完计时结束"
+	elif _challenge_best > 0:
+		_console_tip.text = "按 E 再来一次  ·  最好成绩 %d 分" % _challenge_best
+	else:
+		_console_tip.text = "按 E 开始靶场挑战  ·  60 秒限时"
+
+
 ## main 在玩家建好后调用：接开火信号统计精度。
 func attach_player(player_ref: Player) -> void:
 	_player = player_ref
@@ -192,6 +319,11 @@ func _on_target_hit(head: bool, target_ref: Node) -> void:
 	_hits += 1
 	_mag_hits += 1
 	_shot_hit = true
+	if _challenge_active:
+		_challenge_hits += 1
+		_challenge_score += CHALLENGE_HEAD_POINTS if head else 1
+		if head:
+			_challenge_heads += 1
 	var ctx: Dictionary = GameState._daily_ctx()
 	# 连续爆头：每满 3 连记一轮，之后重新从零开始连。
 	if head:
@@ -224,5 +356,14 @@ func _settle_mag_accuracy() -> void:
 func _update_score() -> void:
 	if _score == null:
 		return
+	if _challenge_active:
+		var left := int(ceil(_challenge_left))
+		_score.text = "挑战 %d 秒  ·  %d 分  ·  命中 %d（爆头 %d）" % [
+			left, _challenge_score, _challenge_hits, _challenge_heads]
+		if _timer != null:
+			_timer.text = "%02d" % left
+		return
+	if _timer != null:
+		_timer.text = ""
 	var acc := 0.0 if _shots <= 0 else float(_hits) / float(_shots) * 100.0
 	_score.text = "命中 %d / 射击 %d  ·  精度 %d%%" % [_hits, _shots, int(round(acc))]

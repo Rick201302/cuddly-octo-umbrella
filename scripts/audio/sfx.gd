@@ -9,6 +9,9 @@ const SETTINGS_PATH := "user://settings.cfg"
 
 ## 主音量（0.0-1.0），由暂停菜单的音量滑条控制，存 user://settings.cfg 的 audio/master_volume。
 var master_volume := 1.0
+## 背景世界静音：大厅实时背景里的枪声/脚步/爆炸一律不出声。
+## 大厅自己不放音效，所以整段静音不会连带把菜单提示音吃掉。
+var world_muted := false
 ## 世界音效（0.0-1.0）：只作用于 3D 空间里的声音（枪声、脚步、爆炸、载具）。
 ## 单独一个滑条是为了让玩家把"贴脸枪声"压下去又不牺牲界面提示音。
 var world_volume := 0.85
@@ -108,6 +111,8 @@ func heli_rotor_stream() -> AudioStream:
 
 
 func play(name: String, volume_db := 0.0, pitch := 1.0) -> void:
+	if world_muted:
+		return
 	var stream := _pick(name)
 	if stream == null:
 		return
@@ -124,6 +129,8 @@ func play(name: String, volume_db := 0.0, pitch := 1.0) -> void:
 
 
 func play_at(name: String, world_pos: Vector3, volume_db := 0.0, pitch := 1.0) -> void:
+	if world_muted:
+		return
 	var stream := _pick(name)
 	if stream == null:
 		return
@@ -141,6 +148,8 @@ func play_at(name: String, world_pos: Vector3, volume_db := 0.0, pitch := 1.0) -
 ## 单发枪声。装消音器时换成消音器的现场录音（见 _load_suppressed），不再把原枪
 ## 录音拧小音量：真实消音枪的高频爆音基本没有，只留低频气体声和枪机声。
 func play_shot(name: String, volume_db := 0.0, pitch := 1.0, suppressed := false) -> void:
+	if world_muted:
+		return
 	var stream: AudioStream = _pick_suppressed(name) if suppressed else _pick(name)
 	if stream == null:
 		return
@@ -157,6 +166,8 @@ func play_shot(name: String, volume_db := 0.0, pitch := 1.0, suppressed := false
 ## 3D 版枪声：给联机对手用，远处的消音枪放的也是消音器录音。
 func play_shot_at(name: String, world_pos: Vector3, volume_db := 0.0,
 		pitch := 1.0, suppressed := false) -> void:
+	if world_muted:
+		return
 	var stream: AudioStream = _pick_suppressed(name) if suppressed else _pick(name)
 	if stream == null:
 		return

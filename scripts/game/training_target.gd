@@ -145,3 +145,18 @@ func _knock_down(_amount: float, head: bool) -> void:
 	if _shape != null:
 		_shape.set_deferred("disabled", false)
 	_down = false
+
+## 弹出靶：挑战开始前压在挡墙下面（看不见也打不到），挑战开始时升起来。
+## 用 position.y 做位移，不碰左右摆动的 position.x。
+func set_stowed(stowed: bool) -> void:
+	if _shape != null:
+		_shape.set_deferred("disabled", stowed)
+	if stowed:
+		position.y = -2.4
+		visible = false
+		return
+	visible = true
+	position.y = -2.4
+	var rise := create_tween()
+	rise.tween_property(self, "position:y", 0.0, 0.3) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)

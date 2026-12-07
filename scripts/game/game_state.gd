@@ -366,6 +366,10 @@ const QUALITY_LABELS := ["性能", "均衡", "高", "极高"]
 ## 默认最低画质：本机 6G 显存在极高档会因 SDFGI 级联纹理分配失败直接崩溃。
 var quality_level := 0
 
+## 大厅背景：true = 实时实景（菜单后面真跑一局），false = 原来的 2D 矢量场景。
+## 存在 user://settings.cfg 的 [video] lobby_live_bg；关掉实景能省下菜单期的显卡占用。
+var lobby_live_bg := true
+
 ## ---- 高级画面选项（光影）----
 ## 画质档只是"一键预设"，下面这四项是用户可以单独微调的真正开关：
 ##   shadow_quality 0 关 / 1 中 / 2 高  —— 太阳阴影级联数、距离、半影模糊
@@ -416,6 +420,10 @@ var gpu_accel := false
 
 ## 显卡选择：-1 自动（系统默认），>=0 对应 Vulkan/Godot 枚举到的设备序号，
 ## 通过命令行 --gpu-index N 在下次启动生效（笔记本双显卡时用来强制独显）。
+## 提前加载：进入主菜单时先把四张地图与任务/Boss/训练场用到的着色器编译好，
+## 只编译着色器、不编译光影；玩家点开模式选择后再补光影那一批。
+## 默认开启，低配机或嫌主菜单等得久可以在设置里关掉。
+var preload_enabled := true
 var gpu_index := -1
 var gpu_adapter := ""
 var gpu_vendor := ""
@@ -489,8 +497,10 @@ func load_quality() -> void:
 		resolution_index = clampi(int(cfg.get_value("video", "resolution", 2)), 0,
 				RESOLUTION_SIZES.size() - 1)
 		rt_mode = bool(cfg.get_value("video", "rt", false))
+		lobby_live_bg = bool(cfg.get_value("video", "lobby_live_bg", true))
 		gpu_accel = bool(cfg.get_value("video", "gpu_accel", false))
 		gpu_index = clampi(int(cfg.get_value("video", "gpu_index", -1)), -1, 15)
+		preload_enabled = bool(cfg.get_value("video", "preload", true))
 
 
 ## 画质档 → 四项高级选项的预设值。改档时四项一起重置，避免"极高画质 + 关阴影"这种矛盾组合。
@@ -504,6 +514,12 @@ func _preset_defaults(level: int) -> Dictionary:
 			return {"shadow": 2, "gi": 1, "fog": 2, "aa": 1}
 		_:
 			return {"shadow": 2, "gi": 2, "fog": 2, "aa": 2}
+
+
+## 大厅背景开关：大厅读这个值决定挂实时实景还是矢量背景。写盘走 _save_video。
+func set_lobby_live_bg(on: bool) -> void:
+	lobby_live_bg = on
+	_save_video()
 
 
 func set_quality(level: int) -> void:
@@ -538,6 +554,8 @@ func set_graphics_option(key: String, value) -> void:
 			gpu_accel = bool(value)
 		"gpu_index":
 			gpu_index = clampi(int(value), -1, 15)
+		"preload":
+			preload_enabled = bool(value)
 		_:
 			return
 	_save_video()
@@ -555,8 +573,10 @@ func _save_video() -> void:
 	cfg.set_value("video", "fog", fog_quality)
 	cfg.set_value("video", "aa", aa_mode)
 	cfg.set_value("video", "rt", rt_mode)
+	cfg.set_value("video", "lobby_live_bg", lobby_live_bg)
 	cfg.set_value("video", "gpu_accel", gpu_accel)
 	cfg.set_value("video", "gpu_index", gpu_index)
+	cfg.set_value("video", "preload", preload_enabled)
 	cfg.set_value("video", "vsync", vsync_enabled)
 	cfg.set_value("video", "display_mode", display_mode)
 	cfg.set_value("video", "fps_cap", fps_cap_index)

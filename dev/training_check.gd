@@ -21,7 +21,7 @@ func _ready() -> void:
 		targets.size(), 0 if main.squad == null else main.squad.enemies.size()])
 	var ok: bool = level != null \
 		and String(level.get_script().resource_path).ends_with("training_range_builder.gd") \
-		and targets.size() == 13 \
+		and targets.size() == 24 \
 		and (main.squad == null or main.squad.enemies.is_empty())
 	if not ok:
 		print("RANGE: FAIL build")
@@ -62,6 +62,29 @@ func _ready() -> void:
 	print("RANGE: occlusion altyn=%.2f fast=%.2f" % [altyn, fast])
 	if altyn < 0.15 or fast < 0.04 or altyn <= fast * 3.0:
 		print("RANGE: FAIL helmet occlusion")
+		get_tree().quit(1)
+		return
+
+	# 靶场挑战：直接调开始，确认弹出靶升起、爆头 2 分、结束时收起。
+	var popups: Array = []
+	for t in targets:
+		if bool(t.get_meta("popup", false)):
+			popups.append(t)
+	level.call("_start_challenge")
+	await get_tree().create_timer(0.5).timeout
+	var first_popup: Node3D = popups[0] if not popups.is_empty() else null
+	var popup_up: bool = first_popup != null and first_popup.visible \
+		and absf(first_popup.position.y) < 0.05
+	level.call("_on_target_hit", true, first_popup)
+	level.call("_on_target_hit", false, first_popup)
+	var score: int = int(level.get("_challenge_score"))
+	level.call("_finish_challenge")
+	await get_tree().create_timer(0.1).timeout
+	var popup_home: bool = first_popup == null or not first_popup.visible
+	print("RANGE: popups=%d up=%s score=%d stowed=%s" % [
+		popups.size(), str(popup_up), score, str(popup_home)])
+	if not (popups.size() == 6 and popup_up and score == 3 and popup_home):
+		print("RANGE: FAIL challenge")
 		get_tree().quit(1)
 		return
 

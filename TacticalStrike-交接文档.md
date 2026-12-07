@@ -705,3 +705,52 @@ var main: Node = load("res://scenes/main.tscn").instantiate()
 - `GameState` 的默认值改为：`quality_level = 0`、`display_mode = 2`（窗口化）、`gpu_accel = false`、`shadow/gi/fog = 0`。
 - `load_quality()` 首次读取旧 `user://settings.cfg` 时会做一次 `safe_defaults_v1` 迁移，把上面这些值写回存档；迁移只做一次，之后玩家在设置里动了就听玩家的。
 - 存档位置：`%APPDATA%\Godot\app_userdata\Tactical Strike\settings.cfg`（删除后重进会重新生成安全默认）。
+
+## 16. 靶场与靶场挑战（2026-12-07）
+
+### 16.1 靶位
+
+`scripts/game/training_range_builder.gd` 的 `TARGET_LINES` 决定靶位，距离按射击线 `z = 78` 折算（`range_m = 78 - z`）：
+
+| 距离 | 数量 | 说明 |
+|---|---|---|
+| 10 m | 3 | 速射小靶，挑战热身用 |
+| 25 m | 3 | 固定靶 |
+| 50 m | 2 | 固定 + 1 个左右移动靶 |
+| 75 m | 2 | 移动靶 |
+| 100 m | 3 | 每日任务「100 米靶命中」只认这一排 |
+| 120 m | 2 | 远距离补位（150 m 前的过渡） |
+| 150 m | 2 | 大号远靶 |
+
+另有 6 个**弹出靶**（`POPUP_SPOTS`）：平时压在 `y = -2.4` 以下、不可见也不可打，只在挑战期间升起。
+
+### 16.2 靶场挑战
+
+- 射击线西侧 `CONSOLE_POS = (-19, 0, 76)` 有挑战台，**靠近 3.4 米内按 E** 开始/结束。
+- 限时 60 秒；躯干 1 分、爆头 2 分；记分牌实时显示「挑战 N 秒 · X 分 · 命中 Y（爆头 Z）」，上方 `Label3D` 只显示倒计时秒数。
+- 结束时弹出靶收回地下，成绩按两条每日任务上报：
+  - `range_challenge_runs`（完成次数，`report`）
+  - `range_challenge_score`（单次最高分，`report_best`）
+- 中途离开靶场不结算，也不扣任何东西；挑战不影响经济，不生成敌人。
+
+### 16.3 每日任务的 sandbox 标记
+
+靶场相关模板（`range_100 / accuracy / moving_target / range_headshots / range_challenge_runs / range_challenge_score`）都带 `"sandbox": true`：
+
+`_draw_entries()` 遇到 sandbox 直接返回空数组，不挂词条。原因是靶场没有昼夜、任务计时、支援这些可判条件，挂上「夜枭 / 急令 / 孤军」这类词条，任务永远做不完。
+
+新增靶场任务时记得同样加 `sandbox` 与 `"requires": {"mode": "range"}`。
+
+### 16.4 自检
+
+`godot --headless --path . res://dev/training_check.tscn`，通过时打印：
+
+```
+RANGE: level=res://scripts/game/training_range_builder.gd targets=24 enemies=0
+RANGE: ray_hit=true
+RANGE: down=true up=true
+RANGE: popups=6 up=true score=3 stowed=true
+RANGE: 通过
+```
+
+`targets=24` = 13 个常驻靶 + 6 个弹出靶 + 5 个新增靶位（3×10 m、2×120 m）。改靶位数量时同步改这个断言。
