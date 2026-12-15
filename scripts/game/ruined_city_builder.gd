@@ -22,9 +22,9 @@ const PARAPET_T := 0.3
 
 # 建筑数量与尺寸。实际每局按地图大小在对应区间随机，单边 13~21 米随机。
 # 街区从 3 列缩到 2 列，格子更宽，房子才能真的变大；巷道仍是 4~6 米。
-var BUILDING_COUNT_MIN := 22
-var BUILDING_COUNT_MAX := 30
-const BUILDING_MIN := 13.0
+var BUILDING_COUNT_MIN := 26
+var BUILDING_COUNT_MAX := 32
+const BUILDING_MIN := 12.0
 const BUILDING_MAX := 21.0
 # 四个象限的建筑可用范围：离主街/横街沥青边至少 4 米，给临街退界留出余量。
 var CITY_X_MIN := 11.0
@@ -32,8 +32,8 @@ var CITY_X_MAX := 64.0
 var CITY_Z_MIN := 10.0
 var CITY_Z_MAX := 89.0
 # 巷道/街道之间的随机净距；建筑不会压进这几米的缝里。
-const CELL_GUTTER_MIN := 4.0
-const CELL_GUTTER_MAX := 6.0
+const CELL_GUTTER_MIN := 3.4
+const CELL_GUTTER_MAX := 5.4
 
 # 南端合作出生点 + 南端三个 PVP 出生点、北端三个 PVP 出生点的清空区。
 var SPAWN_CLEAR_SOUTH := Rect2(-16.0, 72.0, 32.0, 18.0)
@@ -192,16 +192,16 @@ func _apply_map_size() -> void:
 		"small":
 			PLAY_HALF_X = 48.0
 			PLAY_HALF_Z = 68.0
-			BUILDING_COUNT_MIN = 14
-			BUILDING_COUNT_MAX = 20
+			BUILDING_COUNT_MIN = 16
+			BUILDING_COUNT_MAX = 21
 			_enemy_spawn_min = 18
 			_enemy_spawn_max = 26
 			_tree_count = 360
 		"large":
 			PLAY_HALF_X = 82.0
 			PLAY_HALF_Z = 112.0
-			BUILDING_COUNT_MIN = 28
-			BUILDING_COUNT_MAX = 34
+			BUILDING_COUNT_MIN = 32
+			BUILDING_COUNT_MAX = 40
 			_enemy_spawn_min = 44
 			_enemy_spawn_max = 58
 			_tree_count = 760
@@ -209,8 +209,8 @@ func _apply_map_size() -> void:
 			size_id = "medium"
 			PLAY_HALF_X = 65.0
 			PLAY_HALF_Z = 90.0
-			BUILDING_COUNT_MIN = 22
-			BUILDING_COUNT_MAX = 30
+			BUILDING_COUNT_MIN = 26
+			BUILDING_COUNT_MAX = 32
 			_enemy_spawn_min = 30
 			_enemy_spawn_max = 40
 			_tree_count = 560
@@ -387,21 +387,28 @@ func _add_roofs(rng: RandomNumberGenerator) -> void:
 func _layout_cells(rng: RandomNumberGenerator) -> Array[Rect2]:
 	var rows_by_quad: Array[int] = []
 	for i in 4:
-		rows_by_quad.append(rng.randi_range(3, 4))
+		# 允许局部 5 行：格子最小边仍有 12 米以上，巷宽 3.4~5.4 米（以前 4~6 米）。
+		rows_by_quad.append(rng.randi_range(3, 5))
 
 	var usable: Array[Rect2] = []
-	for pass_i in 6:
+	var best: Array[Rect2] = []
+	# 四个象限从 3 行升到 5 行最多需 8 次；留一轮做最终容量检查。
+	# 每次巷宽随机会影响出生清空区切掉哪些格；保留容量最大的布局，不能只看最后一轮。
+	for pass_i in 9:
 		usable = _cells_for_rows(rows_by_quad, rng)
+		if usable.size() > best.size():
+			best = usable
 		if usable.size() >= BUILDING_COUNT_MAX + 1:
 			return usable
 		var candidates: Array[int] = []
 		for i in 4:
-			if rows_by_quad[i] < 4:
+			if rows_by_quad[i] < 5:
 				candidates.append(i)
 		if candidates.is_empty():
-			return usable
-		rows_by_quad[candidates[rng.randi_range(0, candidates.size() - 1)]] = 4
-	return usable
+			return best
+		# 逐级加一行（3→4→5），不能把已有的 4 行反复赋回 4，否则大图永远到不了 5 行。
+		rows_by_quad[candidates[rng.randi_range(0, candidates.size() - 1)]] += 1
+	return best
 
 
 func _cells_for_rows(rows_by_quad: Array[int], rng: RandomNumberGenerator) -> Array[Rect2]:
@@ -420,12 +427,13 @@ func _cells_for_rows(rows_by_quad: Array[int], rng: RandomNumberGenerator) -> Ar
 		var gutter_z := rng.randf_range(CELL_GUTTER_MIN, CELL_GUTTER_MAX)
 		var cell_w := (x_hi - x_lo - gutter_x * float(cols - 1)) / float(cols)
 		var cell_d := (z_hi - z_lo - gutter_z * float(rows - 1)) / float(rows)
-		# 极端情况下四行太浅就逐级退回，保证单边至少放得下 13 米建筑。
-		while cell_d < BUILDING_MIN + 0.5 and rows > 2:
+		# 极端情况下太浅就逐级退回。_plan_in_cell 要预留 1 米边距，故格深必须 ≥ BUILDING_MIN + 1；
+		# 之前只校验 +0.5，会放过 12~13 米的格子，统计容量虚高且实际落位失败。
+		while cell_d < BUILDING_MIN + 1.0 and rows > 2:
 			rows -= 1
 			cell_d = (z_hi - z_lo - gutter_z * float(rows - 1)) / float(rows)
 		# 两列还太窄就退回一列，宁可少两栋也不要把楼压成薄片。
-		if cell_w < BUILDING_MIN + 0.5:
+		if cell_w < BUILDING_MIN + 1.0:
 			cols = 1
 			cell_w = x_hi - x_lo
 
@@ -495,6 +503,9 @@ func _add_small_plaza(cell: Rect2, rng: RandomNumberGenerator) -> void:
 	# 抬 2 厘米，压在沥青地块上面；只做视觉，不额外加碰撞。
 	_add_box(Vector3(c.x, 0.04, c.y), Vector3(w, 0.06, d), Color(0.52, 0.50, 0.45),
 		0.0, _get_concrete(), _get_concrete_normal(), _get_concrete_rough())
+	# 广场正中的钟楼：约 11 米高的地标，方圆几条街都能看见；底座可当高掩体。
+	# 放在正中而不是边上：广场仍然四面可绕行（最小净宽 = w/2 - 1.6 > 4 米）。
+	_add_clock_tower(Vector3(c.x, 0.07, c.y))
 	# 广场两侧各摆一个燃烧油桶，夜里给这片空地一点光。
 	for i in 2:
 		var px := c.x + rng.randf_range(-0.28, 0.28) * w
@@ -508,6 +519,11 @@ func _add_small_plaza(cell: Rect2, rng: RandomNumberGenerator) -> void:
 		var rect := Rect2(sp.x - 0.5, sp.z - 1.8, 1.0, 3.6)
 		if _prop_site_free(rect):
 			_add_sandbags(sp, true)
+	# 钟楼南北各一条 0.55 米矮花坛：和 1.2 米塔基、0.7 米沙袋形成高低两档。
+	for side: float in [-1.0, 1.0]:
+		var pz2: float = c.y + side * (d * 0.5 - 1.7)
+		if _prop_site_free(Rect2(c.x - 1.2, pz2 - 0.4, 2.4, 0.8)):
+			_add_planter_trough(Vector3(c.x, 0.05, pz2), false)
 
 
 ## 四个可行动侧方向里挑一个能放下梯子的外侧；四边都放不下就跳过这栋楼的屋顶入口。
@@ -549,17 +565,19 @@ func _add_roof_sandbags(b: Dictionary, rng: RandomNumberGenerator) -> void:
 	var size := Vector3(0.7, 0.7, 3.0) if along_z else Vector3(3.0, 0.7, 0.7)
 	var max_x := maxf(0.0, foot.x * 0.5 - 2.2)
 	var max_z := maxf(0.0, foot.y * 0.5 - 2.2)
+	var bags: Array = []
 	for i in groups:
 		var pos := center + Vector3(
 			rng.randf_range(-max_x, max_x), height + 0.35, rng.randf_range(-max_z, max_z))
-		_add_box(pos, size, Color(0.36, 0.33, 0.24), 0.0,
-			_get_concrete(), _get_concrete_normal(), _get_concrete_rough())
+		bags.append([pos, size, Color(0.36, 0.33, 0.24)])
 		# 顶排小袋只做观感。
 		var n := 5
 		for k in n:
 			var t := (float(k) + 0.5) / float(n) - 0.5
 			var off := Vector3(0, 0.44, t * 2.6) if along_z else Vector3(t * 2.6, 0.44, 0)
 			_add_mesh_box(pos + off, Vector3(0.55, 0.28, 0.55), Color(0.42, 0.38, 0.27))
+	# 1~2 组沙袋共用一个刚体（多 CollisionShape3D），省掉每栋楼 1 个 StaticBody3D。
+	_add_box_group(bags)
 
 
 func _roof_ramp_rect(center: Vector3, foot: Vector2, height: float, dir: Vector3) -> Rect2:
@@ -684,31 +702,32 @@ func _build_roof_ladder(center: Vector3, foot: Vector2, height: float, dir: Vect
 
 
 ## 女儿墙四面都建；梯子所在那一面在中间留 2.4 米缺口，其余三面整段。
+## 女儿墙四面 + 缺口段先收进 parts，再共用一个刚体：一栋楼 4~8 个 StaticBody3D → 1 个。
 func _add_parapets(center: Vector3, foot: Vector2, height: float,
 		ramp_axis_x: bool, ramp_sign: float, gap_offset := 0.0) -> void:
 	var p_y := height + PARAPET_H * 0.5
 	var half_w := foot.x * 0.5
 	var half_d := foot.y * 0.5
+	var col := Color(0.60, 0.58, 0.54)
+	var parts: Array = []
 	for sz: float in [-1.0, 1.0]:
 		var z := center.z + sz * (half_d - PARAPET_T * 0.5)
 		if not ramp_axis_x and is_equal_approx(sz, ramp_sign):
-			_add_parapet_gap(Vector3(center.x, p_y, z), foot.x, true, gap_offset)
+			_add_parapet_gap(parts, Vector3(center.x, p_y, z), foot.x, true, gap_offset, col)
 		else:
-			_add_box(Vector3(center.x, p_y, z), Vector3(foot.x, PARAPET_H, PARAPET_T),
-				Color(0.60, 0.58, 0.54), 0.0, _get_concrete(),
-				_get_concrete_normal(), _get_concrete_rough())
+			parts.append([Vector3(center.x, p_y, z), Vector3(foot.x, PARAPET_H, PARAPET_T), col])
 	for sx: float in [-1.0, 1.0]:
 		var x := center.x + sx * (half_w - PARAPET_T * 0.5)
 		if ramp_axis_x and is_equal_approx(sx, ramp_sign):
-			_add_parapet_gap(Vector3(x, p_y, center.z), foot.y, false, gap_offset)
+			_add_parapet_gap(parts, Vector3(x, p_y, center.z), foot.y, false, gap_offset, col)
 		else:
-			_add_box(Vector3(x, p_y, center.z), Vector3(PARAPET_T, PARAPET_H, foot.y),
-				Color(0.60, 0.58, 0.54), 0.0, _get_concrete(),
-				_get_concrete_normal(), _get_concrete_rough())
+			parts.append([Vector3(x, p_y, center.z), Vector3(PARAPET_T, PARAPET_H, foot.y), col])
+	_add_box_group(parts)
 
 
-## 在女儿墙上开 2.4 米缺口，gap_offset 是缺口中心相对墙中点的偏移。
-func _add_parapet_gap(pos: Vector3, length: float, along_x: bool, gap_offset := 0.0) -> void:
+## 在女儿墙上开 2.4 米缺口，gap_offset 是缺口中心相对墙中点的偏移（只把段追加进 parts）。
+func _add_parapet_gap(parts: Array, pos: Vector3, length: float, along_x: bool,
+		gap_offset := 0.0, col := Color(0.60, 0.58, 0.54)) -> void:
 	var gap := 2.4
 	var lo := -length * 0.5
 	var hi := length * 0.5
@@ -723,13 +742,9 @@ func _add_parapet_gap(pos: Vector3, length: float, along_x: bool, gap_offset := 
 		var mid := (seg.x + seg.y) * 0.5
 		var w := seg.y - seg.x
 		if along_x:
-			_add_box(pos + Vector3(mid, 0, 0), Vector3(w, PARAPET_H, PARAPET_T),
-				Color(0.60, 0.58, 0.54), 0.0, _get_concrete(),
-				_get_concrete_normal(), _get_concrete_rough())
+			parts.append([pos + Vector3(mid, 0, 0), Vector3(w, PARAPET_H, PARAPET_T), col])
 		else:
-			_add_box(pos + Vector3(0, 0, mid), Vector3(PARAPET_T, PARAPET_H, w),
-				Color(0.60, 0.58, 0.54), 0.0, _get_concrete(),
-				_get_concrete_normal(), _get_concrete_rough())
+			parts.append([pos + Vector3(0, 0, mid), Vector3(PARAPET_T, PARAPET_H, w), col])
 
 
 ## 沿 X 轴倾斜的坡道。基类的 _add_ramp 只支持绕 X 转（沿 Z 走），
@@ -1027,7 +1042,7 @@ func _add_ruin_wall(a: float, b: float, at: float, along_x: bool, rng: RandomNum
 				else Vector3(at + d, 0.05, mid + along)
 			if not play_bounds.has_point(Vector2(cp.x, cp.z)):
 				continue
-			cover_points.append({"pos": cp, "block_center": center, "height": base_h})
+			cover_points.append({"pos": cp, "block_center": center, "height": base_h, "src": "残墙"})
 
 
 ## 塌方堆：三层台阶 + 两块斜插的楼板 + 周边碎石，全部带碰撞（碎石只做视觉）。
@@ -1086,7 +1101,7 @@ func _add_collapse_mound(center: Vector3, size: Vector3, rng: RandomNumberGenera
 			Color(0.38, 0.36, 0.33), _get_concrete(), _get_concrete_normal(), _get_concrete_rough(),
 			-1.0, true)
 	_sight_mounds += 1
-	_register_cover(Vector3(center.x, base_y, center.z), size)
+	_register_cover(Vector3(center.x, base_y, center.z), size, "塌方堆")
 	var rect := Rect2(center.x - size.x * 0.5, center.z - size.z * 0.5, size.x, size.z)
 	_prop_blocked.append(rect.grow(1.1))
 	_sight_solids.append(rect)
@@ -1166,6 +1181,20 @@ func _add_street_props(rng: RandomNumberGenerator) -> void:
 			_add_concrete_barrier(Vector3(p.x, 0.05, p.z))
 			barriers += 1
 
+	# 街边花坛：0.55 米矮掩体，比沙袋(0.7)/路障(0.9)/车(0.8)低一档，补足蹲姿掩体。
+	var planters := 0
+	attempts = 0
+	while planters < 8 and attempts < 240:
+		attempts += 1
+		var p := _random_street_point(rng)
+		var along_z := rng.randf() < 0.5
+		var size := Vector3(0.8, 0.55, 2.4) if along_z else Vector3(2.4, 0.55, 0.8)
+		var rect := Rect2(p.x - size.x * 0.5, p.z - size.z * 0.5, size.x, size.z)
+		if not _prop_site_free(rect):
+			continue
+		_add_planter_trough(Vector3(p.x, 0.05, p.z), along_z)
+		planters += 1
+
 	# 燃烧油桶：随机散布在主街/横街，别全挤在中心。
 	for i in 10:
 		var p := _random_street_point(rng)
@@ -1238,7 +1267,7 @@ func _add_wreck_car(pos: Vector3, along_z: bool) -> void:
 	_add_box(pos + Vector3(0, 0.4, 0), body_size, Color(0.16, 0.15, 0.14),
 		0.0, _get_metal_color(), _get_metal_normal(), _get_metal_rough())
 	_add_mesh_box(pos + Vector3(0, 1.1, 0), cabin_size, Color(0.07, 0.08, 0.09))
-	_register_cover(pos, body_size)
+	_register_cover(pos, body_size, "烧毁汽车")
 	_register_prop(pos, body_size)
 
 
@@ -1251,7 +1280,7 @@ func _add_bus_ruin(pos: Vector3) -> void:
 	for side: float in [-1.0, 1.0]:
 		_add_mesh_box(pos + Vector3(side * 1.29, 2.0, 0), Vector3(0.05, 0.9, 9.4),
 			Color(0.05, 0.07, 0.08))
-	_register_cover(pos, body_size)
+	_register_cover(pos, body_size, "烧毁公交")
 	_register_prop(pos, body_size)
 
 
@@ -1266,7 +1295,7 @@ func _add_sandbags(pos: Vector3, along_z: bool) -> void:
 		var t := (float(i) + 0.5) / float(n) - 0.5
 		var off := Vector3(0, 0.78, t * 3.1) if along_z else Vector3(t * 3.1, 0.78, 0)
 		_add_mesh_box(pos + off, top, Color(0.42, 0.38, 0.27))
-	_register_cover(pos, size)
+	_register_cover(pos, size, "沙袋")
 	_register_prop(pos, size)
 
 
@@ -1274,7 +1303,7 @@ func _add_concrete_barrier(pos: Vector3) -> void:
 	var size := Vector3(4.6, 0.9, 0.7)
 	_add_box(pos + Vector3(0, 0.45, 0), size, Color(0.55, 0.53, 0.49),
 		0.0, _get_concrete(), _get_concrete_normal(), _get_concrete_rough())
-	_register_cover(pos, size)
+	_register_cover(pos, size, "混凝土路障")
 	_register_prop(pos, size)
 
 
@@ -1361,7 +1390,7 @@ func _add_scorch(pos: Vector3, side: float) -> void:
 
 
 ## 与 _add_cover_block 同一套偏移，但只登记掩体点，不重复摆方块。
-func _register_cover(center: Vector3, size: Vector3) -> void:
+func _register_cover(center: Vector3, size: Vector3, src := "障碍") -> void:
 	for off: Vector3 in [
 		Vector3(size.x * 0.5 + 1.1, 0, 0), Vector3(-size.x * 0.5 - 1.1, 0, 0),
 		Vector3(0, 0, size.z * 0.5 + 1.1), Vector3(0, 0, -size.z * 0.5 - 1.1),
@@ -1374,6 +1403,7 @@ func _register_cover(center: Vector3, size: Vector3) -> void:
 			"pos": p,
 			"block_center": Vector3(center.x, 0.05, center.z),
 			"height": size.y,
+			"src": src,
 		})
 
 
@@ -1610,4 +1640,99 @@ func _add_cover_block(pos: Vector3, size: Vector3) -> void:
 			"pos": wp,
 			"block_center": block_center,
 			"height": size.y,
+			"src": "室内木箱",
 		})
+
+
+## 多个彼此独立的小盒共用一个 StaticBody3D（挂多个 CollisionShape3D）。
+## 碰撞/视觉形状仍与 _add_box 一致（各轴 +0.02 膨胀），只是把女儿墙、屋顶沙袋
+## 这类「一栋楼四五个小刚体」收成 1 个刚体，减少 StaticBody3D 与碰撞对。
+func _add_box_group(parts: Array, force_surface := false) -> void:
+	if parts.is_empty():
+		return
+	var first_pos: Vector3 = parts[0][0]
+	var body := StaticBody3D.new()
+	body.position = first_pos
+	body.collision_layer = 1
+	body.collision_mask = 0
+	for part: Array in parts:
+		var pos: Vector3 = part[0]
+		var size: Vector3 = part[1]
+		var col: Color = part[2]
+		var shape := CollisionShape3D.new()
+		var box_shape := BoxShape3D.new()
+		box_shape.size = size + Vector3(0.02, 0.02, 0.02)
+		shape.shape = box_shape
+		shape.position = pos - first_pos
+		body.add_child(shape)
+		var box_mesh := BoxMesh.new()
+		box_mesh.size = size + Vector3(0.02, 0.02, 0.02)
+		var mat := _material_for(col, _get_concrete(), _get_concrete_normal(),
+			_get_concrete_rough(), 0.0, size, -1.0, force_surface)
+		_queue_merge(box_mesh, Transform3D(Basis(), pos), mat)
+	_box_bodies += parts.size()
+	_parent().add_child(body)
+
+
+## 广场钟楼：三级收分方塔 + 四向钟盘 + 塔尖红灯，约 11.7 米高，城区最醒目的地标。
+## 基座 1.2 米高、3.2 米宽，南来北往都能拿它当高掩体；塔身以上都不参与碰撞以外的玩法逻辑。
+func _add_clock_tower(pos: Vector3) -> void:
+	var concrete := Color(0.56, 0.53, 0.47)
+	_add_box(pos + Vector3(0, 0.6, 0), Vector3(3.2, 1.2, 3.2), concrete, 0.0,
+		_get_concrete(), _get_concrete_normal(), _get_concrete_rough())
+	_add_box(pos + Vector3(0, 4.2, 0), Vector3(2.3, 6.0, 2.3), concrete, 0.0,
+		_get_concrete(), _get_concrete_normal(), _get_concrete_rough())
+	_add_box(pos + Vector3(0, 8.1, 0), Vector3(2.9, 1.8, 2.9), concrete, 0.0,
+		_get_concrete(), _get_concrete_normal(), _get_concrete_rough())
+	_add_mesh_box(pos + Vector3(0, 9.6, 0), Vector3(3.3, 0.35, 3.3), Color(0.28, 0.25, 0.22))
+	_add_mesh_box(pos + Vector3(0, 10.2, 0), Vector3(1.6, 0.9, 1.6), Color(0.31, 0.28, 0.25))
+	_add_mesh_box(pos + Vector3(0, 11.0, 0), Vector3(0.14, 1.0, 0.14), Color(0.20, 0.19, 0.18))
+	# 四面钟盘：白盘、金边、时针分针都合进静态合批，不额外留 MeshInstance。
+	var face_mat := _material_for(Color(0.90, 0.86, 0.72), null, null, null, 0.0, Vector3.ONE * 0.5)
+	var rim_mat := _material_for(Color(0.25, 0.22, 0.18), null, null, null, 0.0, Vector3.ONE * 0.5)
+	var hand_mat := _material_for(Color(0.08, 0.08, 0.08), null, null, null, 0.0, Vector3.ONE * 0.5)
+	for i in 4:
+		var ang := PI * 0.5 * float(i)
+		var dir := Vector3(sin(ang), 0.0, cos(ang))
+		var cpos := pos + Vector3(0, 8.1, 0) + dir * 1.19
+		var basis := Basis(Vector3(0, 1, 0), ang) * Basis(Vector3(1, 0, 0), PI * 0.5)
+		var disc := CylinderMesh.new()
+		disc.top_radius = 0.52
+		disc.bottom_radius = 0.52
+		disc.height = 0.06
+		disc.radial_segments = 18
+		_queue_merge(disc, Transform3D(basis, cpos), face_mat)
+		var rim_disc := CylinderMesh.new()
+		rim_disc.top_radius = 0.60
+		rim_disc.bottom_radius = 0.60
+		rim_disc.height = 0.04
+		rim_disc.radial_segments = 18
+		_queue_merge(rim_disc, Transform3D(basis, cpos - dir * 0.02), rim_mat)
+		for h in 2:
+			var hlen := 0.36 if h == 0 else 0.22
+			var hand := BoxMesh.new()
+			hand.size = Vector3(0.055, hlen, 0.03)
+			var hand_basis := basis * Basis(Vector3(0, 0, 1), 0.55 if h == 0 else -1.35)
+			_queue_merge(hand, Transform3D(hand_basis,
+				cpos + dir * 0.05 + hand_basis.y * hlen * 0.32), hand_mat)
+	_add_lamp(pos + Vector3(0, 11.65, 0), Color(1.0, 0.20, 0.12), 1.2, 11.0, false)
+	_register_cover(pos, Vector3(3.2, 1.2, 3.2), "钟楼")
+	_register_prop(pos, Vector3(3.4, 0.0, 3.4))
+
+
+## 0.55 米高的街边/广场花坛：水泥槽 + 土面 + 三丛灌木。低一档的可蹲掩体。
+func _add_planter_trough(pos: Vector3, along_z: bool) -> void:
+	var size := Vector3(0.8, 0.55, 2.4) if along_z else Vector3(2.4, 0.55, 0.8)
+	_add_box(pos + Vector3(0, 0.275, 0), size, Color(0.52, 0.50, 0.45), 0.0,
+		_get_concrete(), _get_concrete_normal(), _get_concrete_rough())
+	_add_mesh_box(pos + Vector3(0, 0.565, 0), Vector3(size.x - 0.14, 0.05, size.z - 0.14),
+		Color(0.17, 0.14, 0.10))
+	for i in 3:
+		var t := (float(i) - 1.0) * 0.62
+		var off := Vector3(0, 0.72, t) if along_z else Vector3(t, 0.72, 0)
+		_add_mesh_box(pos + off, Vector3(0.44, 0.34, 0.44),
+			Color(0.20, 0.28, 0.17) if i % 2 == 0 else Color(0.24, 0.31, 0.18))
+		_add_mesh_box(pos + off + Vector3(0, 0.21, 0), Vector3(0.16, 0.10, 0.16),
+			Color(0.60, 0.46, 0.30))
+	_register_cover(pos, size, "花坛")
+	_register_prop(pos, size)
