@@ -37,6 +37,8 @@ FOOTPRINTS = {
     "house_8x8": (2, 2),
     "house_3story": (2, 2),
     "house_awning": (2, 1),
+    "house_shopflat": (2, 1),
+    "house_cornerstore": (2, 1),
     "roof_awning": (2, 1),
     "container": (2, 1),
     "bus_wreck": (2, 1),
@@ -565,6 +567,7 @@ DISTRICT_SIZES = {"small": 24, "medium": 32, "large": 40}
 DISTRICT_SHOP_POOL = [
     "house_awning", "house_awning", "house_awning",
     "house_2story", "house_4x4", "house_awning",
+    "house_shopflat", "house_cornerstore",
 ]
 ## 院内/后排住宅，不再出现雨棚。
 DISTRICT_HOUSE_POOL = [
@@ -575,11 +578,13 @@ DISTRICT_YARD_PROPS = [
     "crates", "trash_bin", "pallet", "cable_spool", "tire_stack",
     "rubble_pile", "fridge", "mattress", "chair_ruined", "table_ruined",
     "dead_tree", "plant_dead",
+    "dumpster", "vending_machine", "phone_booth", "utility_transformer",
 ]
 ## 废墟地块里散落的构件。
 DISTRICT_RUIN_PROPS = [
     "rubble_pile", "rubble_pile", "tire_stack", "oil_drum", "crates",
     "dead_tree", "plant_dead", "mattress", "fridge",
+    "dumpster", "utility_transformer",
 ]
 
 
@@ -686,6 +691,13 @@ def _front_h(m, x0, x1, edge, downward, pool, placed, skip=0.08, seed=0):
             if gx + bw - 1 > x1:
                 break
         gy = edge if downward else edge - bd + 1
+        if gx < 1 or gy < 1 or gx + bw > m.cols - 1 or gy + bd > m.rows - 1:
+            tile_id = "house_4x4"
+            bw, bd = footprint(tile_id, 0)
+            gy = edge if downward else edge - bd + 1
+            if gx < 1 or gy < 1 or gx + bw > m.cols - 1 or gy + bd > m.rows - 1:
+                gx += 1
+                continue
         if m.place(tile_id, gx, gy, 0):
             placed += 1
             gx += bw
@@ -709,6 +721,13 @@ def _front_v(m, y0, y1, edge, rightward, pool, placed, skip=0.12, seed=0):
             if gy + bd - 1 > y1:
                 break
         gx = edge if rightward else edge - bw + 1
+        if gx < 1 or gy < 1 or gx + bw > m.cols - 1 or gy + bd > m.rows - 1:
+            tile_id = "house_4x4"
+            bw, bd = footprint(tile_id, 1)
+            gx = edge if rightward else edge - bw + 1
+            if gx < 1 or gy < 1 or gx + bw > m.cols - 1 or gy + bd > m.rows - 1:
+                gy += 1
+                continue
         if m.place(tile_id, gx, gy, 1):
             placed += 1
             gy += bd
@@ -944,6 +963,7 @@ def _drop_sealed(m):
 DOOR_SIDES = {
     "house_4x4": (2,), "house_awning": (2,), "house_2story": (2,),
     "house_8x4": (2, 3),
+    "house_shopflat": (1,), "house_cornerstore": (1, 3),
 }
 
 
@@ -1021,13 +1041,15 @@ def _reseat_sealed(m):
                     m.taken.pop((gx + i, gy + j), None)
             done = False
             for alt in ((rot + 2) % 4, (rot + 1) % 4, (rot + 3) % 4):
+                aw, ad = footprint(tid, alt)
+                if gx < 1 or gy < 1 or gx + aw > m.cols - 1 or gy + ad > m.rows - 1:
+                    continue                    # 原地转身也不能转出地图边界
                 if not m.place(tid, gx, gy, alt):
                     continue
                 if any(c in reach for c in _door_cells(gx, gy, tid, alt)):
                     done = True
                     turned += 1
                     break
-                aw, ad = footprint(tid, alt)
                 del m.cells[(gx, gy)]
                 for i in range(aw):
                     for j in range(ad):
@@ -1435,6 +1457,52 @@ def _district_weave(m, mid):
     return made
 
 
+def _low_wall_or_prop(m, gx, gy, along_x, mat="concrete"):
+    """在空格上放一段 0.6 m 矮墙（低掩体）：已有墙/家具/建筑的格跳过。"""
+    if (gx, gy) in m.spawn_zone or (gx, gy) in m.blocked_cells():
+        return False
+    m.wall_at(gx, gy, 1, 0.6, along_x, mat)
+    return True
+
+
+def _place_prop_if_clear(m, tid, candidates):
+    """依次试候选格，在第一个空格放 1x1 街景 prop（避开出生区和已有物件/墙）。"""
+    blocked = m.blocked_cells()
+    for gx, gy in candidates:
+        if (gx, gy) in m.spawn_zone or (gx, gy) in blocked:
+            continue
+        m.prop_at(tid, gx, gy, 0)
+        return True
+    return False
+
+
+def _district_low_cover(m, mid):
+    """人行道/横街两侧的低矮路障与花坛墙：补高低掩体分层，不占楼和主车道。"""
+    made = 0
+    for i, gy in enumerate(range(4, m.rows - 4, 2)):
+        if abs(gy - mid) <= 3:
+            continue
+        gx = mid - 1 if i % 2 == 0 else mid + 1
+        if _low_wall_or_prop(m, gx, gy + (i % 2), False,
+                             "concrete" if i % 2 == 0 else "brick"):
+            made += 1
+    for i, gx in enumerate(range(4, m.cols - 4, 2)):
+        if abs(gx - mid) <= 3:
+            continue
+        gy = mid - 1 if i % 2 == 0 else mid + 1
+        if _low_wall_or_prop(m, gx + (i % 2), gy, True,
+                             "brick" if i % 2 == 0 else "concrete"):
+            made += 1
+    # 巷口/广场边的矮花台再添几段横向低掩体，给贴墙推进多一层选择。
+    for i in range(6):
+        gy = mid + (4 if i < 3 else -4)
+        gx = mid - (5 + i * 2 if i < 3 else 5 + (i - 3) * 2)
+        if 1 <= gx < m.cols - 1:
+            if _low_wall_or_prop(m, gx, gy, True, "brick"):
+                made += 1
+    return made
+
+
 def build_district(size_id):
     """临城街区：4 m 后巷 + 12~24 m 小街块的老城密集街区（CQB 图）。
 
@@ -1591,6 +1659,9 @@ def build_district(size_id):
     # ---- 8. 贴脸化：干道错缝设墙 + 长直巷每 32 m 断开（砍 60 m 以上射界）----
     # 放在 _link_pockets 之后：每一刀先验证不会封死院子，所以不需要再拆墙补路。
     _district_weave(m, mid)
+    # ---- 9. 贴脸墙之后再做一次含 prop 的连通修复，并补低掩体分层 ----
+    _district_low_cover(m, mid)
+    _link_pockets(m)
     return m, "临城街区_%s" % size_id, placed
 
 
@@ -1990,6 +2061,22 @@ def build_longstreet(rows=64):
     m.place("house_8x8", 27, sy(44), 0)      # 路东中段仓库：可绕后可架枪
     m.place("house_8x4", 3, sy(46), 0)
 
+    # ---- 中段路侧聚落：把中段空档填成有节点的村子（两村补房、中段增添棚屋）----
+    # 东侧 y34 原方案位于横向沙丘带上：_dune_segment 的坡件会铺到门前，
+    # 经真实引擎验证会把整簇房屋封成孤岛。四栋改到南北村口铺装广场的空地，
+    # 沙丘带 (y≈6/56) 的坡脚够不到，既保留店铺数量也把村口做成真正的街区节点。
+    extra_houses = [
+        (17, 4, "house_shopflat", 0), (17, 2, "house_shopflat", 0),
+        (13, 59, "house_cornerstore", 0), (17, 60, "house_4x4", 0),
+        (3, 33, "house_awning", 0),
+        (6, 34, "house_8x4", 0), (10, 37, "house_4x4", 0),
+        (11, 57, "house_awning", 0), (18, 57, "house_4x4", 0),
+        (12, 3, "house_4x4", 0), (19, 3, "house_4x4", 0),
+        (13, 5, "house_cornerstore", 0),
+    ]
+    for gx, gy, tid, rot in extra_houses:
+        m.place(tid, gx, sy(gy), rot)
+
     # ---- 土坎（沙丘）：只在路两侧，断断续续、高低不一 ----
     # 路肩（gx13~18）一律空着，主射界不能被断；土坎是掩体与挡视线，
     # 坡面刻意做成 48°+ 上不去（见 tile_kit._dune_slope）。
@@ -2094,6 +2181,32 @@ def build_longstreet(rows=64):
     for gx, gy in ((13, 12), (7, 13), (26, 22), (3, 30), (14, 30), (25, 30),
                    (8, 40), (9, 46), (14, 50), (21, 50), (19, 52)):
         m.wall_at(gx, sy(gy), 1, 2.6, True, "corrugated")
+
+    # ---- 路肩低护墙 + 村落/聚落院前发电机：补 low 掩体层，不压路心 ----
+    for i, gy in enumerate(range(6, rows - 6, 7)):
+        gx = 14 if i % 2 == 0 else 17
+        _low_wall_or_prop(m, gx, gy + (i % 3), False, "concrete")
+    for i, gy in enumerate(range(9, rows - 7, 9)):
+        gx = 13 if i % 2 == 0 else 18
+        _low_wall_or_prop(m, gx, gy, False, "brick")
+    for i, (gx, gy) in enumerate(((13, 4), (18, 4), (12, 58), (19, 58),
+                                  (4, 34), (10, 35), (26, 36), (22, 38))):
+        _low_wall_or_prop(m, gx, sy(gy), True, "brick" if i % 2 else "concrete")
+    for gx, gy in ((13, 7), (18, 8), (6, 36), (29, 36), (24, 39), (20, 58)):
+        cy = sy(gy)
+        if (gx, cy) in m.spawn_zone or (gx, cy) in m.blocked_cells():
+            continue
+        m.prop_at("generator", gx, cy, 0)
+
+    # ---- 新街景物件：售货机/电话亭/垃圾斗/箱变，落在村口广场和聚落院前 ----
+    _place_prop_if_clear(m, "vending_machine",
+        [(12, 7), (19, 7), (13, 7), (18, sy(35)), (26, sy(36)), (5, sy(35))])
+    _place_prop_if_clear(m, "phone_booth",
+        [(13, 8), (18, 8), (12, 6), (20, sy(36)), (27, sy(37)), (4, sy(35))])
+    _place_prop_if_clear(m, "dumpster",
+        [(11, sy(58)), (20, sy(57)), (26, sy(37)), (5, sy(35)), (19, 8)])
+    _place_prop_if_clear(m, "utility_transformer",
+        [(10, 7), (21, 8), (9, sy(34)), (26, sy(36)), (4, sy(36)), (20, sy(59))])
 
     return m, "远郊长街"
 

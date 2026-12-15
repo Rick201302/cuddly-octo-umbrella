@@ -12394,6 +12394,12 @@
    "rot": 0
   },
   {
+   "id": "house_shopflat",
+   "x": 17,
+   "y": 2,
+   "rot": 0
+  },
+  {
    "id": "dune_slope",
    "x": 19,
    "y": 2,
@@ -12426,6 +12432,18 @@
   {
    "id": "dune_slope",
    "x": 6,
+   "y": 3,
+   "rot": 0
+  },
+  {
+   "id": "house_4x4",
+   "x": 12,
+   "y": 3,
+   "rot": 0
+  },
+  {
+   "id": "house_4x4",
+   "x": 19,
    "y": 3,
    "rot": 0
   },
@@ -12494,6 +12512,12 @@
    "x": 14,
    "y": 4,
    "rot": 2
+  },
+  {
+   "id": "house_shopflat",
+   "x": 17,
+   "y": 4,
+   "rot": 0
   },
   {
    "id": "dune_slope_high",
@@ -12586,16 +12610,10 @@
    "rot": 0
   },
   {
-   "id": "dune_crest_high",
+   "id": "house_cornerstore",
    "x": 13,
    "y": 5,
    "rot": 0
-  },
-  {
-   "id": "dune_crest_cap_high",
-   "x": 14,
-   "y": 5,
-   "rot": 2
   },
   {
    "id": "dune_slope_high",
@@ -15016,10 +15034,10 @@
    "rot": 2
   },
   {
-   "id": "dune_slope",
-   "x": 4,
+   "id": "house_awning",
+   "x": 3,
    "y": 33,
-   "rot": 3
+   "rot": 0
   },
   {
    "id": "dune_crest_cap",
@@ -15108,6 +15126,12 @@
   {
    "id": "dune_slope",
    "x": 5,
+   "y": 34,
+   "rot": 0
+  },
+  {
+   "id": "house_8x4",
+   "x": 6,
    "y": 34,
    "rot": 0
   },
@@ -15408,6 +15432,12 @@
   {
    "id": "dune_slope_high",
    "x": 6,
+   "y": 37,
+   "rot": 0
+  },
+  {
+   "id": "house_4x4",
+   "x": 10,
    "y": 37,
    "rot": 0
   },
@@ -17242,16 +17272,22 @@
    "rot": 2
   },
   {
+   "id": "house_awning",
+   "x": 11,
+   "y": 57,
+   "rot": 0
+  },
+  {
    "id": "dune_slope",
    "x": 17,
    "y": 57,
    "rot": 3
   },
   {
-   "id": "dune_crest_cap",
+   "id": "house_4x4",
    "x": 18,
    "y": 57,
-   "rot": 3
+   "rot": 0
   },
   {
    "id": "dune_slope",
@@ -17362,6 +17398,12 @@
    "rot": 1
   },
   {
+   "id": "house_cornerstore",
+   "x": 13,
+   "y": 59,
+   "rot": 0
+  },
+  {
    "id": "dune_slope",
    "x": 18,
    "y": 59,
@@ -17402,6 +17444,12 @@
    "x": 9,
    "y": 60,
    "rot": 1
+  },
+  {
+   "id": "house_4x4",
+   "x": 17,
+   "y": 60,
+   "rot": 0
   },
   {
    "id": "dune_slope",
@@ -18579,6 +18627,129 @@
    "mat": "corrugated",
    "door": false,
    "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": -70.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": -18.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": 46.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": 98.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 10.0,
+   "z": 18.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 10.0,
+   "z": 90.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -46.0,
+   "z": 10.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 26.0,
+   "z": 26.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 0.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "prop",
+   "id": "generator",
+   "x": 10.0,
+   "z": -94.0,
+   "rot": 0
+  },
+  {
+   "kind": "prop",
+   "id": "vending_machine",
+   "x": 14.0,
+   "z": -98.0,
+   "rot": 0
+  },
+  {
+   "kind": "prop",
+   "id": "phone_booth",
+   "x": 18.0,
+   "z": 18.0,
+   "rot": 0
+  },
+  {
+   "kind": "prop",
+   "id": "dumpster",
+   "x": -18.0,
+   "z": 106.0,
+   "rot": 0
+  },
+  {
+   "kind": "prop",
+   "id": "utility_transformer",
+   "x": -22.0,
+   "z": -98.0,
+   "rot": 0
   }
  ]
 }
