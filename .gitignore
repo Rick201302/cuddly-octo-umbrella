@@ -16,6 +16,10 @@ dev/**/*.png
 dev/_snap*.jsonl
 dev/**/*.err
 dev/**/*.txt
+dev/**/*.out
+dev/shots/
+dev/pvis_dbg.gd.uid
+dev/pvis_dbg2.gd.uid
 
 # 音频原始素材（成品已放在 audio/ 根目录）
 audio/raw/
