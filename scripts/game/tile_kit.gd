@@ -1510,12 +1510,16 @@ func wall_run(p: Node3D, center: Vector3, length: float, height: float, along_x:
 			return
 		decor.call((a + b) * 0.5, SKIRT_H * 0.5, b - a, SKIRT_H, t + 0.04, case_m)
 	# 在 [a,b] 这段墙上开一个窗洞（下墙裙 + 上墙 + 两侧短墙 + 窗台板/过梁/窗框/玻璃）。
-	var open_window := func(a: float, b: float, sill_l: float, win_h_l: float) -> void:
+	var open_window := func(a: float, b: float, sill_l: float, win_h_l: float, window_index: int) -> void:
 		var span := b - a
 		if span < 0.3:
 			put.call((a + b) * 0.5, height * 0.5, span, height)
 			return
-		var ww: float = minf(win_w if win_w > 0.0 else WIN_W, maxf(span - 0.24, 0.3))
+		var want_w := win_w if win_w > 0.0 else WIN_W
+		if mode == "shop":
+			# 店面模块最小需要 1.5 米宽的洞；旧逻辑沿用 1.2 米住宅窗宽， shop_front 永远走不到。
+			want_w = maxf(want_w, SHOP_WIN_W)
+		var ww: float = minf(want_w, maxf(span - 0.24, 0.3))
 		var wh := clampf(win_h_l, 0.2, maxf(height - sill_l - 0.05, 0.2))
 		var mid := (a + b) * 0.5
 		var left_w := mid - ww * 0.5 - a
@@ -1541,13 +1545,13 @@ func wall_run(p: Node3D, center: Vector3, length: float, height: float, along_x:
 		var pane_center: Vector3 = center + (Vector3(mid, sill_l + wh * 0.5, 0.0) if along_x
 			else Vector3(0.0, sill_l + wh * 0.5, mid))
 		_window_glass(p, pane_center, ww - 0.09, wh - 0.09, along_x)
-		_facade_window(p, center, along_x, mid, sill_l, wh, ww, fx)
+		_facade_window(p, center, along_x, mid, sill_l, wh, ww, fx, window_index)
 	if mode == "solid":
 		put.call(0.0, height * 0.5, length, height)
 		skirting.call(-length * 0.5, length * 0.5)
 		return
 	if mode == "window":
-		open_window.call(-length * 0.5, length * 0.5, sill, win_h)
+		open_window.call(-length * 0.5, length * 0.5, sill, win_h, 0)
 		skirting.call(-length * 0.5, length * 0.5)
 		return
 	# 门（以及带橱窗的店面）：两侧墙 + 门洞过梁 + 门套 + 门槛
@@ -1557,6 +1561,8 @@ func wall_run(p: Node3D, center: Vector3, length: float, height: float, along_x:
 	var hi := length * 0.5
 	var d0 := clampf(door_off - dw * 0.5, lo, hi)
 	var d1 := clampf(door_off + dw * 0.5, lo, hi)
+	# 同一面店墙可能有两个橱窗，按真正开窗的顺序编号，不把门段算进去。
+	var wi := 0
 	for seg: Array in [[lo, d0], [d1, hi]]:
 		var a := float(seg[0])
 		var b := float(seg[1])
@@ -1568,7 +1574,8 @@ func wall_run(p: Node3D, center: Vector3, length: float, height: float, along_x:
 			var pier := 0.35
 			put.call(a + pier * 0.5, height * 0.5, pier, height)
 			put.call(b - pier * 0.5, height * 0.5, pier, height)
-			open_window.call(a + pier, b - pier, 0.4, minf(1.7, height - 0.6))
+			open_window.call(a + pier, b - pier, 0.4, minf(1.7, height - 0.6), wi)
+			wi += 1
 		else:
 			put.call((a + b) * 0.5, height * 0.5, ws, height)
 		skirting.call(a, b)
@@ -1640,6 +1647,8 @@ func _house_shell(p: Node3D, w: float, d: float, h: float, door_sides: Array, wi
 		body.collision_layer = 1
 		body.collision_mask = 0
 		p.add_child(body)
+		# 每层、每个朝向共享的立面装饰预算：同一面墙上的多扇窗不能各挂一套。
+		var facade_budget := {"ac": FACADE_FLOOR_AC_BUDGET, "balcony": FACADE_FLOOR_BALCONY_BUDGET}
 		for side in 4:
 			var along_x := side < 2
 			var center := Vector3(0, base, 0)
@@ -1667,9 +1676,11 @@ func _house_shell(p: Node3D, w: float, d: float, h: float, door_sides: Array, wi
 				3: out = Vector3(1.0, 0.0, 0.0)
 			var fx := {
 				"out": out,
+				"side": side,
 				"variant": house_variant(p.position, 3),
 				"floor": f,
 				"shop": 1 if mode == "shop" else 0,
+				"budget": facade_budget,
 			}
 			wall_run(p, center, length, seg_h, along_x, m, mode, door_w,
 				d_off, SILL_H, WIN_W, WIN_H, body, fx)
@@ -1700,29 +1711,84 @@ func _house_shell(p: Node3D, w: float, d: float, h: float, door_sides: Array, wi
 
 ## ---- 外立面套件（Blender 建模，assets/maps/models/facade/*.glb）----
 ## 全部走 add_model → 纯视觉、不进导航烘焙，也不参与合批前的静态体统计。
-func _facade_model(p: Node3D, id: String, pos: Vector3, out: Vector3) -> bool:
+## 逐窗概率（百分比）。实际是否落件还受每层每立面的共享预算约束。
+const FACADE_AC_PCT := 46
+const FACADE_BALCONY_PCT := 38
+## 每栋每层每个朝向最多 1 台空调、1 个阳台（整层也各 1）。预算由 _house_shell 按层创建，
+## 经 fx["budget"] 在四面墙之间共享；装不上模型时不扣预算。
+const FACADE_FLOOR_AC_BUDGET := 1
+const FACADE_FLOOR_BALCONY_BUDGET := 1
+## 店面模块最小洞宽；原先沿用 1.2 米住宅窗宽， shop_front 分支永远不可达。
+const SHOP_WIN_W := 2.28
+
+
+## 逐窗立面散列：楼栋种子、朝向、楼层、同面墙的窗序号、用途盐值全部混合。
+## 不碰全局 RNG，同一位置同一栋楼每次生成结果一致。
+func _facade_roll(variant: int, side: int, floor_i: int, window_index: int, salt: int) -> int:
+	var h: int = (variant * 73856093) ^ ((side + 1) * 19349663) ^ ((floor_i + 1) * 83492791) ^ ((window_index + 1) * 2654435761) ^ (salt * 977)
+	h = (h ^ (h >> 13)) & 0x7fffffff
+	h = (h * 1274126177) & 0x7fffffff
+	h = h ^ (h >> 16)
+	return h & 0x7fffffff
+
+
+func _facade_model(p: Node3D, id: String, pos: Vector3, out: Vector3) -> Node3D:
 	if out.is_zero_approx():
-		return false
-	return add_model(p, "facade/" + id, pos, Vector3(0.0, atan2(out.x, out.z), 0.0))
+		return null
+	if not add_model(p, "facade/" + id, pos, Vector3(0.0, atan2(out.x, out.z), 0.0)):
+		return null
+	var node := p.get_child(p.get_child_count() - 1) as Node3D
+	if node != null:
+		node.set_meta("facade_id", id)
+	return node
+
+
+func _tag_facade_node(node: Node3D, kind: String, fx: Dictionary, window_index: int) -> void:
+	node.set_meta("facade_kind", kind)
+	node.set_meta("facade_side", int(fx.get("side", -1)))
+	node.set_meta("facade_floor", int(fx.get("floor", 0)))
+	node.set_meta("facade_window_index", window_index)
 
 
 ## 标准窗（1.2×1.5）换建模窗套；大橱窗（店面 0.4 米台）用店面模块。
+## 只有确认是标准窗才按「楼栋 variant + 朝向 + 楼层 + 窗序」挂空调/阳台；
+## 大橱窗、非标窗以及没模型回落的窗一律不挂。
 func _facade_window(p: Node3D, center: Vector3, along_x: bool, mid: float,
-		sill_l: float, wh: float, ww: float, fx: Dictionary) -> void:
+		sill_l: float, wh: float, ww: float, fx: Dictionary, window_index := 0) -> void:
 	var out: Vector3 = fx.get("out", Vector3.ZERO)
 	if out.is_zero_approx():
 		return
+	var side := int(fx.get("side", -1))
+	var floor_i := int(fx.get("floor", 0))
 	var y := sill_l + wh * 0.5
 	var pos := center + (Vector3(mid, y, 0.0) if along_x else Vector3(0.0, y, mid)) + out * (WALL_T * 0.5)
+	var kind := "other"
+	var win_node: Node3D = null
 	if absf(ww - WIN_W) < 0.08 and absf(wh - WIN_H) < 0.08:
-		_facade_model(p, "window_surround", pos, out)
+		kind = "standard"
+		win_node = _facade_model(p, "window_surround", pos, out)
 	elif ww >= 1.5:
-		_facade_model(p, "shop_front", pos, out)
-	var variant: int = int(fx.get("variant", 0))
-	if variant % 3 == 0:
-		_facade_model(p, "ac_unit", pos + Vector3(0.0, -wh * 0.5 - 0.30, 0.0), out)
-	if int(fx.get("floor", 0)) > 0 and variant % 5 == 0:
-		_facade_model(p, "balcony", pos + Vector3(0.0, -wh * 0.5 - 0.06, 0.0), out)
+		kind = "shop"
+		# 店面模块原点是台座底边：贴楼面/墙段底，不能挂在窗洞中心（会浮空或顶穿楼板）。
+		win_node = _facade_model(p, "shop_front", Vector3(pos.x, center.y, pos.z), out)
+	if win_node != null:
+		_tag_facade_node(win_node, kind, fx, window_index)
+	if kind != "standard":
+		return
+	var variant := int(fx.get("variant", 0))
+	var budget: Dictionary = fx.get("budget", {})
+	var ac_left := int(budget.get("ac", 1))
+	var balcony_left := int(budget.get("balcony", 1))
+	if ac_left > 0 and _facade_roll(variant, side, floor_i, window_index, 0) % 100 < FACADE_AC_PCT:
+		var ac_node := _facade_model(p, "ac_unit", pos + Vector3(0.0, -wh * 0.5 - 0.30, 0.0), out)
+		if ac_node != null:
+			_tag_facade_node(ac_node, kind, fx, window_index)
+			budget["ac"] = ac_left - 1
+	if floor_i > 0 and balcony_left > 0 and _facade_roll(variant, side, floor_i, window_index, 1) % 100 < FACADE_BALCONY_PCT:
+		var balcony_node := _facade_model(p, "balcony", pos + Vector3(0.0, -wh * 0.5 - 0.06, 0.0), out)
+		if balcony_node != null:
+			_tag_facade_node(balcony_node, kind, fx, window_index)
+			budget["balcony"] = balcony_left - 1
 
 
 func _facade_door(p: Node3D, center: Vector3, along_x: bool, mid: float, fx: Dictionary) -> void:
@@ -2146,6 +2212,9 @@ func _house_3story(p: Node3D) -> void:
 		var base := float(TS_TOP[f])
 		var seg_h := float(caps[f]) - base
 		var body := _ts_body(p)
+		# 三层楼走独立墙体，旧调用没传 fx，整栋收不到逐窗套件/空调/阳台。
+		# 按层共享预算；只给标准窗面传 fx，1F 的 1.5 米门洞保留原有专用门套。
+		var facade_budget := {"ac": FACADE_FLOOR_AC_BUDGET, "balcony": FACADE_FLOOR_BALCONY_BUDGET}
 		for side in 4:
 			var along_x := side < 2
 			var center := Vector3(0, base, 0)
@@ -2167,8 +2236,20 @@ func _house_3story(p: Node3D) -> void:
 			elif side == 3:
 				# 东立面是梯井外墙（梯段贴着它），2F/3F 不开窗
 				mode = "solid"
+			var fx: Dictionary = {}
+			if mode == "window":
+				var out := Vector3.ZERO
+				match side:
+					0: out = Vector3(0.0, 0.0, -1.0)
+					1: out = Vector3(0.0, 0.0, 1.0)
+					2: out = Vector3(-1.0, 0.0, 0.0)
+					3: out = Vector3(1.0, 0.0, 0.0)
+				fx = {
+					"out": out, "side": side, "floor": f,
+					"variant": house_variant(p.position, 3), "budget": facade_budget,
+				}
 			wall_run(p, center, length, seg_h, along_x, m, mode, door_w, door_off,
-				SILL_H, WIN_W, WIN_H, body)
+				SILL_H, WIN_W, WIN_H, body, fx)
 	# ---- 每层隔墙：1F 客厅/厨房/门厅、2F 两间卧室 + 走廊、3F 储物间 + 阁楼 ----
 	for f in 3:
 		var base := float(TS_TOP[f])

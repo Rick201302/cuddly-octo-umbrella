@@ -30,6 +30,7 @@ $Manifest = [ordered]@{
     'campaign_flow_check' = @{ Scene = 'dev/campaign_flow_check.tscn'; Timeout = 600 }
     'career_gray_run'     = @{ Scene = 'dev/career_gray_run.tscn';     Timeout = 600 }
     'building_kit_check'  = @{ Scene = 'dev/building_kit_check.tscn';  Timeout = 120 }
+    'facade_layout_check' = @{ Scene = 'dev/facade_layout_check.tscn'; Timeout = 180 }
 }
 $DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'career_check', 'career_live')
 
