@@ -1318,67 +1318,11 @@ def build_smg():
     anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
     return parts, anchors
 
-
 # ================================================================ M9
 def build_pistol():
-    parts = []
-    anchors = []
-    BY = 0.026
-    MUZZLE_Z = -0.121    # 套筒前端 -0.115，枪管只探出 6mm（旧模型外露 57mm，像螺纹管）
-
-    base = Part("Base")
-    # 套筒
-    slide = Part("slide")
-    slide.add(prism([(0.075, 0.047), (-0.115, 0.047), (-0.115, 0.014), (0.075, 0.014)],
-                    0.030, axis="x", bevel=0.0025, segs=2), "steel")
-    # 套筒后段防滑纹
-    for s in (-1.0, 1.0):
-        for i in range(5):
-            base.add(box((s * 0.0152, 0.030, 0.052 - 0.007 * i), (0.0012, 0.026, 0.003),
-                         bevel=0.0), "port")
-    # 抛壳窗
-    cut = Part("cut")
-    cut.add(box((0.0152, 0.038, -0.010), (0.006, 0.012, 0.035), bevel=0.001), "port")
-    slide.cut(cut, min_vol=0.6)
-    base.merge(slide)
-    # 套筒座
-    base.add(prism([(0.080, -0.015), (0.080, 0.014), (-0.113, 0.014), (-0.113, 0.004),
-                    (-0.060, -0.015)], 0.026, axis="x", bevel=0.002), "polymer")
-    # 护尾 + 击锤
-    base.add(prism([(0.067, 0.014), (0.097, 0.022), (0.097, 0.000), (0.080, -0.015),
-                    (0.067, -0.015)], 0.0266, axis="x", bevel=0.003), "polymer")
-    base.add(box((0.0, 0.033, 0.090), (0.008, 0.014, 0.010), bevel=0.001,
-                 rot=(-25.0, 0.0, 0.0)), "steel_dark")
-    # 枪管
-    barrel = [(-0.0975, 0.0075), (MUZZLE_Z, 0.0075), (MUZZLE_Z, 0.0045),
-              (MUZZLE_Z + 0.020, 0.0045)]
-    base.add(lathe(barrel, segs=18, axis="z", origin=(0.0, BY), cap_end=False), "steel")
-    # 空仓挂机 / 分解杆
-    base.add(box((-0.0140, 0.020, 0.030), (0.002, 0.008, 0.020), bevel=0.0008), "steel_dark")
-    base.add(box((-0.0140, 0.006, 0.050), (0.002, 0.008, 0.016), bevel=0.0008), "steel_dark")
-    # 扳机组 + 握把
-    add_trigger_group(base, -0.030, 0.036, -0.015, -0.060)
-    add_pistol_grip(base, (0.0, -0.062, 0.056), (0.028, 0.098, 0.044), 12.0, mat="polymer",
-                    reach=0.010, cap_mat="steel_dark")
-    parts.append(base)
-
-    # 弹匣：插在握把里，换弹时要整只抽出来，所以做全长的匣身
-    mag_top = (0.0, -0.014, 0.046)
-    for name, h, plate in (("standard", 0.100, 0.006), ("quick", 0.100, 0.016),
-                           ("extended", 0.118, 0.010)):
-        m = Part("Mag_" + name)
-        # 握把底朝后，弹匣要跟着朝后倾：mag_stick 的 angle 是底部朝前，所以取负。
-        mag_stick(m, mag_top, (0.020, h, 0.032), -12.0, curve=0.0, mat="steel", insert=0.004)
-        m.add(box((0.0, -0.014 - h * math.cos(math.radians(12.0)) - plate * 0.5,
-                   0.046 + h * math.sin(math.radians(12.0))),
-                  (0.026, plate, 0.040), bevel=0.002, rot=(-12.0, 0.0, 0.0)), "polymer")
-        parts.append(m)
-
-    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, MUZZLE_Z)))
-    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.075, 0.055)))
-    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.035, -0.09)))
-    anchors.append(Anchor("Anchor_Optic", (0.0, 0.047, -0.02)))
-    return parts, anchors
+    """M9 的细节建模已迁到 guns_pistol.build_m9；此处保留旧入口做惰性委派。"""
+    from guns_pistol import build_m9
+    return build_m9()
 
 
 # ================================================================ 导出
