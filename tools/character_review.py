@@ -16,7 +16,7 @@ import sys
 import time
 
 import bpy
-from mathutils import Vector
+from mathutils import Vector, Matrix
 
 
 def parse_args():
@@ -29,6 +29,7 @@ def parse_args():
     ap.add_argument("--views", default="front,three_quarter,face,back,pose")
     ap.add_argument("--samples", type=int, default=24)
     ap.add_argument("--res", default="760x960")
+    ap.add_argument("--gun", default=DEFAULT_GUN)
     return ap.parse_args(argv)
 
 
@@ -44,7 +45,13 @@ VIEWS = {
     "torso": ((0.62, 1.35, 1.42), (0.0, 0.02, 1.24), 66.0, 900, 900),
     "back_detail": ((0.75, -1.55, 1.5), (0.0, -0.05, 1.24), 64.0, 900, 900),
     "boots": ((0.75, 1.05, 0.45), (0.0, 0.04, 0.24), 68.0, 900, 900),
-    "pose": ((2.65, 4.1, 1.48), (0.0, 0.0, 0.92), 62.0, 760, 960),
+    "pose": ((1.05, 4.35, 1.42), (0.0, 0.10, 0.96), 62.0, 760, 960),
+    "pose_side": ((4.5, 1.1, 1.12), (0.0, 0.0, 0.92), 62.0, 760, 960),
+    "torso_side": ((1.55, 0.35, 1.30), (0.0, 0.0, 1.24), 66.0, 900, 900),
+    "aim": ((1.35, 4.45, 1.44), (0.03, 0.22, 1.10), 62.0, 760, 960),
+    "aim_front": ((0.0, 4.5, 1.34), (0.0, 0.22, 1.10), 62.0, 760, 960),
+    "aim_side": ((4.6, 1.05, 1.32), (0.0, 0.22, 1.10), 62.0, 760, 960),
+    "aim_three_quarter": ((2.7, 4.0, 1.55), (0.0, 0.22, 1.05), 62.0, 760, 960),
 }
 
 
@@ -112,57 +119,6 @@ def setup_stage(args):
 
 
 
-def add_arms(args):
-    """合体审阅：游戏里 soldier_body 是蒙皮躯干，手臂由 soldier_arms.glb 的
-    UpperArm/ForeArm/GloveR/GloveL 在运行时按肩-肘-腕 IK 摆放（不是同一张蒙皮）。
-    这里在同一 Blender 场景里按同一思路拼出双臂，只为看全身比例/材质；pose 视图前隐藏。"""
-    arms_path = os.path.join(os.path.dirname(os.path.abspath(args.glb)), "soldier_arms.glb")
-    if not os.path.exists(arms_path):
-        print("CHAR_REVIEW no soldier_arms.glb next to body, arms skipped")
-        return []
-    before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=arms_path)
-    new = [o for o in bpy.data.objects if o not in before]
-    parts = {}
-    for o in new:
-        if o.type != "MESH":
-            continue
-        base = o.name.split(".")[0]
-        parts[base] = o
-        mw = o.matrix_world.copy()
-        o.parent = None
-        o.matrix_world = mw
-        bpy.ops.object.select_all(action="DESELECT")
-        o.select_set(True)
-        bpy.context.view_layer.objects.active = o
-        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    print("CHAR_REVIEW arms parts", sorted(parts.keys()))
-    arm_objs = list(parts.values())
-
-    def place(name, start, end):
-        ob = parts.get(name)
-        if ob is None:
-            return
-        v = Vector(end) - Vector(start)
-        ob.location = (Vector(start) + Vector(end)) * 0.5
-        ob.rotation_mode = "QUATERNION"
-        ob.rotation_quaternion = v.to_track_quat("Z", "Y")
-        ob.scale = (1.0, 1.0, v.length)
-
-    for side, sx in (("R", -1.0), ("L", 1.0)):
-        sh = Vector((sx * 0.180, 0.010, 1.385))
-        el = Vector((sx * 0.238, 0.040, 1.070))
-        wr = Vector((sx * 0.246, 0.105, 0.790))
-        place("UpperArm", sh, el)
-        place("ForeArm", el, wr)
-        g = parts.get("Glove" + side)
-        if g is not None:
-            g.location = wr + Vector((0.0, 0.004, -0.020))
-            g.scale = (1.0, 1.0, 1.0)
-        print("CHAR_REVIEW arm", side, "shoulder", tuple(round(x, 3) for x in sh), "bbox", [round(x, 3) for x in parts["UpperArm"].dimensions] if "UpperArm" in parts else None)
-    return arm_objs
-
-
 def apply_pose():
     """适度弯曲肩、髋、膝、头：只为检查蒙皮和挂件是否随骨骼走。"""
     arm = None
@@ -174,8 +130,11 @@ def apply_pose():
         return []
     changed = []
     # (bone, axis index, degrees). 轴角是 Blender 骨骼局部轴；正负在渲染里目检。
-    pose = [("thigh_l", 0, -38.0), ("shin_l", 0, 48.0), ("thigh_r", 0, 10.0),
-            ("spine", 2, 12.0), ("head", 2, -24.0)]
+    pose = [("thigh_l", 0, -38.0), ("shin_l", 0, 48.0), ("thigh_r", 0, 12.0),
+            ("spine", 0, -6.0), ("spine", 2, 10.0), ("head", 2, -18.0)]
+    if "upper_arm_r" in arm.pose.bones:
+        pose += [("upper_arm_r", 0, -42.0), ("forearm_r", 0, -78.0),
+                 ("upper_arm_l", 0, -52.0), ("forearm_l", 0, -64.0)]
     for bone_name, axis, deg in pose:
         pb = arm.pose.bones.get(bone_name)
         if pb is None:
@@ -187,6 +146,131 @@ def apply_pose():
         changed.append(bone_name)
     bpy.context.view_layer.update()
     return changed
+
+
+DEFAULT_GUN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "weapons", "hk416.glb")
+
+
+def enhance_fabric_materials():
+    """Review-only procedural cloth shading (weave bump + roughness variation) injected into
+    the imported GLB's MatUniform/MatGear/MatBoot. NOT exported to the GLB: the game uses
+    CharacterMaterials (camo + cloth normal triplanar) at runtime, so this only makes the
+    offline review renders show the intended fabric micro-surface, not a baked texture."""
+    for mat in bpy.data.materials:
+        nm = mat.name.split(".")[0]
+        if nm not in ("MatUniform", "MatGear", "MatBoot") or not mat.use_nodes:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mapping = nt.nodes.new("ShaderNodeMapping")
+        mapping.inputs["Scale"].default_value = (600.0, 600.0, 240.0) if nm != "MatGear" else (420.0, 420.0, 170.0)
+        nt.links.new(tc.outputs["Object"], mapping.inputs["Vector"])
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 1.0
+        noise.inputs["Detail"].default_value = 2.5
+        noise.inputs["Roughness"].default_value = 0.7
+        nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.30 if nm != "MatGear" else 0.42
+        bump.inputs["Distance"].default_value = 0.0022
+        nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+        rng = nt.nodes.new("ShaderNodeMapRange")
+        rng.inputs["From Min"].default_value = 0.30
+        rng.inputs["From Max"].default_value = 0.70
+        rng.inputs["To Min"].default_value = 0.74
+        rng.inputs["To Max"].default_value = 0.95
+        nt.links.new(noise.outputs["Fac"], rng.inputs["Value"])
+        nt.links.new(rng.outputs["Result"], bsdf.inputs["Roughness"])
+        print("CHAR_REVIEW fabric review nodes:", nm)
+
+
+def load_review_gun(path):
+    """Import the real project rifle GLB for the offline hold pose. Only the default
+    attachment set is shown (runtime strips the variants); the GLB itself is untouched."""
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=path)
+    new = [o for o in bpy.data.objects if o not in before]
+    keep = {"Base", "Stock_standard", "Mag_standard", "Grip_grip_ergo", "Muzzle_flash_hider"}
+    gun_meshes = []
+    tris = 0
+    for o in new:
+        if o.type == "MESH":
+            o.hide_render = o.name not in keep
+            if o.name in keep:
+                o.data.calc_loop_triangles()
+                tris += len(o.data.loop_triangles)
+                gun_meshes.append(o)
+    print("CHAR_REVIEW gun %s tris=%d parts=%s" % (os.path.basename(path), tris, sorted(o.name for o in gun_meshes)))
+    return new, gun_meshes
+
+
+def _aim_bone(pb, target):
+    bpy.context.view_layer.update()
+    head = pb.head.copy()
+    cur = (pb.tail - pb.head).normalized()
+    des = -(Vector(target) - head).normalized()
+    q = cur.rotation_difference(des)
+    R = q.to_matrix().to_4x4()
+    pb.matrix = Matrix.Translation(head) @ R @ Matrix.Translation(-head) @ pb.matrix.copy()
+    bpy.context.view_layer.update()
+
+
+def _solve_arm(arm, side, wrist_target, pole_dir):
+    ua = arm.pose.bones["upper_arm_" + side]
+    fa = arm.pose.bones["forearm_" + side]
+    bpy.context.view_layer.update()
+    S = ua.head.copy()
+    L1 = (arm.data.bones["forearm_" + side].head_local - arm.data.bones["upper_arm_" + side].head_local).length
+    L2 = (arm.data.bones["hand_" + side].head_local - arm.data.bones["forearm_" + side].head_local).length
+    T = Vector(wrist_target)
+    v = T - S
+    d = min(max(v.length, abs(L1 - L2) + 0.002), L1 + L2 - 0.002)
+    v.normalize()
+    a = (L1 * L1 - L2 * L2 + d * d) / (2.0 * d)
+    h = math.sqrt(max(0.0, L1 * L1 - a * a))
+    mid = S + v * a
+    p = Vector(pole_dir)
+    perp = p - v * p.dot(v)
+    if perp.length < 1e-5:
+        perp = Vector((0.0, 0.0, -1.0))
+    elbow = mid + perp.normalized() * h
+    _aim_bone(ua, elbow)
+    _aim_bone(fa, T)
+    return elbow
+
+
+def apply_aim_pose(arm, gun_meshes):
+    """Two-hand rifle hold: real project hk416.glb anchors (Anchor_GripRear / Anchor_GripFront)
+    drive the wrist targets; an analytic 2-bone IK bends both elbows. Offline review only."""
+    for bone_name, axis, deg in [("thigh_l", 0, -22.0), ("shin_l", 0, 30.0), ("thigh_r", 0, 8.0),
+                                 ("shin_r", 0, 10.0), ("spine", 0, -4.0), ("spine", 2, 10.0),
+                                 ("head", 0, 3.0), ("head", 2, -8.0)]:
+        pb = arm.pose.bones.get(bone_name)
+        if pb is None:
+            continue
+        pb.rotation_mode = "XYZ"
+        e = list(pb.rotation_euler)
+        e[axis] = math.radians(deg)
+        pb.rotation_euler = e
+    bpy.context.view_layer.update()
+    # review coords after glTF import: character faces +Y, its right = +X, up = +Z
+    G = (Matrix.Translation((0.170, 0.275, 1.385)) @ Matrix.Rotation(math.radians(8.0), 4, "Z")
+         @ Matrix.Rotation(math.radians(-4.0), 4, "X"))
+    for o in gun_meshes:
+        o.matrix_world = G @ o.matrix_world
+    bpy.context.view_layer.update()
+    rear = G @ Vector((0.0, -0.100, -0.090))
+    front = G @ Vector((0.0, 0.260, -0.040))
+    _solve_arm(arm, "r", rear + Vector((0.02, -0.075, 0.045)), Vector((0.15, -0.05, -1.0)))
+    _solve_arm(arm, "l", front + Vector((-0.01, -0.085, 0.065)), Vector((-0.3, -0.1, -1.0)))
+    print("CHAR_REVIEW aim grip_rear=%s grip_front=%s hand_r=%s hand_l=%s" % (
+        tuple(round(x, 3) for x in rear), tuple(round(x, 3) for x in front),
+        tuple(round(x, 3) for x in arm.pose.bones["hand_r"].head),
+        tuple(round(x, 3) for x in arm.pose.bones["hand_l"].head)))
 
 
 def main():
@@ -202,26 +286,37 @@ def main():
     for ob in meshes:
         ob.data.calc_loop_triangles()
         tris += len(ob.data.loop_triangles)
-    arm_objs = add_arms(args)
-    for ao in arm_objs:
-        ao.data.calc_loop_triangles()
-        tris += len(ao.data.loop_triangles)
-    print("CHAR_REVIEW imported meshes=%d tris=%d" % (len(meshes) + len(arm_objs), tris))
+    rigs = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
+    bone_names = sorted({b.name for r in rigs for b in r.data.bones})
+    skinned = any(m.find_armature() is not None for m in meshes)
+    print("CHAR_REVIEW imported meshes=%d tris=%d rigs=%d skinned=%s bones=%d %s" % (
+        len(meshes), tris, len(rigs), skinned, len(bone_names), ",".join(bone_names)))
+    enhance_fabric_materials()
+    arm_obj = rigs[0] if rigs else None
+    gun_new, gun_meshes = ([], [])
+    if arm_obj is not None and os.path.exists(args.gun):
+        gun_new, gun_meshes = load_review_gun(args.gun)
     cam = setup_stage(args)
     names = [n.strip() for n in args.views.split(",") if n.strip()]
     if names == ["all"]:
         names = list(VIEWS.keys())
     written = []
-    posed = False
+    state = {"pose": None}
     for name in names:
         if name not in VIEWS:
             print("CHAR_REVIEW skip unknown view", name)
             continue
-        for ao in arm_objs:
-            ao.hide_render = (name == "pose")
-        if name == "pose" and not posed:
+        want_aim = name.startswith("aim") and arm_obj is not None and gun_meshes
+        for o in gun_new:
+            if o.type == "MESH":
+                keep = o.name in {"Base", "Stock_standard", "Mag_standard", "Grip_grip_ergo", "Muzzle_flash_hider"}
+                o.hide_render = not (want_aim and keep)
+        if want_aim and state["pose"] != "aim":
+            apply_aim_pose(arm_obj, gun_meshes)
+            state["pose"] = "aim"
+        elif name.startswith("pose") and state["pose"] is None:
             apply_pose()
-            posed = True
+            state["pose"] = "pose"
         pos, target, focal, rx, ry = VIEWS[name]
         scene = bpy.context.scene
         scene.render.resolution_x = rx

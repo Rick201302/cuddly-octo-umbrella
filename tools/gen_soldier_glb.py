@@ -246,11 +246,11 @@ def build_torso_and_pelvis(mat_uniform):
         (0.81, 0.125, 0.088, 0.005, {"squareness": 0.4}),   # crotch/pelvis base
         (0.87, 0.152, 0.105, 0.002, {"squareness": 0.45}),  # glutes/hips
         (0.95, 0.156, 0.108, 0.000, {"squareness": 0.45}),  # hip joint level
-        (1.03, 0.146, 0.102, 0.000, {"squareness": 0.35, "fold_amp": 0.018}),  # belt/waist
-        (1.10, 0.148, 0.105, -0.004, {"squareness": 0.35, "fold_amp": 0.015}), # lower ribs
-        (1.20, 0.165, 0.116, -0.006, {"squareness": 0.4, "chest_sculpt": 0.012}),  # mid chest
+        (1.03, 0.146, 0.102, 0.000, {"squareness": 0.35, "fold_amp": 0.028}),  # belt/waist
+        (1.10, 0.148, 0.105, -0.004, {"squareness": 0.35, "fold_amp": 0.026}), # lower ribs
+        (1.20, 0.165, 0.116, -0.006, {"squareness": 0.4, "chest_sculpt": 0.012, "fold_amp": 0.014}),  # mid chest
         (1.30, 0.180, 0.118, -0.008, {"squareness": 0.45, "chest_sculpt": 0.016}), # upper chest/lats
-        (1.38, 0.168, 0.104, -0.004, {"squareness": 0.35}), # shoulder/clavicle line
+        (1.38, 0.168, 0.104, -0.004, {"squareness": 0.35, "fold_amp": 0.020}), # shoulder/clavicle line
         (1.425, 0.095, 0.080, 0.004, {"squareness": 0.1}),  # trapezius / collar base
         (1.445, 0.068, 0.065, 0.006, {"squareness": 0.0}),  # collar opening
     ]
@@ -263,14 +263,14 @@ def build_leg(side_sign, mat_uniform):
     # Thigh + Knee + Calf from hip (Z=0.95) down to boot cuff (Z=0.12)
     profiles = [
         (0.96, 0.092, 0.094, 0.000, {"ox": ox * 0.92, "squareness": 0.1}),  # hip socket overlap
-        (0.88, 0.090, 0.092, -0.003, {"ox": ox * 0.97, "fold_amp": 0.014}), # upper thigh
-        (0.76, 0.083, 0.086, -0.006, {"ox": ox, "fold_amp": 0.012}),        # mid thigh (quads)
-        (0.62, 0.072, 0.075, -0.004, {"ox": ox, "fold_amp": 0.015}),        # lower thigh
-        (0.52, 0.064, 0.068, 0.000, {"ox": ox}),                            # above knee
+        (0.88, 0.090, 0.092, -0.003, {"ox": ox * 0.97, "fold_amp": 0.026}), # upper thigh
+        (0.76, 0.083, 0.086, -0.006, {"ox": ox, "fold_amp": 0.024}),        # mid thigh (quads)
+        (0.62, 0.072, 0.075, -0.004, {"ox": ox, "fold_amp": 0.028}),        # lower thigh
+        (0.52, 0.064, 0.068, 0.000, {"ox": ox, "fold_amp": 0.022}),       # above knee
         (0.49, 0.062, 0.066, 0.002, {"ox": ox}),                            # knee joint
-        (0.42, 0.066, 0.072, 0.010, {"ox": ox}),                            # upper calf (gastrocnemius)
-        (0.32, 0.062, 0.068, 0.012, {"ox": ox, "fold_amp": 0.012}),         # mid calf
-        (0.20, 0.052, 0.056, 0.006, {"ox": ox, "fold_amp": 0.015}),         # lower shin
+        (0.42, 0.066, 0.072, 0.010, {"ox": ox, "fold_amp": 0.020}),        # upper calf (gastrocnemius)
+        (0.32, 0.062, 0.068, 0.012, {"ox": ox, "fold_amp": 0.024}),         # mid calf
+        (0.20, 0.052, 0.056, 0.006, {"ox": ox, "fold_amp": 0.026}),         # lower shin
         (0.11, 0.048, 0.050, 0.002, {"ox": ox}),                            # tucked into boot
     ]
     name = "Leg_R" if side_sign > 0 else "Leg_L"
@@ -348,6 +348,8 @@ def build_boot(side_sign, mat_boot):
 # =============================================================================
 
 BONE_NAMES = ["pelvis", "spine", "head", "thigh_l", "thigh_r", "shin_l", "shin_r"]
+ARM_BONE_NAMES = ["upper_arm_l", "forearm_l", "hand_l", "upper_arm_r", "forearm_r", "hand_r"]
+BODY_BONE_NAMES = BONE_NAMES + ARM_BONE_NAMES
 
 
 def _smoothstep(e0, e1, x):
@@ -614,9 +616,9 @@ def build_boot_details(side_sign, mat_boot, mat_gear):
     return parts
 
 
-def build_head_and_helmet(mat_skin, mat_gear, mat_eye, mat_goggle, mat_metal):
-    """头部 v2：露出可辨识的脸（眉弓、眼球/虹膜、上下眼睑、鼻梁/鼻翼、唇、颏、耳、
-    鬓角与后发），FAST 高切盔带角度变化的盔沿，护目镜推到盔顶，保留下巴带与耳机。"""
+def build_head_and_helmet(mat_gear, mat_goggle, mat_metal, mat_uniform):
+    """头部 v3（邮件返工方向）：全包覆战术护目镜真正罩住眼部 + 硬壳下脸呼吸面罩。
+    没有裸露眼球/皮肤；保留高切 FAST 盔、耳罩、颈巾接口与颅面轮廓。"""
     parts = []
 
     def add(obj, rule="head", tint=None):
@@ -626,66 +628,35 @@ def build_head_and_helmet(mat_skin, mat_gear, mat_eye, mat_goggle, mat_metal):
         parts.append(obj)
         return obj
 
-    # neck + skull: same outer silhouette as before, but no balaclava seal
-    neck_head_profiles = [
-        (1.415, 0.058, 0.056, 0.004, {}),
-        (1.475, 0.050, 0.050, 0.004, {}),
-        (1.505, 0.052, 0.057, -0.002, {}),
-        (1.523, 0.058, 0.070, -0.006, {"squareness": 0.15}),
-        (1.545, 0.072, 0.082, -0.008, {"squareness": 0.2}),
-        (1.585, 0.080, 0.090, -0.006, {"squareness": 0.15}),
-        (1.615, 0.083, 0.093, -0.003, {"squareness": 0.1}),
-        (1.645, 0.084, 0.094, -0.001, {"squareness": 0.08}),
-        (1.685, 0.080, 0.088, 0.003, {}),
-        (1.718, 0.058, 0.064, 0.005, {}),
-        (1.732, 0.022, 0.025, 0.005, {}),
+    # ---- flame-retardant balaclava hood over skull + neck ----------------
+    hood_profiles = [
+        (1.415, 0.062, 0.060, 0.004, {}),
+        (1.455, 0.057, 0.058, 0.004, {"fold_amp": 0.012, "fold_freq": 7}),
+        (1.490, 0.053, 0.058, 0.000, {"fold_amp": 0.020, "fold_freq": 6}),
+        (1.512, 0.056, 0.068, -0.004, {}),
+        (1.535, 0.070, 0.080, -0.008, {"squareness": 0.12}),
+        (1.570, 0.080, 0.090, -0.006, {"squareness": 0.14}),
+        (1.605, 0.083, 0.094, -0.003, {"squareness": 0.10}),
+        (1.640, 0.084, 0.095, 0.000, {"squareness": 0.08}),
+        (1.688, 0.080, 0.089, 0.003, {}),
+        (1.720, 0.058, 0.065, 0.005, {}),
+        (1.735, 0.022, 0.026, 0.005, {}),
     ]
-    add(create_loft_mesh("HeadNeck", neck_head_profiles, mat_skin, subdiv=1), rule="neck")
+    add(create_loft_mesh("BalaclavaHood", hood_profiles, mat_uniform, subdiv=1), rule="neck", tint=(0.60, 0.60, 0.58))
 
-    # chin, cheekbones
+    # fabric crown seam (centre panel seam over the hood)
+    add(create_tube("BalaclavaCrownSeam",
+                    [(0.0, -0.096, 1.672), (0.0, -0.087, 1.700), (0.0, -0.048, 1.731), (0.0, 0.008, 1.738),
+                     (0.0, 0.058, 1.712), (0.0, 0.083, 1.668)], 0.0018, mat_uniform, sides=5),
+        tint=(0.42, 0.42, 0.40))
 
-    # nose: bridge, tip, alae, nostril
-    nose_profiles = [
-        (1.590, 0.007, 0.009, -0.092, {}),
-        (1.598, 0.016, 0.019, -0.096, {}),
-        (1.607, 0.016, 0.022, -0.098, {}),
-        (1.618, 0.012, 0.019, -0.096, {}),
-        (1.636, 0.010, 0.013, -0.091, {}),
-        (1.650, 0.009, 0.009, -0.088, {}),
-    ]
-    add(create_loft_mesh("Nose", nose_profiles, mat_skin, subdiv=1, n_verts=14))
+    # ---- ear-pro cups both sides -----------------------------------------
     for sgn in (-1.0, 1.0):
-        add(create_ellipsoid("Nostril_%d" % int(sgn), (sgn * 0.0075, -0.1075, 1.5950), (0.0026, 0.0032, 0.0018), mat_skin, segs=10, rings=6), tint=(0.32, 0.24, 0.20))
+        add(create_ellipsoid("EarPro_%d" % int(sgn), (sgn * 0.089, 0.040, 1.612), (0.024, 0.030, 0.039), mat_gear, segs=18, rings=12), tint=(0.70, 0.70, 0.68))
+        add(create_ellipsoid("EarProCap_%d" % int(sgn), (sgn * 0.107, 0.040, 1.612), (0.009, 0.022, 0.029), mat_gear, segs=14, rings=10), tint=(0.52, 0.52, 0.50))
+        add(create_bevel_box("EarProBolt_%d" % int(sgn), (sgn * 0.116, 0.040, 1.612), (0.008, 0.016, 0.018), mat_metal, 0.003, 2), tint=(0.70, 0.70, 0.70))
 
-    # lips (upper / lower) + mouth slit
-    up_pts = [(-0.023, -0.086, 1.5600), (-0.012, -0.092, 1.5625), (0.0, -0.095, 1.5633), (0.012, -0.092, 1.5625), (0.023, -0.086, 1.5600)]
-    lo_pts = [(-0.020, -0.087, 1.5530), (-0.010, -0.092, 1.5510), (0.0, -0.094, 1.5502), (0.010, -0.092, 1.5510), (0.020, -0.087, 1.5530)]
-    slit_pts = [(-0.021, -0.089, 1.5570), (-0.010, -0.0945, 1.5570), (0.0, -0.097, 1.5570), (0.010, -0.0945, 1.5570), (0.021, -0.089, 1.5570)]
-    add(create_tube("LipUpper", up_pts, 0.0018, mat_skin, sides=7, end_radius=0.0010), tint=(0.60, 0.47, 0.43))
-    add(create_tube("LipLower", lo_pts, 0.0023, mat_skin, sides=7, end_radius=0.0012), tint=(0.64, 0.51, 0.46))
-    add(create_tube("MouthLine", slit_pts, 0.0008, mat_skin, sides=5), tint=(0.34, 0.23, 0.20))
-
-    # eyes: sclera / iris / pupil on a dedicated MatEye material (not overridden),
-    # with skin eyelid shells giving a real lash line above and below.
-    for sgn in (-1.0, 1.0):
-        ex, ey, ez = sgn * 0.0315, -0.0795, 1.6315
-        add(create_eyeball("Eye_%d" % int(sgn), (ex, ey, ez), 0.0118, mat_eye))
-        add(create_eyelid("EyelidUp_%d" % int(sgn), (ex, ey, ez + 0.0004), (0.0123, 0.0114, 0.0123), mat_skin, upper=True, tilt_x=8.0), tint=(0.90, 0.86, 0.82))
-        add(create_eyelid("EyelidLo_%d" % int(sgn), (ex, ey, ez - 0.0002), (0.0122, 0.0113, 0.0119), mat_skin, upper=False, tilt_x=-2.0), tint=(0.96, 0.92, 0.89))
-        brow_pts = [(sgn * 0.013, -0.0915, 1.6515), (sgn * 0.026, -0.085, 1.6565), (sgn * 0.040, -0.0785, 1.6585), (sgn * 0.052, -0.070, 1.654)]
-        add(create_tube("Brow_%d" % int(sgn), brow_pts, 0.0020, mat_skin, sides=6, end_radius=0.0010), tint=(0.30, 0.24, 0.19))
-
-    # ears (visible under the high-cut rim) + inner concha
-    for sgn in (-1.0, 1.0):
-        add(create_ellipsoid("Ear_%d" % int(sgn), (sgn * 0.086, 0.004, 1.615), (0.011, 0.020, 0.031), mat_skin, segs=16, rings=10, rot_deg=(0.0, sgn * 12.0, 0.0)))
-        add(create_ellipsoid("EarConcha_%d" % int(sgn), (sgn * 0.0940, 0.002, 1.613), (0.0036, 0.010, 0.017), mat_skin, segs=12, rings=8), tint=(0.55, 0.40, 0.34))
-
-    # hair: cropped nape / temple volume + sideburns (visible with the helmet on)
-    add(create_ellipsoid("HairBack", (0.0, 0.040, 1.635), (0.076, 0.056, 0.062), mat_skin, segs=20, rings=12), tint=(0.16, 0.125, 0.09))
-    for sgn in (-1.0, 1.0):
-        add(create_ellipsoid("Sideburn_%d" % int(sgn), (sgn * 0.0805, -0.021, 1.625), (0.006, 0.016, 0.028), mat_skin, segs=12, rings=8), tint=(0.16, 0.125, 0.09))
-
-    # ---------- FAST high-cut helmet: angle-dependent rim ----------
+    # ---- FAST high-cut helmet: angle-dependent rim ------------------------
     def helmet_rim(th):
         sn = math.sin(th)
         return 1.672 - 0.022 * sn - 0.038 * sn * sn - 0.010 * sn
@@ -725,32 +696,146 @@ def build_head_and_helmet(mat_skin, mat_gear, mat_eye, mat_goggle, mat_metal):
     helmet.data.materials.append(mat_gear)
     for f in helmet.data.polygons:
         f.use_smooth = True
-    add(helmet, tint=(0.92, 0.92, 0.89))
+    add(helmet, tint=(0.88, 0.88, 0.85))
 
-    # helmet hardware: NVG shroud, ARC rails, bungees, rear counterweight, cover band
+    # helmet hardware: NVG shroud, ARC rails, bungees, rear counterweight
     add(create_bevel_box("HelmetNVGShroud", (0.0, -0.038, 1.754), (0.026, 0.016, 0.020), mat_metal, 0.004, 2, (-50.0, 0.0, 0.0)))
     for sgn in (-1.0, 1.0):
-        add(create_bevel_box("HelmetRail_%d" % int(sgn), (sgn * 0.113, -0.006, 1.668), (0.014, 0.100, 0.016), mat_gear, 0.005, 2), tint=(0.68, 0.68, 0.68))
-        add(create_tube("HelmetBungee_%d" % int(sgn), [(sgn * 0.110, -0.030, 1.684), (sgn * 0.100, -0.054, 1.714), (sgn * 0.064, -0.076, 1.740), (sgn * 0.030, -0.080, 1.755)], 0.0028, mat_gear, sides=5), tint=(0.52, 0.52, 0.52))
-        # ear-pro cup behind the ear + retention band stub
-        add(create_ellipsoid("EarPro_%d" % int(sgn), (sgn * 0.090, 0.045, 1.606), (0.023, 0.028, 0.036), mat_gear, segs=16, rings=10), tint=(0.74, 0.74, 0.72))
-    add(create_bevel_box("HelmetCounterweight", (0.0, 0.108, 1.614), (0.086, 0.030, 0.048), mat_gear, 0.012, 2, (10.0, 0.0, 0.0)), tint=(0.86, 0.86, 0.84))
+        add(create_bevel_box("HelmetRail_%d" % int(sgn), (sgn * 0.113, -0.006, 1.672), (0.014, 0.100, 0.016), mat_gear, 0.005, 2), tint=(0.66, 0.66, 0.64))
+        add(create_tube("HelmetBungee_%d" % int(sgn), [(sgn * 0.110, -0.030, 1.688), (sgn * 0.100, -0.054, 1.714), (sgn * 0.064, -0.076, 1.740), (sgn * 0.030, -0.080, 1.755)], 0.0028, mat_gear, sides=5), tint=(0.50, 0.50, 0.48))
+        # fabric helmet cover edge stitching along the rim
+        seam_pts = []
+        for t in range(9):
+            th = sgn * (0.30 + 0.62 * t / 8.0)
+            zb = helmet_rim(th) + 0.014
+            seam_pts.append((tx * 1.004 * math.cos(th), 0.003 + ty * 1.004 * math.sin(th), zb))
+        add(create_tube("HelmetCoverSeam_%d" % int(sgn), seam_pts, 0.0020, mat_gear, sides=5), tint=(0.55, 0.55, 0.53))
+    add(create_bevel_box("HelmetCounterweight", (0.0, 0.108, 1.614), (0.086, 0.030, 0.048), mat_gear, 0.012, 2, (10.0, 0.0, 0.0)), tint=(0.82, 0.82, 0.80))
+    add(create_bevel_box("HelmetVelcroPatch", (0.0, 0.088, 1.704), (0.060, 0.020, 0.034), mat_gear, 0.006, 2, (34.0, 0.0, 0.0)), tint=(0.56, 0.56, 0.54))
 
-    # chin strap wrapping jaw (tube, not the old slab)
+    # ---- full-wrap tactical goggles worn over the eyes -------------------
+    zc, RX, RY, thmax = 1.633, 0.099, 0.113, 1.30
+    nx, nzrow = 19, 5
+
+    def g_y(th, v):
+        return 0.004 - RY * math.cos(th) - 0.0045 * math.sin(math.pi * v)
+
+    def g_z(th, v):
+        hh = 0.0225 - 0.0075 * (abs(th) / thmax) ** 2
+        bot = zc - hh + 0.0075 * math.exp(-(th / 0.17) ** 2)
+        top = zc + hh
+        return bot + (top - bot) * v
+
+    lbm = bmesh.new()
+    lg = []
+    for j in range(nzrow):
+        v = j / float(nzrow - 1)
+        row = []
+        for i in range(nx):
+            th = -thmax + 2.0 * thmax * i / float(nx - 1)
+            row.append(lbm.verts.new((RX * math.sin(th), g_y(th, v), g_z(th, v))))
+        lg.append(row)
+    for j in range(nzrow - 1):
+        for i in range(nx - 1):
+            lbm.faces.new((lg[j][i], lg[j][i + 1], lg[j + 1][i + 1], lg[j + 1][i]))
+    lmesh = bpy.data.meshes.new("GoggleLens")
+    lbm.to_mesh(lmesh)
+    lbm.free()
+    lens = bpy.data.objects.new("GoggleLens", lmesh)
+    bpy.context.collection.objects.link(lens)
+    lens.data.materials.append(mat_goggle)
+    for f in lens.data.polygons:
+        f.use_smooth = True
+    # smoked gradient: cold reflect near the top, deep navy at the bottom
+    _ensure_tint_layer(lens)
+    tint_layer = lens.data.color_attributes["Tint"]
+    for poly in lens.data.polygons:
+        for li in poly.loop_indices:
+            vtx = lens.data.vertices[lens.data.loops[li].vertex_index]
+            t = (vtx.co.z - (zc - 0.024)) / 0.048
+            t = max(0.0, min(1.0, t))
+            tint_layer.data[li].color = (0.34 + 0.46 * t, 0.44 + 0.40 * t, 0.52 + 0.34 * t, 1.0)
+    add(lens)
+
+    # lens frame: top and bottom rails + side arms
+    top_pts, bot_pts = [], []
+    for i in range(21):
+        th = -thmax + 2.0 * thmax * i / 20.0
+        top_pts.append((RX * math.sin(th), g_y(th, 1.0) + 0.003, g_z(th, 1.0) + 0.003))
+        bot_pts.append((RX * math.sin(th), g_y(th, 0.0) + 0.002, g_z(th, 0.0) - 0.003))
+    add(create_tube("GoggleFrameTop", top_pts, 0.0058, mat_gear, sides=8), tint=(0.56, 0.56, 0.54))
+    add(create_tube("GoggleFrameBottom", bot_pts, 0.0052, mat_gear, sides=8), tint=(0.56, 0.56, 0.54))
     for sgn in (-1.0, 1.0):
-        chin_pts = [(sgn * 0.086, -0.008, 1.650), (sgn * 0.081, -0.032, 1.610), (sgn * 0.069, -0.049, 1.574), (sgn * 0.046, -0.063, 1.542), (sgn * 0.026, -0.058, 1.525)]
-        add(create_tube("HelmetChinStrap_%d" % int(sgn), chin_pts, 0.0030, mat_gear, sides=5), tint=(0.70, 0.70, 0.67))
+        side_pts = [(sgn * RX * math.sin(thmax), g_y(sgn * thmax, b) + 0.003, g_z(sgn * thmax, b)) for b in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        add(create_tube("GoggleFrameSide_%d" % int(sgn), side_pts, 0.0056, mat_gear, sides=8), tint=(0.56, 0.56, 0.54))
+        # strap lug / hinge block at temple
+        add(create_bevel_box("GoggleHinge_%d" % int(sgn), (sgn * 0.0975, -0.030, zc), (0.016, 0.026, 0.030), mat_metal, 0.004, 2, (0.0, 0.0, sgn * -22.0)), tint=(0.66, 0.66, 0.66))
+        # elastic head band around the back of the skull
+        add(create_tube("GoggleBand_%d" % int(sgn),
+                        [(sgn * 0.101, -0.026, zc + 0.001), (sgn * 0.1095, 0.010, zc + 0.002), (sgn * 0.104, 0.055, zc - 0.001),
+                         (sgn * 0.078, 0.090, zc - 0.006), (sgn * 0.036, 0.105, zc - 0.010), (0.0, 0.108, zc - 0.011)],
+                        0.0064, mat_gear, sides=7), tint=(0.42, 0.42, 0.40))
+        add(create_bevel_box("GoggleBandKeeper_%d" % int(sgn), (sgn * 0.086, -0.057, zc + 0.001), (0.018, 0.022, 0.017), mat_gear, 0.004, 2, (0.0, 0.0, sgn * 16.0)), tint=(0.36, 0.36, 0.34))
+    # nose bridge pad hidden behind the mask top
+    add(create_ellipsoid("GoggleNoseBridge", (0.0, -0.101, 1.621), (0.020, 0.010, 0.011), mat_gear, segs=14, rings=8), tint=(0.36, 0.36, 0.34))
 
-    # goggles pushed up on the helmet forehead: frame ring + lens + elastic band
-    gz = 1.730
-    add(create_ellipsoid("GoggleFrame", (0.0, -0.080, gz), (0.086, 0.028, 0.026), mat_gear, segs=24, rings=12), tint=(0.60, 0.60, 0.58))
-    add(create_ellipsoid("GoggleLens", (0.0, -0.089, gz), (0.076, 0.022, 0.019), mat_goggle, segs=24, rings=12))
+    # ---- hard-shell lower-face respirator mask --------------------------
+    # oy held at -0.025 so the ellipse front reaches the sculpted nose/lip/chin line
+    mask_specs = [
+        (1.505, 0.020, 0.043), (1.518, 0.034, 0.056), (1.532, 0.048, 0.064),
+        (1.550, 0.058, 0.071), (1.575, 0.065, 0.077), (1.600, 0.068, 0.083),
+        (1.625, 0.061, 0.084), (1.643, 0.044, 0.079), (1.655, 0.030, 0.073),
+    ]
+    MOY = -0.025
+    mask_profiles = [(z, rx, ry, MOY, {}) for (z, rx, ry) in mask_specs]
+    add(create_loft_mesh("RespiratorMask", mask_profiles, mat_gear, subdiv=1, n_verts=24), tint=(0.86, 0.86, 0.83))
+
+    def mask_ry(z, x):
+        for k in range(len(mask_specs) - 1):
+            z0, rx0, ry0 = mask_specs[k]
+            z1, rx1, ry1 = mask_specs[k + 1]
+            if z0 <= z <= z1:
+                t = (z - z0) / (z1 - z0)
+                rx = rx0 + (rx1 - rx0) * t
+                ry = ry0 + (ry1 - ry0) * t
+                xx = min(abs(x), rx * 0.985)
+                return MOY - ry * math.sqrt(1.0 - (xx / rx) ** 2)
+        return -0.07
+
+    # central respirator seam following nose bridge -> chin
+    ridge = []
+    for z in (1.653, 1.641, 1.627, 1.612, 1.598, 1.586, 1.573, 1.558, 1.540, 1.523, 1.510):
+        ridge.append((0.0, mask_ry(z, 0.0) - 0.0012, z))
+    add(create_tube("MaskCenterRidge", ridge, 0.0022, mat_gear, sides=6), tint=(0.56, 0.56, 0.54))
+    # left / right panel seams
     for sgn in (-1.0, 1.0):
-        add(create_tube("GoggleStrap_%d" % int(sgn), [(sgn * 0.078, -0.070, gz), (sgn * 0.100, -0.050, gz + 0.002), (sgn * 0.110, -0.015, gz - 0.004), (sgn * 0.109, 0.030, gz - 0.012), (sgn * 0.070, 0.082, gz - 0.036)], 0.0060, mat_gear, sides=6), tint=(0.62, 0.62, 0.60))
+        seam = []
+        for z in (1.648, 1.632, 1.612, 1.592, 1.572, 1.552, 1.534, 1.520):
+            xr = 0.62
+            for k in range(len(mask_specs) - 1):
+                if mask_specs[k][0] <= z <= mask_specs[k + 1][0]:
+                    t = (z - mask_specs[k][0]) / (mask_specs[k + 1][0] - mask_specs[k][0])
+                    rx = mask_specs[k][1] + (mask_specs[k + 1][1] - mask_specs[k][1]) * t
+                    break
+            seam.append((sgn * rx * xr, mask_ry(z, rx * xr) - 0.0012, z))
+        add(create_tube("MaskPanelSeam_%d" % int(sgn), seam, 0.0019, mat_gear, sides=5), tint=(0.58, 0.58, 0.56))
 
-    # headset boom mic from the left ear cup toward the mouth corner
-    add(create_tube("HeadsetBoom", [(-0.086, 0.030, 1.598), (-0.090, 0.006, 1.588), (-0.084, -0.028, 1.579), (-0.068, -0.058, 1.569), (-0.052, -0.075, 1.563)], 0.0024, mat_gear, sides=5), tint=(0.48, 0.48, 0.46))
-    add(create_ellipsoid("HeadsetMic", (-0.047, -0.079, 1.562), (0.0055, 0.007, 0.006), mat_gear, segs=12, rings=8), tint=(0.48, 0.48, 0.46))
+    # exhalation valve ports with guard bars
+    for sgn in (-1.0, 1.0):
+        vx, vz = sgn * 0.030, 1.566
+        vy = mask_ry(vz, vx)
+        add(create_ellipsoid("MaskValve_%d" % int(sgn), (vx, vy - 0.002, vz), (0.0155, 0.0060, 0.0125), mat_gear, segs=16, rings=8), tint=(0.46, 0.46, 0.44))
+        ringpts = [(vx + 0.0150 * math.cos(a), vy - 0.0062, vz + 0.0122 * math.sin(a)) for a in [2.0 * math.pi * k / 14 for k in range(15)]]
+        add(create_tube("MaskValveRing_%d" % int(sgn), ringpts, 0.0028, mat_metal, sides=6), tint=(0.72, 0.72, 0.72))
+        for dz in (-0.005, 0.0, 0.005):
+            add(create_bevel_box("MaskValveBar_%d_%d" % (int(sgn), int(dz * 1000)), (vx, vy - 0.0085, vz + dz), (0.021, 0.0035, 0.0022), mat_metal, 0.0009, 1), tint=(0.42, 0.42, 0.42))
+        # mask retention strap to the ear cup
+        add(create_tube("MaskStrap_%d" % int(sgn), [(sgn * 0.060, -0.050, 1.600), (sgn * 0.079, -0.026, 1.600), (sgn * 0.090, 0.010, 1.606), (sgn * 0.096, 0.034, 1.612)], 0.0046, mat_gear, sides=6), tint=(0.44, 0.44, 0.42))
+        add(create_bevel_box("MaskStrapClip_%d" % int(sgn), (sgn * 0.069, -0.043, 1.600), (0.014, 0.014, 0.024), mat_metal, 0.0035, 2, (0.0, 0.0, sgn * 35.0)), tint=(0.62, 0.62, 0.62))
+
+    # short flexible comms boom from left ear cup to the mask side (no skin contact)
+    add(create_tube("HeadsetBoom", [(-0.090, 0.020, 1.598), (-0.086, -0.008, 1.588), (-0.076, -0.038, 1.582), (-0.062, -0.058, 1.580)], 0.0026, mat_gear, sides=5), tint=(0.42, 0.42, 0.40))
+    add(create_ellipsoid("HeadsetMic", (-0.056, -0.066, 1.580), (0.0060, 0.0080, 0.0065), mat_gear, segs=12, rings=8), tint=(0.36, 0.36, 0.34))
 
     return parts
 
@@ -908,7 +993,7 @@ def build_tactical_gear(mat_gear, mat_metal, mat_uniform):
     return parts
 
 
-def create_armature():
+def create_armature(with_arms=False):
     arm_data = bpy.data.armatures.new("Rig")
     arm_obj = bpy.data.objects.new("Rig", arm_data)
     bpy.context.collection.objects.link(arm_obj)
@@ -936,6 +1021,18 @@ def create_armature():
     thigh_r = add_bone("thigh_r", (0.135, 0.0, 0.95), (0.135, 0.0, 1.15), pelvis)
     add_bone("shin_l", (-0.135, 0.0, 0.50), (-0.135, 0.0, 0.70), thigh_l)
     add_bone("shin_r", (0.135, 0.0, 0.50), (0.135, 0.0, 0.70), thigh_r)
+
+    if with_arms:
+        # Skinned A-pose arm chain: rest basis stays IDENTITY (tail = head + (0,0,0.20), roll 0).
+        # Blender Y = -Godot Z, Blender Z = Godot Y.
+        spine_b = arm_data.edit_bones.get("spine")
+        for side, sgn in (("l", -1.0), ("r", 1.0)):
+            sh = (sgn * 0.168, 0.020, 1.425)
+            el = (sgn * 0.190, 0.030, 1.111)
+            wr = (sgn * 0.202, 0.048, 0.792)
+            b_ua = add_bone("upper_arm_" + side, sh, (sh[0], sh[1], sh[2] + 0.20), spine_b)
+            b_fa = add_bone("forearm_" + side, el, (el[0], el[1], el[2] + 0.20), b_ua)
+            add_bone("hand_" + side, wr, (wr[0], wr[1], wr[2] + 0.20), b_fa)
 
     bpy.ops.object.mode_set(mode="OBJECT")
     return arm_obj
@@ -1004,7 +1101,7 @@ def join_and_skin(objs, arm_obj, tagged=False):
     else:
         # Tagged path: per-part vertex groups were already written by assign_part_weights().
         # Make sure all 7 groups exist even if a rule never touched one of them.
-        for name in bone_names:
+        for name in (BODY_BONE_NAMES if tagged else bone_names):
             if body_obj.vertex_groups.get(name) is None:
                 body_obj.vertex_groups.new(name=name)
 
@@ -1033,10 +1130,10 @@ def build_arm_parts(mat_uniform, mat_glove):
 
     ua_profiles = [
         (-0.50, 0.046, 0.046, 0.0, {}),
-        (-0.34, 0.050, 0.050, 0.0, {"fold_amp": 0.035}),
-        (-0.16, 0.055, 0.056, 0.0, {"fold_amp": 0.025}),
-        (0.06, 0.058, 0.059, 0.0, {}),
-        (0.32, 0.060, 0.060, 0.0, {}),
+        (-0.34, 0.050, 0.050, 0.0, {"fold_amp": 0.055}),
+        (-0.16, 0.055, 0.056, 0.0, {"fold_amp": 0.045}),
+        (0.06, 0.058, 0.059, 0.0, {"fold_amp": 0.032}),
+        (0.32, 0.060, 0.060, 0.0, {"fold_amp": 0.036}),
         (0.50, 0.050, 0.050, 0.0, {}),
     ]
     upper = create_loft_mesh("UpperArm", ua_profiles, mat_uniform, subdiv=1)
@@ -1045,10 +1142,10 @@ def build_arm_parts(mat_uniform, mat_glove):
 
     fa_profiles = [
         (-0.50, 0.036, 0.036, 0.0, {}),
-        (-0.30, 0.042, 0.042, 0.0, {"fold_amp": 0.03}),
-        (-0.12, 0.046, 0.045, 0.0, {}),
-        (0.15, 0.050, 0.049, 0.0, {}),
-        (0.50, 0.045, 0.045, 0.0, {}),
+        (-0.30, 0.042, 0.042, 0.0, {"fold_amp": 0.050}),
+        (-0.12, 0.046, 0.045, 0.0, {"fold_amp": 0.036}),
+        (0.15, 0.050, 0.049, 0.0, {"fold_amp": 0.030}),
+        (0.50, 0.045, 0.045, 0.0, {"fold_amp": 0.020}),
     ]
     fore = create_loft_mesh("ForeArm", fa_profiles, mat_uniform, subdiv=1)
     cuff = create_loft_mesh("CuffTmp", [(-0.52, 0.039, 0.039, 0.0, {}), (-0.48, 0.040, 0.040, 0.0, {}), (-0.44, 0.039, 0.039, 0.0, {})], mat_glove, subdiv=0, n_verts=20)
@@ -1065,16 +1162,97 @@ def build_arm_parts(mat_uniform, mat_glove):
     return arm_objs
 
 
+ARM_JOINTS_AUTHOR = {
+    # authoring Blender coords (front = -Y, mirrored by join_and_skin -> Godot z)
+    "l": ((-0.168, -0.020, 1.425), (-0.190, -0.030, 1.111), (-0.202, -0.048, 0.792)),
+    "r": ((0.168, -0.020, 1.425), (0.190, -0.030, 1.111), (0.202, -0.048, 0.792)),
+}
+
+
+def _arm_blend(z, kind, side):
+    """Unit segment local z: -0.5 = distal end (elbow for UpperArm / wrist for ForeArm)."""
+    def ss(x):
+        t = max(0.0, min(1.0, x))
+        return t * t * (3.0 - 2.0 * t)
+    if kind == "upper":
+        wf = 0.55 * ss((-0.28 - z) / 0.22)
+        return {"upper_arm_" + side: 1.0 - wf, "forearm_" + side: wf}
+    if kind == "fore":
+        wu = 0.50 * ss((z - 0.30) / 0.20)
+        wh = 0.60 * ss((-z - 0.30) / 0.20)
+        return {"upper_arm_" + side: wu, "forearm_" + side: 1.0 - wu - wh, "hand_" + side: wh}
+    return {"hand_" + side: 1.0}
+
+
+def _skin_arm_part(obj, kind, side, start, end):
+    """Per-vertex weights are computed in unit local space BEFORE moving the mesh into
+    the A-pose rest location. Returns nothing; sets ts_rule='' so assign_part_weights
+    (which only understands the torso/legs) is skipped in main."""
+    obj.vertex_groups.clear()
+    groups = {}
+    for v in obj.data.vertices:
+        w = _arm_blend(v.co.z, kind, side)
+        for name, wt in w.items():
+            if wt > 0.0005:
+                grp = groups.get(name)
+                if grp is None:
+                    grp = obj.vertex_groups.new(name=name)
+                    groups[name] = grp
+                grp.add([v.index], wt, "REPLACE")
+    s = Vector(start)
+    e = Vector(end)
+    v = e - s
+    L = v.length
+    if kind == "glove":
+        # glove mesh has fingers toward local +Z: +Z -> distal (wrist -> fingers)
+        rot = v.to_track_quat("Z", "Y")
+        M = (Matrix.Translation(e) @ rot.to_matrix().to_4x4()
+             @ Matrix.Translation((0.0, 0.0, 0.022)))
+    else:
+        # sleeve segments have the elbow/wrist end at local -Z (same as runtime IK units)
+        rot = (-v).to_track_quat("Z", "Y")
+        M = (Matrix.Translation((s + e) * 0.5) @ rot.to_matrix().to_4x4()
+             @ Matrix.Diagonal((1.0, 1.0, L, 1.0)))
+    obj.data.transform(M)
+    obj.matrix_world = Matrix.Identity(4)
+    obj["ts_rule"] = ""
+
+
+def build_body_arms(mat_uniform, mat_glove):
+    """Skin the existing 4 runtime arm parts (UpperArm/ForeArm/GloveR/GloveL) onto the
+    new 6 arm bones and put them in the A-pose, so SoldierMesh carries real sleeves,
+    elbow pads, cuffs and gloves in one skin. soldier_arms.glb stays untouched."""
+    src = build_arm_parts(mat_uniform, mat_glove)
+    by_name = {o.name: o for o in src}
+    parts = []
+    for side in ("l", "r"):
+        sh, el, wr = ARM_JOINTS_AUTHOR[side]
+        for base, kind, end in (("UpperArm", "upper", el), ("ForeArm", "fore", wr)):
+            o = by_name[base].copy()
+            o.data = by_name[base].data.copy()
+            bpy.context.collection.objects.link(o)
+            o.name = "SkinArm_" + base + "_" + side
+            _skin_arm_part(o, kind, side, sh if kind == "upper" else el, end)
+            parts.append(o)
+        gname = "GloveR" if side == "r" else "GloveL"
+        go = by_name[gname].copy()
+        go.data = by_name[gname].data.copy()
+        bpy.context.collection.objects.link(go)
+        go.name = "SkinGlove_" + side
+        _skin_arm_part(go, "glove", side, el, wr)
+        parts.append(go)
+    for o in src:
+        bpy.data.objects.remove(o, do_unlink=True)
+    return parts
+
+
 def main():
     clear_scene()
     mat_uniform = make_material("MatUniform", (0.28, 0.33, 0.27), metallic=0.0, roughness=0.85)
     mat_gear = make_material("MatGear", (0.18, 0.20, 0.17), metallic=0.05, roughness=0.72)
-    mat_skin = make_material("MatSkin", (0.55, 0.42, 0.34), metallic=0.0, roughness=0.85)
     mat_boot = make_material("MatBoot", (0.075, 0.070, 0.065), metallic=0.05, roughness=0.85)
     mat_goggle = make_material("MatGoggle", (0.03, 0.035, 0.04), metallic=0.65, roughness=0.14)
     mat_metal = make_material("MatMetal", (0.12, 0.12, 0.13), metallic=0.55, roughness=0.45)
-    # MatEye 不在 enemy.gd 的覆写白名单里：保留 GLB 自带材质 + 顶点色虹膜/瞳孔。
-    mat_eye = make_material("MatEye", (0.78, 0.78, 0.76), metallic=0.0, roughness=0.22)
 
     objs = []
     torso = build_torso_and_pelvis(mat_uniform)
@@ -1090,14 +1268,18 @@ def main():
         for p in build_boot_details(sgn, mat_boot, mat_gear):
             p["ts_rule"] = "boot_r" if sgn > 0 else "boot_l"
             objs.append(p)
-    objs.extend(build_head_and_helmet(mat_skin, mat_gear, mat_eye, mat_goggle, mat_metal))
+    objs.extend(build_head_and_helmet(mat_gear, mat_goggle, mat_metal, mat_uniform))
     objs.extend(build_tactical_gear(mat_gear, mat_metal, mat_uniform))
+    # Skinned arms reuse the MatBoot / MatUniform materials so the runtime whitelist
+    # (5 prefixes) covers every surface; no extra MatGlove/MatSkin surface in the body.
+    objs.extend(build_body_arms(mat_uniform, mat_boot))
 
     for o in objs:
         _ensure_tint_layer(o)
-        assign_part_weights(o, o.get("ts_rule", "torso"))
+        if o.get("ts_rule"):
+            assign_part_weights(o, o["ts_rule"])
 
-    arm_obj = create_armature()
+    arm_obj = create_armature(with_arms=True)
     # join_and_skin(objs, arm_obj, tagged=True): weights already on each part pre-join.
     body_obj = join_and_skin(objs, arm_obj, True)
     add_vertex_colors(body_obj)

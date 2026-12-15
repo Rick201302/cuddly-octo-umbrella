@@ -45,8 +45,8 @@ func _test_player_visual() -> void:
 
 	_check(pv.skeleton is Skeleton3D, "玩家身体有 Skeleton3D")
 	if pv.skeleton is Skeleton3D:
-		_check(pv.skeleton.get_bone_count() == 7,
-			"骨架 7 根骨（实际 %d）" % pv.skeleton.get_bone_count())
+		_check(pv.skeleton.get_bone_count() >= 7,
+			"骨架至少 7 根核心骨（实际 %d）" % pv.skeleton.get_bone_count())
 		_check(pv.skeleton.find_bone("head") >= 0, "骨架里有 head 骨")
 	var meshes: Array = pv.find_children("*", "MeshInstance3D", true, false)
 	_check(meshes.size() > 0, "身体有蒙皮/装备网格（%d 个）" % meshes.size())

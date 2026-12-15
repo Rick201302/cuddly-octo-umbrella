@@ -18,12 +18,13 @@ const ARMS_GLB := "res://assets/characters/soldier_arms.glb"
 const DEFAULT_PROFILE := "integrated"
 const PROFILES := ["integrated", "overlay"]
 
-## 运行时材质契约（enemy.gd 按前缀覆盖）；MatEye 特意不在白名单里 -> 用 GLB 自带材质。
+## 运行时材质契约（enemy.gd 按前缀覆盖）：v3 一体式蒙皮人物只导出这 5 个材质名。
+## 旧 MatSkin / MatEye 已从人物 GLB 移除（护目镜/面罩为 MatGoggle/MatGear，不露皮肤）。
 const MATERIALS := {
-	"uniform": "MatUniform", "gear": "MatGear", "skin": "MatSkin", "boot": "MatBoot",
-	"eyewear": "MatGoggle", "metal": "MatMetal", "eye": "MatEye",
+	"uniform": "MatUniform", "gear": "MatGear", "boot": "MatBoot",
+	"eyewear": "MatGoggle", "metal": "MatMetal",
 }
-const MATERIAL_WHITELIST := ["MatUniform", "MatGear", "MatSkin", "MatBoot", "MatGoggle", "MatMetal"]
+const MATERIAL_WHITELIST := ["MatUniform", "MatGear", "MatBoot", "MatGoggle", "MatMetal"]
 
 ## 装备部位名（Items.ARMOR_CARRIERS / Items.HELMETS 的 parts）-> 标签分组。
 const SLOT_GROUPS := {

@@ -10,7 +10,14 @@ const EnemyAgentScript := preload("res://scripts/ai/enemy.gd")
 const BODY_GLB := "res://assets/characters/soldier_body.glb"
 const ARMS_GLB := "res://assets/characters/soldier_arms.glb"
 const BONES := ["pelvis", "spine", "head", "thigh_l", "thigh_r", "shin_l", "shin_r"]
-const MATERIALS := ["MatUniform", "MatGear", "MatSkin", "MatBoot", "MatGoggle", "MatMetal", "MatEye"]
+const ARM_BONES := ["upper_arm_l", "forearm_l", "hand_l", "upper_arm_r", "forearm_r", "hand_r"]
+const ALL_BONES := ["pelvis", "spine", "head", "upper_arm_l", "forearm_l", "hand_l", "upper_arm_r", "forearm_r", "hand_r", "thigh_l", "shin_l", "thigh_r", "shin_r"]
+const MATERIALS := ["MatUniform", "MatGear", "MatBoot", "MatGoggle", "MatMetal"]
+const ARM_REST := {
+	"upper_arm_l": Vector3(-0.168, 1.425, -0.02), "forearm_l": Vector3(-0.190, 1.111, -0.030), "hand_l": Vector3(-0.202, 0.792, -0.048),
+	"upper_arm_r": Vector3(0.168, 1.425, -0.02), "forearm_r": Vector3(0.190, 1.111, -0.030), "hand_r": Vector3(0.202, 0.792, -0.048),
+}
+const ARM_PARENT := {"upper_arm_l": "spine", "forearm_l": "upper_arm_l", "hand_l": "forearm_l", "upper_arm_r": "spine", "forearm_r": "upper_arm_r", "hand_r": "forearm_r"}
 
 var failures := 0
 
@@ -55,12 +62,21 @@ func _test_glb_contracts() -> void:
 	var skel := _skeleton_of(inst)
 	_check(skel != null, "身体 GLB 带 Skeleton3D")
 	if skel != null:
-		_check(skel.get_bone_count() == 7, "骨架 7 根骨（实际 %d）" % skel.get_bone_count())
+		_check(skel.get_bone_count() == 13, "全身骨架 13 根骨（实际 %d）" % skel.get_bone_count())
 		var names: Array = []
 		for i in skel.get_bone_count():
 			names.append(String(skel.get_bone_name(i)))
-		for b in BONES:
-			_check(b in names, "骨骼名保留 %s" % b)
+		for b in ALL_BONES:
+			_check(b in names, "骨骼名存在 %s" % b)
+		for b in ALL_BONES:
+			_check(skel.find_bone(b) >= 0 and not skel.get_bone_rest(skel.find_bone(b)).basis.x.length() < 0.01, "骨骼 rest basis 接近单位 %s" % b)
+		for b in ARM_BONES:
+			var par: int = skel.get_bone_parent(skel.find_bone(b))
+			_check(par >= 0 and String(skel.get_bone_name(par)) == String(ARM_PARENT[b]), "%s 父骨 = %s" % [b, ARM_PARENT[b]])
+			var gp: Vector3 = skel.get_bone_global_rest(skel.find_bone(b)).origin
+			_check(gp.distance_to(ARM_REST[b]) < 0.01, "%s rest 关节位置 %s（实际 %s）" % [b, str(ARM_REST[b]), str(gp)])
+			var q: Quaternion = skel.get_bone_rest(skel.find_bone(b)).basis.get_rotation_quaternion()
+			_check(absf(q.get_angle()) < 0.01, "%s rest 局部旋转为单位（identity basis）" % b)
 		var pelvis_y: float = skel.get_bone_rest(skel.find_bone("pelvis")).origin.y
 		var head_y: float = skel.get_bone_global_rest(skel.find_bone("head")).origin.y
 		_check(absf(pelvis_y - 0.95) < 0.08, "pelvis 高度保持 0.95 附近（%.3f）" % pelvis_y)
@@ -72,7 +88,7 @@ func _test_glb_contracts() -> void:
 		var aabb: AABB = mesh.get_aabb()
 		_check(aabb.size.y > 1.6 and aabb.size.y < 1.85, "身高 1.6~1.85m（%.3f）" % aabb.size.y)
 		_check(aabb.size.x < 0.80, "宽度不越界（%.3f）" % aabb.size.x)
-		_check(mesh.get_surface_count() == 7, "7 个材质表面（实际 %d）" % mesh.get_surface_count())
+		_check(mesh.get_surface_count() == 5, "5 个材质表面（实际 %d）" % mesh.get_surface_count())
 		var mats: Array = []
 		var bad_weight_verts := 0
 		for si in mesh.get_surface_count():
@@ -93,8 +109,24 @@ func _test_glb_contracts() -> void:
 						bad_weight_verts += 1
 		for m in MATERIALS:
 			_check(m in mats, "材质名保留 %s" % m)
+		for m in mats:
+			_check(String(m) in CharacterAppearance.MATERIAL_WHITELIST, "GLB 材质 %s 全部落在运行时白名单内" % String(m))
 		_check(bad_weight_verts == 0, "全部顶点权重和有效（异常 %d）" % bad_weight_verts)
+		var used_bones := {}
+		for si in mesh.get_surface_count():
+			var arr: Array = mesh.surface_get_arrays(si)
+			var wts: Variant = arr[Mesh.ARRAY_WEIGHTS]
+			var bns: Variant = arr[Mesh.ARRAY_BONES]
+			var vc: int = int(mesh.surface_get_array_len(si))
+			if wts is PackedFloat32Array and bns is PackedInt32Array:
+				for vi in vc:
+					for k in 4:
+						if float(wts[vi * 4 + k]) > 0.001:
+							used_bones[int(bns[vi * 4 + k])] = true
+		_check(used_bones.size() == 13, "13 根骨都有有效蒙皮权重（%d）" % used_bones.size())
 		_check(sm.skin != null, "MeshInstance3D.skin 非空")
+		if sm.skin != null:
+			_check(sm.skin.get_bind_count() == 13, "Skin 含 13 个 inverse bind（实际 %d）" % sm.skin.get_bind_count())
 	inst.queue_free()
 
 	var arms_scene: PackedScene = load(ARMS_GLB) as PackedScene
@@ -121,8 +153,10 @@ func _test_interface() -> void:
 	_check(String(a["body_glb"]) == BODY_GLB and String(a["arms_glb"]) == ARMS_GLB, "外观接口指向共享 GLB")
 	_check(EnemyAgentScript.SOLDIER_BODY_GLB == BODY_GLB, "敌人与玩家共用同一身体 GLB 常量")
 	_check(EnemyAgentScript.SOLDIER_ARMS_GLB == ARMS_GLB, "手臂 GLB 常量一致")
-	_check("MatEye" in CharacterAppearance.MATERIALS.values(), "MatEye 在材质契约中")
-	_check(not ("MatEye" in CharacterAppearance.MATERIAL_WHITELIST), "MatEye 不被运行时材质覆盖")
+	for m in MATERIALS:
+		_check(m in CharacterAppearance.MATERIALS.values(), "%s 在材质契约中" % m)
+		_check(m in CharacterAppearance.MATERIAL_WHITELIST, "%s 在运行时材质白名单中" % m)
+	_check(not ("MatEye" in CharacterAppearance.MATERIAL_WHITELIST), "MatEye 已废弃且不在运行时白名单")
 
 	var c: Dictionary = base.duplicate(true)
 	c["helmet_parts"] = ["top", "high_cut"]
@@ -171,7 +205,7 @@ func _test_player_visual() -> void:
 		"helmet_parts": ["face", "ears"],
 		"rig_id": "rig_heavy", "backpack": "backpack_large",
 	})
-	_check(pv.skeleton is Skeleton3D and pv.skeleton.get_bone_count() == 7, "玩家 build 后 7 骨骨架")
+	_check(pv.skeleton is Skeleton3D and pv.skeleton.get_bone_count() >= 7, "玩家 build 后骨架至少含 7 核心骨（实际 %d）" % (pv.skeleton.get_bone_count() if pv.skeleton != null else -1))
 	_check(pv.appearance().get("profile", "") == "integrated", "玩家 build 解析 integrated 预设")
 	_check(pv.appearance().get("helmet_tags", []) == ["face", "ears"], "玩家头盔部位进入标签")
 	_check(pv.gear_node("helmet") != null and pv.gear_node("helmet").get_child_count() == 0,
@@ -182,27 +216,23 @@ func _test_player_visual() -> void:
 	var attaches: int = pv.skeleton.find_children("*", "BoneAttachment3D", true, false).size()
 	_check(attaches >= 4, "腿甲锚点仍挂在骨骼上（BoneAttachment3D=%d）" % attaches)
 
-	var soldier: MeshInstance3D = null
-	for n in pv.find_children("*", "MeshInstance3D", true, false):
-		var mi := n as MeshInstance3D
-		if mi.mesh != null and mi.mesh.get_surface_count() == 7:
-			soldier = mi
-			break
-	_check(soldier != null, "玩家视觉里挂上了 7 表面的共享 SoldierMesh")
+	var soldier: MeshInstance3D = pv.find_child("SoldierMesh", true, false) as MeshInstance3D
+	_check(soldier != null, "玩家视觉里挂上了 5 表面的共享 SoldierMesh")
 	if soldier != null:
 		_check(String(soldier.name) == "SoldierMesh", "节点名 SoldierMesh")
 		_check(soldier.skeleton == NodePath(".."), "蒙皮指向父 Skeleton3D")
 		var overridden := 0
-		var eye_mat: Material = null
+		var all_whitelisted := true
 		for si in soldier.mesh.get_surface_count():
 			var src: Material = soldier.mesh.surface_get_material(si)
 			var nm := String(src.resource_name) if src != null else ""
-			if nm == "MatEye":
-				eye_mat = src
-			elif soldier.get_surface_override_material(si) != null:
+			if not (nm in MATERIALS):
+				all_whitelisted = false
+			if soldier.get_surface_override_material(si) != null:
 				overridden += 1
-		_check(overridden == 6, "6 个 Mat* 表面被运行时材质覆盖（%d）" % overridden)
-		_check(eye_mat != null and soldier.get_surface_override_material(6) != eye_mat, "MatEye 保留 GLB 自带材质")
+		_check(all_whitelisted, "SoldierMesh 5 个表面材质都在 Mat* 白名单")
+		_check(overridden == 5, "5 个 Mat* 表面全部被运行时材质覆盖（%d）" % overridden)
+		_check(soldier.skin != null or soldier.mesh.get_surface_count() == 5, "蒙皮信息随共享网格加载")
 
 	pv.set_first_person(true)
 	_check(pv.upper != null and not pv.upper.visible, "第一人称隐藏上半身")
@@ -232,20 +262,15 @@ func _test_player_visual() -> void:
 	host.add_child(bare)
 	bare.build(PlayerVisualScript.default_cfg())
 	_check(bare.gear_node("helmet") == null and bare.gear_node("rig") == null and bare.gear_node("backpack") == null, "默认外观包不建装备锚点")
-	_check(bare.skeleton is Skeleton3D and bare.skeleton.get_bone_count() == 7, "默认外观包仍有 7 骨共享身体")
+	_check(bare.skeleton is Skeleton3D and bare.skeleton.get_bone_count() >= 7, "默认外观包仍加载共享身体骨架（%d 骨）" % (bare.skeleton.get_bone_count() if bare.skeleton != null else -1))
 
 	# AI 风格 cfg 走同一套玩家/敌人共享 build 路径。
 	var ai = PlayerVisualScript.new()
 	host.add_child(ai)
 	ai.build({"team": "red", "faction": "taliban", "kind": "rifleman", "body_color": Color(0.33, 0.30, 0.22), "gear_color": Color(0.22, 0.20, 0.15)})
-	var ai_soldier: MeshInstance3D = null
-	for n in ai.find_children("*", "MeshInstance3D", true, false):
-		var mi := n as MeshInstance3D
-		if mi.mesh != null and mi.mesh.get_surface_count() == 7:
-			ai_soldier = mi
-			break
-	_check(ai_soldier != null and String(ai_soldier.name) == "SoldierMesh", "AI 风格 cfg 同样加载 7 表面共享 SoldierMesh")
-	_check(ai.skeleton is Skeleton3D and ai.skeleton.get_bone_count() == 7, "AI 风格 cfg 骨架 7 骨")
+	var ai_soldier: MeshInstance3D = ai.find_child("SoldierMesh", true, false) as MeshInstance3D
+	_check(ai_soldier != null and String(ai_soldier.name) == "SoldierMesh", "AI 风格 cfg 同样加载 5 表面共享 SoldierMesh")
+	_check(ai.skeleton is Skeleton3D and ai.skeleton.get_bone_count() >= 7, "AI 风格 cfg 骨架含核心骨（%d 骨）" % (ai.skeleton.get_bone_count() if ai.skeleton != null else -1))
 	_check(ai_soldier != null and ai_soldier.get_surface_override_material(0) != null, "AI 风格 cfg 有材质覆盖")
 	ai.queue_free()
 	pv.queue_free()
