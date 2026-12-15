@@ -169,6 +169,74 @@ def torus(major, minor, loc, material, rot=(0.0, 0.0, 0.0), name=""):
     return o
 
 
+def cone(r_bottom, r_top, depth, loc, material, rot=(0.0, 0.0, 0.0), verts=24, name=""):
+    bpy.ops.mesh.primitive_cone_add(vertices=verts, radius1=r_bottom, radius2=r_top,
+                                    depth=depth, location=g2b(loc), rotation=rot)
+    o = bpy.context.active_object
+    o.name = name or "cone"
+    o.data.materials.append(material)
+    return o
+
+
+def tube(points, radius, material, name="", bevel_res=1, res_u=3):
+    """沿 Godot 坐标点列生成圆管（曲线转网格），用于明装走线、软管、支撑杆。"""
+    cu = bpy.data.curves.new(name or "tube", 'CURVE')
+    cu.dimensions = '3D'
+    cu.bevel_depth = radius
+    cu.bevel_resolution = bevel_res
+    cu.resolution_u = res_u
+    cu.use_fill_caps = True
+    sp = cu.splines.new('BEZIER')
+    sp.bezier_points.add(len(points) - 1)
+    for bp, p in zip(sp.bezier_points, points):
+        bp.co = g2b(p)
+        bp.handle_left_type = 'AUTO'
+        bp.handle_right_type = 'AUTO'
+    o = bpy.data.objects.new(name or "tube", cu)
+    bpy.context.scene.collection.objects.link(o)
+    bpy.ops.object.select_all(action='DESELECT')
+    o.select_set(True)
+    bpy.context.view_layer.objects.active = o
+    bpy.ops.object.convert(target='MESH')
+    o = bpy.context.active_object
+    o.data.materials.append(material)
+    return o
+
+
+# 实体字贴合方向：front = 朝 +Z（z=-4.5 那面墙的室内面），back = 朝 -Z，以此类推。
+TEXT_ROT = {
+    "front": (HALF, 0.0, 0.0),
+    "back": (HALF, 0.0, PI),
+    "left": (HALF, 0.0, HALF),
+    "right": (HALF, 0.0, -HALF),
+    "floor": (0.0, 0.0, 0.0),
+    "floor_door": (0.0, 0.0, PI),
+}
+
+
+def text3d(body, size, loc, face, material, extrude=0.004, name="label", res_u=2):
+    """贴合墙面/牌面的实体字（Blender 内置字体），导出前转网格并按材质合批。"""
+    cu = bpy.data.curves.new(name, 'FONT')
+    cu.body = body
+    cu.size = size
+    cu.extrude = extrude
+    cu.resolution_u = res_u
+    cu.align_x = 'CENTER'
+    cu.align_y = 'CENTER'
+    cu.space_character = 1.05
+    o = bpy.data.objects.new(name, cu)
+    bpy.context.scene.collection.objects.link(o)
+    o.location = g2b(loc)
+    o.rotation_euler = TEXT_ROT[face]
+    bpy.ops.object.select_all(action='DESELECT')
+    o.select_set(True)
+    bpy.context.view_layer.objects.active = o
+    bpy.ops.object.convert(target='MESH')
+    o = bpy.context.active_object
+    o.data.materials.append(material)
+    return o
+
+
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     MATS.clear()
@@ -205,7 +273,27 @@ def build_shell():
     box((0.10, 0.004, 5.2), (-4.55, 0.026, 0.9), yellow, name="floor_line")
     box((2.2, 0.004, 0.10), (-3.5, 0.026, 3.45), yellow, name="floor_line")
 
-    # 墙：1.5 米一块的预制板，颜色轻微不同；顶部与底部各一道收边条
+    # 周边深色收边带（把地砖与墙脚收口）、检修地井、通道导向虚线
+    for sx in (-1.0, 1.0):
+        box((0.22, 0.006, 8.50), (sx * 5.86, 0.025, 0.0), seam, name="floor_border_x")
+    for sz in (-1.0, 1.0):
+        box((11.50, 0.006, 0.22), (0.0, 0.025, sz * 4.36), seam, name="floor_border_z")
+    hx, hz = 2.95, 2.45
+    box((0.78, 0.006, 0.56), (hx, 0.024, hz), steel, name="floor_hatch_frame")
+    box((0.70, 0.008, 0.48), (hx, 0.025, hz), galv, name="floor_hatch_plate")
+    for dx in (-0.32, 0.32):
+        for dz in (-0.21, 0.21):
+            box((0.03, 0.01, 0.03), (hx + dx, 0.030, hz + dz), steel, name="hatch_bolt")
+    for dx in (-0.16, 0.16):
+        box((0.12, 0.01, 0.035), (hx + dx, 0.030, hz), steel, name="hatch_handle")
+    for z in (1.95, 2.50, 3.05):
+        box((0.075, 0.004, 0.30), (0.0, 0.026, z), yellow, name="guide_dash")
+    # 卷帘门口的黄黑警示条纹（贴地薄片）
+    for i in range(7):
+        box((0.085, 0.004, 0.24), (3.20 - 0.75 + i * 0.25, 0.026, 4.18), yellow,
+            rot=(0.0, 0.0, 0.62), name="threshold_stripe")
+
+    # 墙：1.5 米一块的预制板；下墙做深色墙裙 + 镀锌腰线，竖缝立柱代替旧横缝
     walls = [wall_a, wall_b, wall_c]
     # 左右墙（法线沿 X）
     for side in (-1.0, 1.0):
@@ -213,18 +301,48 @@ def build_shell():
             z = -4.5 + 1.5 * iz + 0.75
             box((0.22, 3.2, 1.49), (side * 6.11, 1.6, z), walls[iz % 3],
                 name="wall_x")
-        box((0.10, 0.12, 9.0), (side * 6.02, 1.55, 0.0), seam, name="wall_seam")
+        box((0.022, 0.88, 8.94), (side * 5.989, 0.56, 0.0), floor_base, name="wainscot_x")
+        box((0.05, 0.05, 8.96), (side * 5.965, 1.03, 0.0), galv, name="dado_rail_x")
         box((0.16, 0.10, 9.0), (side * 6.06, 0.05, 0.0), steel, name="baseboard")
         box((0.16, 0.10, 9.0), (side * 6.06, 3.15, 0.0), steel, name="cornice")
+        for iz in range(1, 6):
+            z = -4.5 + 1.5 * iz
+            # 左墙 z=3.0 有挂钩、右墙 z=1.5 有挂钟，这两处不立竖缝条
+            if (side < 0 and abs(z - 3.0) < 0.1) or (side > 0 and abs(z - 1.5) < 0.1):
+                continue
+            box((0.03, 2.00, 0.045), (side * 5.985, 2.055, z), seam, name="wall_mullion_x")
+            box((0.012, 0.026, 0.026), (side * 5.939, 1.03, z), steel, name="rail_bolt")
     # 前后墙（法线沿 Z）
     for side in (-1.0, 1.0):
         for ix in range(8):
             x = -6.0 + 1.5 * ix + 0.75
             box((1.49, 3.2, 0.22), (x, 1.6, side * 4.61), walls[(ix + 1) % 3],
                 name="wall_z")
-        box((12.0, 0.12, 0.10), (0.0, 1.55, side * 4.52), seam, name="wall_seam")
+        if side > 0:
+            # 后墙在卷帘门洞 (x 2.2..4.2) 处断开墙裙与腰线
+            box((8.20, 0.88, 0.022), (-1.90, 0.56, 4.489), floor_base, name="wainscot_z")
+            box((1.80, 0.88, 0.022), (5.10, 0.56, 4.489), floor_base, name="wainscot_z")
+            box((8.22, 0.05, 0.05), (-1.90, 1.03, 4.465), galv, name="dado_rail_z")
+            box((1.82, 0.05, 0.05), (5.10, 1.03, 4.465), galv, name="dado_rail_z")
+        else:
+            box((12.0, 0.88, 0.022), (0.0, 0.56, -4.489), floor_base, name="wainscot_z")
+            box((12.02, 0.05, 0.05), (0.0, 1.03, -4.465), galv, name="dado_rail_z")
         box((12.0, 0.10, 0.16), (0.0, 0.05, side * 4.56), steel, name="baseboard")
         box((12.0, 0.10, 0.16), (0.0, 3.15, side * 4.56), steel, name="cornice")
+        for ix in range(1, 8):
+            x = -6.0 + 1.5 * ix
+            if side > 0 and 2.2 <= x <= 4.2:
+                continue
+            box((0.045, 2.00, 0.03), (x, 2.055, side * 4.485), seam, name="wall_mullion_z")
+            box((0.026, 0.026, 0.012), (x, 1.03, side * 4.439), steel, name="rail_bolt")
+    # 四角护角（竖直角钢 + 铆钉），把墙/顶/地交界框起来，也保护墙角不被蹭坏
+    for sx in (-1.0, 1.0):
+        for sz in (-1.0, 1.0):
+            box((0.095, 2.92, 0.028), (sx * 5.947, 1.55, sz * 4.486), galv, name="corner_guard_wall")
+            box((0.028, 2.92, 0.095), (sx * 5.986, 1.55, sz * 4.444), galv, name="corner_guard_side")
+            for yy in (0.30, 1.02, 1.85, 2.55, 2.92):
+                box((0.024, 0.024, 0.012), (sx * 5.947, yy, sz * 4.468), steel, name="corner_bolt")
+                box((0.012, 0.024, 0.024), (sx * 5.968, yy, sz * 4.444), steel, name="corner_bolt")
 
     # 天花板 + 两道工字钢梁
     box((12.2, 0.2, 9.2), (0.0, 3.3, 0.0), ceil, name="ceiling")
@@ -251,15 +369,25 @@ def build_shell():
     for x, z in ((0.0, -1.4), (0.0, 1.6), (0.0, 3.4)):
         box((1.35, 0.09, 0.30), (x, 2.98, z), steel, name="light_housing")
         box((1.24, 0.02, 0.22), (x, 2.93, z), em_light, name="light_panel")
+        for sx in (-0.55, 0.55):
+            cyl(0.011, 0.15, (x + sx, 3.11, z), steel, verts=8, name="light_rod")
+        for sz in (-0.152, 0.152):
+            box((1.35, 0.10, 0.018), (x, 2.975, z + sz), galv, name="light_rim")
+        for sx in (-0.40, 0.0, 0.40):
+            box((0.014, 0.012, 0.26), (x + sx, 2.905, z), galv, name="light_guard")
 
     # 两盏吊灯：位置和 base_room.gd 的 OmniLight 对齐
     shade = mat("lamp_shade", (0.16, 0.20, 0.17), metal=0.6, rough=0.45)
     em_bulb = mat("bulb_warm", (1.0, 0.86, 0.62), rough=0.4,
                   emit=(1.0, 0.80, 0.52), strength=8.0)
     for x, z in ((0.0, 0.4), (-3.2, -1.4)):
-        cyl(0.012, 0.55, (x, 3.02, z), steel, name="lamp_cord")
-        cyl(0.17, 0.13, (x, 2.72, z), shade, name="lamp_shade")
-        sphere(0.055, (x, 2.67, z), em_bulb, name="lamp_bulb")
+        cyl(0.012, 0.36, (x, 3.02, z), steel, verts=8, name="lamp_cord")
+        cyl(0.055, 0.03, (x, 3.185, z), steel, verts=14, name="lamp_canopy")
+        cone(0.27, 0.105, 0.17, (x, 2.75, z), shade, verts=24, name="lamp_shade")
+        torus(0.27, 0.011, (x, 2.666, z), shade, name="lamp_rim")
+        cyl(0.245, 0.012, (x, 2.660, z), em_bulb, verts=20, name="lamp_diffuser")
+        cyl(0.035, 0.05, (x, 2.70, z), steel, verts=12, name="lamp_socket")
+        sphere(0.048, (x, 2.62, z), em_bulb, name="lamp_bulb")
 
     # 通风口（前墙高处）与配电箱（后墙）
     grille = mat("grille", (0.12, 0.13, 0.14), metal=0.7, rough=0.5)
@@ -327,6 +455,25 @@ def build_desk():
     for sx in (-0.38, 0.38):
         box((0.05, 0.22, 0.05), (sx, 0.90, -1.70), monitor, name="monitor_post")
 
+    # 显示器背面：加强框、检修盖、品牌字、斜撑与线束（绕到桌后不再是一块黑板）
+    gv = mat("steel_galv", (0.39, 0.41, 0.43), metal=0.9, rough=0.35)
+    for yy in (0.845, 2.035):
+        box((2.14, 0.05, 0.03), (0.0, yy, -1.72), monitor, name="monitor_back_frame")
+    for sx in (-1.045, 1.045):
+        box((0.05, 1.23, 0.03), (sx, 1.44, -1.72), monitor, name="monitor_back_frame")
+    box((0.56, 0.26, 0.02), (0.0, 1.81, -1.735), monitor, name="monitor_service_plate")
+    text3d("RAVEN", 0.065, (0.0, 1.815, -1.751), "back", gv, extrude=0.003,
+           name="label_raven_back")
+    for sx in (-0.24, 0.24):
+        cyl(0.012, 0.012, (sx, 1.81, -1.747), gv, rot=(HALF, 0.0, 0.0), verts=8,
+            name="service_screw")
+    for sx in (-1.0, 1.0):
+        tube([(sx * 0.62, 0.79, -1.90), (sx * 0.58, 0.93, -1.86), (sx * 0.42, 1.23, -1.76)],
+             0.016, monitor, name="monitor_brace")
+    tube([(0.16, 1.00, -1.753), (0.24, 0.86, -1.82), (0.42, 0.79, -1.88),
+          (0.68, 0.79, -1.88), (0.82, 0.73, -1.94), (0.86, 0.48, -1.96)],
+         0.013, mat("cable", (0.045, 0.045, 0.05), rough=0.85), name="monitor_cable")
+
     # 键盘 / 鼠标垫 / 鼠标
     kb = mat("keyboard", (0.075, 0.078, 0.085), rough=0.6)
     box((0.46, 0.028, 0.16), (0.0, 0.788, -1.36), kb, bevel=0.004, name="keyboard")
@@ -381,6 +528,24 @@ def build_desk():
         box((0.21, 0.004, 0.29), (px, 0.776 + i * 0.002, pz), paper,
             rot=(0.0, 0.0, yaw), name="sheet")
 
+    # 桌面陈设：文件托盘（三本立起的资料夹）、笔筒、三本手册
+    box((0.30, 0.02, 0.22), (-0.72, 0.787, -1.92), mat("desk_edge", (0.10, 0.10, 0.09), rough=0.7),
+        name="doc_tray")
+    for i, fm in enumerate((mat("paper", (0.52, 0.51, 0.46), rough=0.92), mat("toolbox", (0.42, 0.13, 0.09), rough=0.55),
+                            mat("duffel", (0.17, 0.18, 0.13), rough=0.95))):
+        box((0.22, 0.24, 0.018), (-0.72, 0.905, -1.995 + i * 0.024), fm, bevel=0.004,
+            name="folder")
+    cyl(0.045, 0.09, (0.80, 0.8175, -1.25), steel, verts=14, name="pen_cup")
+    for i in range(3):
+        cyl(0.006, 0.15, (0.785 + i * 0.012, 0.885, -1.25 + i * 0.008), mat("pen", (0.08, 0.08, 0.10), rough=0.4),
+            rot=(0.16 - i * 0.1, 0.0, 0.22 - i * 0.15), verts=6, name="desk_pen")
+    for i, (py, pw, pd, pm) in enumerate(((0.791, 0.24, 0.17, mat("toolbox", (0.42, 0.13, 0.09), rough=0.55)),
+                                           (0.822, 0.22, 0.16, mat("paper", (0.52, 0.51, 0.46), rough=0.92)),
+                                           (0.850, 0.21, 0.15, mat("armory_edge", (0.14, 0.15, 0.14), metal=0.7, rough=0.4)))):
+        box((pw, 0.030, pd), (-0.70 + i * 0.015, py, -1.70), pm, rot=(0.0, 0.0, 0.08 - i * 0.06),
+            name="manual")
+    cyl(0.035, 0.010, (0.70, 0.775, -2.06), mat("seam", (0.10, 0.10, 0.09), rough=0.7), verts=12, name="desk_grommet")
+
     # 桌下主机与走线
     box((0.22, 0.46, 0.44), (0.86, 0.24, -1.92),
         mat("pc_tower", (0.07, 0.075, 0.08), metal=0.5, rough=0.45), bevel=0.006,
@@ -395,6 +560,11 @@ def build_desk():
     cable = mat("cable", (0.045, 0.045, 0.05), rough=0.85)
     cyl(0.016, 1.15, (0.86, 0.03, -1.36), cable, rot=(HALF, 0.0, 0.0), name="cable")
     cyl(0.010, 0.95, (0.70, 0.03, -1.55), cable, rot=(HALF, 0.0, 0.35), name="cable")
+    # 桌下 UPS（带状态灯与散热缝）
+    box((0.26, 0.22, 0.26), (0.50, 0.11, -1.90), mat("pc_top", (0.10, 0.105, 0.11), metal=0.6, rough=0.4), bevel=0.008, name="ups")
+    box((0.06, 0.014, 0.006), (0.46, 0.18, -1.766), led, name="ups_led")
+    for i in range(3):
+        box((0.13, 0.010, 0.006), (0.50, 0.15 - i * 0.032, -1.766), steel, name="ups_vent")
 
 
 
@@ -413,8 +583,13 @@ def build_chair():
         sphere(0.032, (ex, 0.035, -0.55 + ez), rubber, name="caster")
     cyl(0.028, 0.22, (0.0, 0.20, -0.55), steel, name="gas_lift")
     box((0.06, 0.05, 0.10), (0.0, 0.12, -0.55), steel, name="lift_base")
+    cyl(0.09, 0.06, (0.0, 0.115, -0.55), steel, verts=16, name="chair_hub")
+    cyl(0.052, 0.15, (0.0, 0.255, -0.55), steel, verts=14, name="lift_sleeve")
     # 坐垫 / 靠背（微微后仰，和玩家坐姿对齐）
     box((0.50, 0.085, 0.47), (0.0, 0.455, -0.55), fabric, bevel=0.028, name="seat")
+    for sx in (-0.14, 0.14):
+        box((0.008, 0.004, 0.36), (sx, 0.499, -0.55), fabric2, name="seat_seam")
+    box((0.40, 0.018, 0.018), (0.0, 0.435, -0.783), fabric2, name="seat_piping")
     box((0.48, 0.50, 0.085), (0.0, 0.78, -0.30), fabric, rot=(-0.10, 0.0, 0.0),
         bevel=0.026, name="back")
     box((0.44, 0.14, 0.05), (0.0, 1.02, -0.26), fabric2, rot=(-0.10, 0.0, 0.0),
@@ -424,6 +599,7 @@ def build_chair():
         box((0.045, 0.26, 0.045), (sx, 0.55, -0.55), steel, rot=(0.0, 0.0, 0.0),
             name="arm_post")
         box((0.075, 0.04, 0.30), (sx, 0.68, -0.50), rubber, bevel=0.012, name="armrest")
+        box((0.042, 0.045, 0.20), (sx, 0.635, -0.57), steel, name="arm_bracket")
     # 腰靠
     box((0.34, 0.16, 0.06), (0.0, 0.58, -0.32), fabric2, rot=(-0.10, 0.0, 0.0),
         bevel=0.02, name="lumbar")
@@ -448,23 +624,53 @@ def build_armory():
     # 层板
     box((0.48, 0.05, 2.10), (x0, 0.84, -2.60), body, name="armory_shelf")
     box((0.48, 0.05, 2.10), (x0, 1.38, -2.60), body, name="armory_shelf")
-    # 长枪：两把步枪平放在下两层，枪口朝 -Z
-    for y, z in ((0.93, -3.10), (0.93, -2.38)):
-        box((0.05, 0.10, 0.95), (x0 + 0.06, y, z), gun, name="rifle_receiver")
-        box((0.04, 0.045, 0.42), (x0 + 0.06, y + 0.01, z + 0.60), gun, name="rifle_barrel")
-        box((0.05, 0.11, 0.26), (x0 + 0.06, y - 0.01, z - 0.57), gun_poly, name="rifle_stock")
-        box((0.035, 0.16, 0.07), (x0 + 0.06, y - 0.10, z + 0.05), gun_poly, name="rifle_mag")
-        box((0.045, 0.06, 0.16), (x0 + 0.06, y + 0.075, z - 0.05), gun, name="rifle_optic")
-    # 上层：手枪与弹匣
-    for i, z in enumerate((-3.28, -3.02, -2.76)):
-        box((0.05, 0.14, 0.20), (x0 + 0.05, 1.50, z), gun, name="pistol")
-        box((0.045, 0.10, 0.05), (x0 + 0.03, 1.44, z), gun_poly, name="pistol_grip")
-    for i, z in enumerate((-2.20, -2.00, -1.80)):
-        box((0.05, 0.12, 0.07), (x0 + 0.05, 1.47, z), gun_poly, name="mag")
-    # 柜顶绿灯条 + 侧板标识
+    # 背板横轨 + 前框包边（门垛 / 顶檐 / 踢脚），柜体不再是一块平板
+    for ry in (0.98, 1.46, 1.94):
+        box((0.025, 0.05, 2.04), (x0 - 0.205, ry, -2.60), edge, name="armory_rail")
+    for sz in (-1.085, 1.085):
+        box((0.06, 2.02, 0.05), (x0 + 0.245, 1.06, -2.60 + sz), edge, name="armory_jamb")
+    box((0.06, 0.10, 2.20), (x0 + 0.245, 2.045, -2.60), edge, name="armory_header")
+    box((0.06, 0.12, 2.20), (x0 + 0.245, 0.06, -2.60), edge, name="armory_kick")
+    box((0.012, 0.05, 0.56), (x0 + 0.282, 2.045, -2.60),
+        mat("armory_plate", (0.32, 0.36, 0.30), metal=0.4, rough=0.45), name="armory_id_plate")
+
+    # 中层枪架：两把卡宾枪上下分行平挂，枪口朝 +Z（远离门口），带枪托/弹匣/瞄具/握把剪影
+    gx, cz = x0 - 0.02, -2.60
+    for cy in (1.585, 1.90):
+        box((0.060, 0.085, 0.50), (gx, cy + 0.012, cz + 0.08), gun, name="carbine_receiver")
+        box((0.058, 0.050, 0.32), (gx, cy + 0.045, cz + 0.50), gun, name="carbine_handguard")
+        box((0.072, 0.072, 0.018), (gx, cy + 0.045, cz + 0.663), gun, name="carbine_cap")
+        cyl(0.017, 0.34, (gx, cy + 0.042, cz + 0.80), gun, rot=(HALF, 0.0, 0.0), verts=10,
+            name="carbine_barrel")
+        cyl(0.027, 0.075, (gx, cy + 0.042, cz + 0.955), gun, rot=(HALF, 0.0, 0.0), verts=10,
+            name="carbine_muzzle")
+        box((0.056, 0.082, 0.30), (gx, cy - 0.012, cz - 0.34), gun_poly, name="carbine_stock")
+        box((0.050, 0.035, 0.16), (gx, cy + 0.055, cz - 0.30), gun_poly, name="carbine_cheek")
+        box((0.066, 0.125, 0.04), (gx, cy - 0.005, cz - 0.505), gun, name="carbine_buttpad")
+        box((0.052, 0.105, 0.055), (gx, cy - 0.085, cz - 0.16), gun_poly,
+            rot=(-0.32, 0.0, 0.0), name="carbine_grip")
+        box((0.034, 0.014, 0.16), (gx, cy - 0.060, cz - 0.055), gun, name="trigger_guard")
+        box((0.05, 0.13, 0.075), (gx, cy - 0.105, cz + 0.075), gun_poly,
+            rot=(-0.20, 0.0, 0.0), name="carbine_mag")
+        box((0.04, 0.07, 0.045), (gx, cy - 0.012, cz + 0.43), gun_poly, name="carbine_foregrip")
+        cyl(0.026, 0.26, (gx, cy + 0.098, cz + 0.03), gun, rot=(HALF, 0.0, 0.0), verts=12,
+            name="carbine_scope")
+        for zz in (cz - 0.05, cz + 0.10):
+            box((0.045, 0.05, 0.03), (gx, cy + 0.078, zz), edge, name="scope_ring")
+
+    # 下层弹药物资：三只弹药箱 + 一排竖放的备用弹匣
+    can = mat("ammo_can", (0.20, 0.23, 0.14), metal=0.5, rough=0.55)
+    lid = mat("ammo_lid", (0.16, 0.19, 0.11), metal=0.5, rough=0.5)
+    for zz in (-3.25, -2.86, -2.47):
+        box((0.30, 0.19, 0.28), (x0 - 0.06, 0.96, zz), can, bevel=0.01, name="ammo_can")
+        box((0.31, 0.03, 0.29), (x0 - 0.06, 1.07, zz), lid, name="ammo_can_lid")
+        box((0.03, 0.06, 0.14), (x0 - 0.218, 1.045, zz), gun, name="ammo_latch")
+        box((0.016, 0.04, 0.18), (x0 - 0.222, 1.13, zz), gun, name="ammo_handle")
+    for i in range(4):
+        box((0.048, 0.17, 0.085), (x0 - 0.18 + i * 0.07, 0.955, -1.95), gun_poly,
+            name="spare_mag")
+    # 柜顶绿灯条（照明）+ 内嵌标签条
     box((0.04, 0.035, 1.70), (x0 + 0.22, 2.04, -2.60), em, name="armory_led")
-    box((0.02, 0.16, 0.60), (x0 + 0.24, 1.95, -2.60),
-        mat("armory_plate", (0.32, 0.36, 0.30), metal=0.4, rough=0.45), name="armory_plate")
     # 柜前地面：一条磨旧的黄线，和门口黄线连起来
     box((0.06, 0.004, 2.4), (x0 + 0.45, 0.028, -2.60),
         mat("paint_yellow", (0.62, 0.47, 0.10), rough=0.85), name="armory_line")
@@ -508,13 +714,28 @@ def build_medical():
         mat("med_bottle", (0.55, 0.62, 0.66), rough=0.3), bevel=0.01, name="med_bottle")
     box((0.10, 0.03, 0.10), (x0 - 0.225, 1.62, -2.10), red, name="cross_v")
     box((0.03, 0.10, 0.10), (x0 - 0.225, 1.62, -2.10), red, name="cross_h")
-    # 柜顶白灯条 + 墙面红十字
+    # 柜顶白灯条
     em = mat("med_led", (0.85, 0.92, 1.0), rough=0.4, emit=(0.85, 0.92, 1.0), strength=4.5)
     box((0.04, 0.035, 1.20), (x0 - 0.22, 2.04, -2.60), em, name="med_led")
-    box((0.03, 0.30, 0.12), (x0 + 0.30, 2.32, -2.60), red, name="wall_cross_v")
-    box((0.03, 0.12, 0.42), (x0 + 0.30, 2.32, -2.60), red, name="wall_cross_h")
-    box((0.02, 0.20, 0.66), (x0 - 0.24, 1.95, -2.60),
-        mat("med_plate", (0.80, 0.81, 0.78), rough=0.4), name="med_plate")
+    # 前框包边 + 层板挡边（防止药瓶滑落，也把货架分层说清楚）
+    for sz in (-0.785, 0.785):
+        box((0.06, 2.02, 0.05), (x0 - 0.245, 1.06, -2.60 + sz), edge, name="med_jamb")
+    box((0.06, 0.10, 1.60), (x0 - 0.245, 2.045, -2.60), edge, name="med_header")
+    box((0.06, 0.12, 1.60), (x0 - 0.245, 0.06, -2.60), edge, name="med_kick")
+    for ly in (1.26, 0.78):
+        box((0.02, 0.035, 1.50), (x0 - 0.24, ly, -2.60), edge, name="med_shelf_lip")
+    for ry in (1.46, 1.94):
+        box((0.025, 0.05, 1.50), (x0 + 0.205, ry, -2.60), edge, name="med_rail")
+    # 上层补两摞耗材盒，中层加两个药瓶，下层加绷带卷
+    for i, yy in enumerate((1.31, 1.42)):
+        box((0.18, 0.10, 0.26), (x0 - 0.12, yy, -2.68), white, bevel=0.006,
+            name="med_supply_box")
+    for i, zz in enumerate((-2.02, -1.90)):
+        cyl(0.035, 0.14, (x0 - 0.12, 1.335, zz), white, verts=12, name="med_bottle_s")
+        cyl(0.022, 0.03, (x0 - 0.12, 1.415, zz), red, verts=10, name="med_bottle_cap")
+    for i, (yy, zz) in enumerate(((0.803, -1.98), (0.803, -1.86), (0.875, -1.92))):
+        cyl(0.036, 0.20, (x0 - 0.12, yy, zz), white, rot=(0.0, HALF, 0.0), verts=10,
+            name="bandage_roll")
 
 
 def build_coffee_station():
@@ -762,7 +983,7 @@ def build_wall_extra():
     chalk = mat("menu_chalk", (0.75, 0.76, 0.72), rough=0.8)
     box((0.62, 0.44, 0.02), (3.35, 1.72, -4.44), slate, name="menu_board")
     for i in range(4):
-        box((0.42 - (i % 2) * 0.10, 0.02, 0.008), (3.27, 1.86 - i * 0.10, -4.42),
+        box((0.42 - (i % 2) * 0.10, 0.02, 0.008), (3.27, 1.79 - i * 0.09, -4.42),
             chalk, name="menu_line")
     # 左墙挂钩：挂着的防弹背心与头盔
     hook = mat("hook", (0.18, 0.18, 0.19), metal=0.8, rough=0.4)
@@ -841,6 +1062,105 @@ def build_clutter():
         cyl(0.009, 0.05, (bx, 0.028, bz), brass, rot=(HALF, 0.0, i * 0.7), name="shell")
 
 
+def build_services():
+    """机电层：风管法兰、红色喷淋主管、回风口、明装线管，让房间看起来真的在用。"""
+    galv = mat("steel_galv", (0.39, 0.41, 0.43), metal=0.9, rough=0.35)
+    steel = mat("steel_dark", (0.085, 0.09, 0.10), metal=0.85, rough=0.4)
+    red = mat("extinguisher", (0.52, 0.10, 0.09), metal=0.4, rough=0.5)
+    dark = mat("grille", (0.14, 0.15, 0.16), metal=0.6, rough=0.5)
+
+    # 主风管上的法兰盘（现成风管位于 y=2.86, z=-3.6）
+    for fx in (-3.1, -0.2, 2.7):
+        cyl(0.142, 0.06, (fx, 2.86, -3.6), galv, rot=(0.0, HALF, 0.0), verts=16,
+            name="duct_flange")
+
+    # 喷淋主管（红）：吊杆、下垂短管、喷头
+    cyl(0.034, 11.60, (0.0, 3.02, -0.55), red, rot=(0.0, HALF, 0.0), verts=12,
+        name="sprinkler_main")
+    for hx in (-4.5, -1.5, 1.5, 4.5):
+        box((0.028, 0.16, 0.028), (hx, 3.11, -0.55), galv, name="sprinkler_hanger")
+    for hx in (-3.3, -1.1, 1.1, 3.3):
+        cyl(0.016, 0.10, (hx, 2.955, -0.55), red, verts=8, name="sprinkler_drop")
+        cyl(0.048, 0.008, (hx, 2.900, -0.55), galv, verts=12, name="sprinkler_head")
+
+    # 两个天花回风口
+    for gx in (-4.6, 4.6):
+        box((0.74, 0.038, 0.54), (gx, 3.172, 0.05), galv, name="ceiling_grille_frame")
+        box((0.66, 0.014, 0.46), (gx, 3.150, 0.05), dark, name="ceiling_grille_dark")
+        for gi in range(5):
+            box((0.65, 0.014, 0.032), (gx, 3.136, 0.05 - 0.17 + gi * 0.085), galv,
+                name="ceiling_grille_slat")
+
+    # 后墙：电源箱向上并入桥架，再横走到左端上吊顶
+    tube([(-0.2, 2.10, 4.43), (-0.2, 2.35, 4.43), (-0.2, 2.62, 4.43), (-0.2, 2.98, 4.43)],
+         0.018, galv, name="conduit_back_riser")
+    tube([(-0.2, 2.98, 4.44), (-2.4, 2.98, 4.44), (-4.6, 2.98, 4.44), (-4.6, 3.16, 4.44)],
+         0.018, galv, name="conduit_back_run")
+    box((0.16, 0.18, 0.06), (-4.6, 2.98, 4.45), steel, name="conduit_junction")
+    # 左右墙：柜顶明装线管上顶
+    tube([(-5.972, 2.10, -1.55), (-5.972, 2.50, -1.55), (-5.972, 2.88, -1.55),
+          (-5.972, 3.16, -1.55)], 0.018, galv, name="conduit_left")
+    box((0.055, 0.20, 0.16), (-5.955, 2.72, -1.55), steel, name="conduit_box_left")
+    tube([(5.972, 2.10, -3.20), (5.972, 2.45, -3.20), (5.972, 2.85, -3.20),
+          (5.972, 3.16, -3.20)], 0.018, galv, name="conduit_right")
+    # 前墙：RAVEN 铭牌两侧引上，右侧再横走
+    tube([(-0.50, 2.68, -4.455), (-0.50, 2.85, -4.455), (-0.50, 3.02, -4.455),
+          (-0.50, 3.16, -4.455)], 0.015, galv, name="conduit_raven_l")
+    tube([(0.54, 2.68, -4.455), (0.54, 2.88, -4.455), (0.54, 3.02, -4.455),
+          (2.2, 3.02, -4.455), (4.75, 3.02, -4.455)], 0.015, galv, name="conduit_raven_r")
+    box((0.14, 0.14, 0.06), (4.75, 3.02, -4.455), steel, name="conduit_junction_f")
+
+
+def build_signage():
+    """功能标牌：终端/军火/医疗/工坊/咖啡/出口/仓储的实体字与背板。"""
+    white = mat("poster_ink", (0.85, 0.86, 0.82), rough=0.7)
+    ink = mat("board_ink", (0.16, 0.20, 0.26), rough=0.6)
+    amber = mat("paint_yellow", (0.62, 0.47, 0.10), rough=0.85)
+    steel = mat("steel_dark", (0.085, 0.09, 0.10), metal=0.85, rough=0.4)
+    red = mat("firstaid_red", (0.52, 0.10, 0.09), rough=0.55)
+    chalk = mat("menu_chalk", (0.75, 0.76, 0.72), rough=0.8)
+
+    # 终端铭牌 RAVEN（右侧留字，左侧保留原来的五道青色灯条）
+    text3d("RAVEN", 0.115, (0.22, 2.52, -4.449), "front", white, name="label_raven")
+
+    # 左墙 ARMORY 灯箱牌
+    box((0.035, 0.28, 1.12), (-5.984, 2.39, -2.60), steel, name="armory_sign_plate")
+    text3d("ARMORY", 0.145, (-5.962, 2.40, -2.60), "left", white, name="label_armory")
+    box((0.036, 0.018, 1.04), (-5.958, 2.272, -2.60), amber, name="armory_sign_stripe")
+
+    # 右墙 MEDBAY 白底红十字牌
+    box((0.035, 0.36, 1.06), (5.984, 2.40, -2.60), white, name="medbay_sign_plate")
+    box((0.036, 0.18, 0.06), (5.962, 2.40, -2.92), red, name="medbay_cross_h")
+    box((0.036, 0.06, 0.18), (5.962, 2.40, -2.92), red, name="medbay_cross_v")
+    text3d("MEDBAY", 0.125, (5.960, 2.40, -2.47), "right", ink, name="label_medbay")
+
+    # 后墙工作台上方 WORKSHOP 02
+    box((1.46, 0.24, 0.03), (-1.60, 2.30, 4.487), steel, name="workshop_sign_plate")
+    text3d("WORKSHOP 02", 0.145, (-1.60, 2.31, 4.468), "back", white, name="label_workshop")
+    box((1.32, 0.016, 0.012), (-1.60, 2.205, 4.472), amber, name="workshop_sign_stripe")
+
+    # 左墙大字编号与副标
+    text3d("B-04", 0.36, (-5.962, 2.24, 1.95), "left", amber, extrude=0.003,
+           name="label_b04")
+    text3d("FORWARD BASE", 0.072, (-5.965, 1.89, 1.95), "left", white, name="label_b04_sub")
+
+    # 菜单板标题与几行短粉笔字（原来的横线已下移）
+    text3d("COFFEE", 0.075, (3.35, 1.875, -4.423), "front", chalk, name="label_coffee")
+    for i, tw in enumerate((0.20, 0.26, 0.16)):
+        box((tw, 0.02, 0.006), (3.35 - 0.17 + tw * 0.5, 1.70 - i * 0.09, -4.417), chalk,
+            name="menu_chalk_text")
+
+    # EXIT 灯牌上的深色字
+    text3d("EXIT", 0.078, (2.02, 2.05, 4.343), "back", ink, extrude=0.003, name="label_exit")
+
+    # 灭火器上方 FIRE 牌
+    box((0.42, 0.16, 0.025), (4.40, 0.95, 4.487), red, name="fire_sign_plate")
+    text3d("FIRE", 0.082, (4.40, 0.95, 4.470), "back", white, name="label_fire")
+
+    # 后墙左侧仓储区 STORES 喷字
+    text3d("STORES", 0.20, (-5.05, 2.25, 4.484), "back", amber, name="label_stores")
+
+
 def main():
     reset()
     build_shell()
@@ -854,6 +1174,8 @@ def main():
     build_walls_decor()
     build_wall_extra()
     build_clutter()
+    build_services()
+    build_signage()
     export("base_room")
 
 
