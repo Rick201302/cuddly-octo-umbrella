@@ -189,6 +189,13 @@ def stain(pts, z, material, name="stain"):
     return poly3d([(p[0], p[1], z) for p in pts], (0.0, 0.0, 0.004), material, name)
 
 
+def streak(x, y, w, h, z, material, lean=0.0, name="streak"):
+    """自上而下的水锈痕：上宽下窄，像从钉孔、窗台或檐口淌下来的一小束。"""
+    return poly3d([(x - w * 0.5, y, z), (x + w * 0.5, y, z),
+                   (x + w * 0.18 + lean, y - h, z), (x - w * 0.06 + lean, y - h, z)],
+                  (0.0, 0.0, 0.004), material, name)
+
+
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     MATS.clear()
@@ -243,50 +250,70 @@ def build_hall_wall_panel():
     sheet = mat("f_sheet", (0.298, 0.322, 0.330), metal=0.55, rough=0.56)
     sheet_d = mat("f_sheet_dark", (0.222, 0.243, 0.252), metal=0.5, rough=0.62)
     steel = mat("f_steel", (0.105, 0.110, 0.115), metal=0.85, rough=0.45)
-    rust = mat("f_rust", (0.300, 0.152, 0.082), rough=0.90)
+    rust = mat("f_rust", (0.190, 0.125, 0.085), rough=0.90)
 
     # 贴墙底板
     box((5.0, 7.0, 0.05), (0.0, 3.5, 0.025), sheet_d, name="panel_back")
 
-    # 瓦楞：每 0.25 一道梯形折，y 从 0.5 到 6.86
-    for i in range(19):
-        x = -2.25 + 0.25 * i
-        loop = [(x - 0.125, 0.5, 0.04), (x + 0.125, 0.5, 0.04),
-                (x + 0.055, 0.5, 0.145), (x - 0.055, 0.5, 0.145)]
-        poly3d(loop, (0.0, 6.36, 0.0), sheet, name="corrugation")
+    # 竖向压型墙板：0.40 间距、11 道梯形折（比卷帘门瓦楞宽一倍，不再像卷帘）
+    N_RIB = 11
+    for i in range(N_RIB):
+        x = -2.0 + 0.40 * i
+        loop = [(x - 0.20, 0.52, 0.04), (x + 0.20, 0.52, 0.04),
+                (x + 0.095, 0.52, 0.150), (x - 0.095, 0.52, 0.150)]
+        poly3d(loop, (0.0, 6.32, 0.0), sheet, name="corrugation")
+
+    # 横向墙梁盖缝 + 自攻钉（断开大面积同纹理）
+    box((4.68, 0.07, 0.03), (0.0, 3.50, 0.158), sheet_d, name="girt_cover")
+    for i in range(N_RIB):
+        box((0.035, 0.035, 0.018), (-2.0 + 0.40 * i, 3.50, 0.178), steel, name="girt_screw")
+    for i in range(0, N_RIB, 2):
+        for yb in (0.70, 2.40, 4.50, 6.55):
+            box((0.032, 0.032, 0.016), (-2.0 + 0.40 * i, yb, 0.158), steel, name="screw")
 
     # 两端壁柱（外凸 0.06，即 z 到 0.36）
     for sx in (-1.0, 1.0):
         x = 2.42 * sx
         box((0.16, 6.50, 0.36), (x, 3.75, 0.18), sheet_d, name="pilaster")
-        box((0.20, 0.08, 0.42), (x, 6.96, 0.21), steel, name="pilaster_cap")
-        for yb in (0.95, 2.45, 3.95, 5.45, 6.75):
-            box((0.06, 0.06, 0.03), (x, yb, 0.365), steel, name="bolt")
-    # 壁柱上的锈痕
+        box((0.20, 0.08, 0.34), (x, 6.90, 0.170), steel, name="pilaster_cap")
+        for yb in (0.95, 2.45, 3.95, 5.45, 6.70):
+            box((0.06, 0.06, 0.03), (x, yb, 0.345), steel, name="bolt")
+    # 壁柱上的细锈水痕
     for sx in (-1.0, 1.0):
-        stain([(2.42 * sx - 0.06, 5.6), (2.42 * sx + 0.06, 5.6),
-               (2.42 * sx + 0.05, 6.5), (2.42 * sx - 0.05, 6.5)], 0.362, rust)
+        for (yb, hh, ww) in ((6.65, 0.52, 0.085), (3.90, 0.30, 0.06), (0.90, 0.34, 0.07)):
+            streak(2.42 * sx, yb, ww, hh, 0.356, rust, name="bolt_rust")
 
     # 混凝土裙 + 勒脚
     box((5.0, 0.50, 0.34), (0.0, 0.25, 0.17), conc, name="skirt")
     box((5.0, 0.08, 0.345), (0.0, 0.04, 0.1725), conc_d, name="skirt_base")
     box((5.0, 0.05, 0.36), (0.0, 0.505, 0.18), conc_d, name="skirt_band")
-    for (sx, w, h) in ((-1.5, 0.36, 0.42), (0.35, 0.22, 0.30), (1.85, 0.30, 0.46), (2.05, 0.12, 0.22)):
-        stain([(sx - w * 0.5, 0.02), (sx + w * 0.5, 0.02),
-               (sx + w * 0.5 * 0.8, h), (sx - w * 0.5 * 0.8, h)], 0.341, rust)
+    for (sx, w, h) in ((-1.48, 0.26, 0.36), (-0.28, 0.14, 0.22), (0.82, 0.20, 0.30),
+                       (1.86, 0.22, 0.38), (2.14, 0.09, 0.18)):
+        streak(sx, 0.32 + h, w, h, 0.341, rust, name="skirt_rust")
 
-    # 顶部压顶 + 滴水
-    box((5.02, 0.14, 0.40), (0.0, 6.93, 0.20), sheet_d, name="coping")
-    box((5.02, 0.04, 0.03), (0.0, 6.84, 0.385), steel, name="coping_drip")
-    box((5.02, 0.03, 0.02), (0.0, 6.845, 0.34), conc_d, name="coping_shadow")
+    # 顶部压顶 + 滴水（收在 z=0.36 以内）
+    box((5.02, 0.14, 0.30), (0.0, 6.93, 0.15), sheet_d, name="coping")
+    box((5.02, 0.04, 0.03), (0.0, 6.84, 0.345), steel, name="coping_drip")
+    box((5.02, 0.03, 0.02), (0.0, 6.845, 0.31), conc_d, name="coping_shadow")
 
-    # 中段横向泛水
-    box((4.66, 0.06, 0.02), (0.0, 3.50, 0.152), sheet_d, name="flashing")
+    # 上部自垂百叶通风口
+    vx, vy = 1.32, 5.95
+    box((0.72, 0.48, 0.035), (vx, vy, 0.168), sheet_d, name="vent_frame")
+    box((0.60, 0.36, 0.012), (vx, vy, 0.190), steel, name="vent_dark")
+    for k in range(4):
+        box((0.58, 0.032, 0.030), (vx, vy - 0.115 + 0.078 * k, 0.207), sheet, name="vent_louver")
+
+    # 检修电源箱 + 沿墙线管
+    box((0.22, 0.30, 0.075), (-2.17, 1.62, 0.185), sheet_d, name="jbox")
+    box((0.15, 0.03, 0.008), (-2.17, 1.70, 0.225), steel, name="jbox_latch")
+    cyl(0.018, 1.12, (-2.17, 0.93, 0.172), steel, verts=8, name="conduit")
+    for yb in (0.62, 1.16):
+        box((0.07, 0.035, 0.05), (-2.17, yb, 0.168), steel, name="conduit_clip")
 
     # 墙板编号牌（贴在壁柱旁）
-    box((0.34, 0.16, 0.02), (-1.98, 1.28, 0.152), conc_d, name="tag")
-    box((0.26, 0.03, 0.01), (-1.98, 1.32, 0.158), steel, name="tag_line")
-    box((0.16, 0.03, 0.01), (-1.98, 1.24, 0.158), steel, name="tag_line")
+    box((0.34, 0.16, 0.02), (-1.60, 1.28, 0.170), conc_d, name="tag")
+    box((0.26, 0.03, 0.01), (-1.60, 1.32, 0.184), steel, name="tag_line")
+    box((0.16, 0.03, 0.01), (-1.60, 1.24, 0.184), steel, name="tag_line")
 
 
 # ---------------------------------------------------------------- 2 厂房高窗
@@ -297,7 +324,7 @@ def build_hall_window():
     glass = mat("w_glass", (0.140, 0.185, 0.190), metal=0.35, rough=0.18)
     glass_b = mat("w_glass_broken", (0.420, 0.500, 0.500), metal=0.15, rough=0.12)
     sill = mat("w_sill", (0.290, 0.285, 0.270), rough=0.85)
-    rust = mat("w_rust", (0.300, 0.150, 0.080), rough=0.90)
+    rust = mat("w_rust", (0.195, 0.135, 0.095), rough=0.90)
 
     D = 0.14
     # 外框
@@ -312,6 +339,12 @@ def build_hall_window():
     for zz in (0.028, 0.112):
         box((2.82, 0.02, 0.018), (0.0, 1.505, zz), steel_d, name="bead")
         box((2.82, 0.02, 0.018), (0.0, 0.095, zz), steel_d, name="bead")
+    # 上排窗的细横档（把大玻璃再分格）+ 框角螺栓
+    for sx in (-0.72, 0.72):
+        box((1.34, 0.028, 0.060), (sx, 1.18, 0.070), steel_d, name="glazing_bar")
+    for (bx, by) in ((-1.46, 0.06), (-1.46, 1.54), (1.46, 0.06), (1.46, 1.54),
+                     (-0.05, 1.54), (0.05, 0.06)):
+        box((0.035, 0.035, 0.012), (bx, by, 0.146), steel_d, name="frame_bolt")
 
     # 玻璃：左下那片缺角
     gz = 0.075
@@ -348,8 +381,11 @@ def build_hall_window():
         box((0.06, 1.70, 0.02), (sx, 0.80, 0.145), steel_d, name="side_flash")
     for (ax, ay) in ((-1.50, 1.60), (1.50, 1.60), (-1.50, 0.06), (1.50, 0.06)):
         box((0.10, 0.10, 0.02), (ax, ay, 0.15), steel_d, name="anchor")
-    for (sx, w) in ((-1.05, 0.30), (0.55, 0.20)):
-        stain([(sx, 0.0), (sx + w, 0.0), (sx + w * 0.85, 0.30), (sx + 0.05, 0.30)], 0.142, rust)
+    # 窗台正面的短锈水与过梁底的小锈痕
+    for sx in (-1.05, 0.55):
+        streak(sx, -0.004, 0.11, 0.056, 0.3015, rust, name="sill_rust")
+    for sx in (-1.22, 0.88):
+        streak(sx, 1.70, 0.11, 0.085, 0.1605, rust, name="lintel_rust")
 
 
 # ---------------------------------------------------------------- 3 卷帘门
@@ -392,12 +428,22 @@ def build_hall_roller_door():
     box((0.34, 0.045, 0.05), (0.0, 0.150, 0.235), steel_d, name="handle")
     for sx in (-0.13, 0.13):
         box((0.04, 0.03, 0.06), (sx, 0.150, 0.195), steel_d, name="handle_lug")
+    # 底梁黄黑警示斜纹（远看先认出这是卷帘门）
+    for i in range(9):
+        hx = -1.60 + 0.40 * i
+        beam((hx - 0.075, 0.132, 0.218), (hx + 0.075, 0.020, 0.218), 0.005, 0.075, yellow, "hazard_stripe")
+    # 中心锁盒
+    box((0.16, 0.20, 0.03), (0.0, 0.225, 0.246), steel_d, name="lock_box")
+    cyl(0.035, 0.02, (0.0, 0.240, 0.266), steel, rot=(HALF, 0.0, 0.0), verts=10, name="lock_face")
+    box((0.012, 0.035, 0.006), (0.0, 0.240, 0.278), rubber, name="lock_slot")
 
     # 门楣上的标牌与检修口
     box((0.78, 0.20, 0.03), (1.30, 2.78, 0.415), sign, name="plate")
     for i in range(3):
         box((0.56 - i * 0.10, 0.022, 0.006), (1.30, 2.84 - i * 0.05, 0.422), steel_d, name="plate_line")
     box((0.26, 0.26, 0.03), (-1.55, 2.78, 0.415), steel_d, name="hatch")
+    for bx in (-1.15, -0.38, 0.38, 1.88):
+        box((0.05, 0.05, 0.02), (bx, 2.925, 0.406), steel_d, name="head_bolt")
     # 卷轴箱下的挡水檐
     poly3d([(-2.15, 2.555, 0.02), (2.15, 2.555, 0.02), (2.15, 2.545, 0.085), (-2.15, 2.545, 0.085)],
            (0.0, 0.0, 0.005), steel_d, "hood")
@@ -412,18 +458,35 @@ def build_hall_roof_unit():
     steel_d = mat("r_steel_dark", (0.120, 0.125, 0.128), metal=0.85, rough=0.45)
     glass = mat("r_glass", (0.200, 0.245, 0.245), metal=0.30, rough=0.30)
     glass_l = mat("r_glass_lit", (0.330, 0.380, 0.370), metal=0.25, rough=0.35)
-    rust = mat("r_rust", (0.290, 0.150, 0.085), rough=0.90)
+    rust = mat("r_rust", (0.190, 0.130, 0.090), rough=0.90)
 
     Y_HI = 1.06
     Y_LO = 0.20
+    GLASS_HI = Y_HI - 0.02
+    GLASS_LO = 0.22
+    BAY = 0.94
     for k, (zf, zb) in enumerate(((0.02, 1.50), (1.52, 3.00))):
-        # 竖向采光面
-        glass_quad([(-2.35, 0.22, zf), (2.35, 0.22, zf), (2.35, Y_HI - 0.02, zf), (-2.35, Y_HI - 0.02, zf)],
-                   0.03, glass, "glazing")
-        # 竖框 6 根
+        # 竖向采光面：按竖框分 5 格装玻璃；第 2 齿第 3 格真正缺一块（不再叠贴一片）
+        for b in range(5):
+            xa = -2.35 + BAY * b + 0.03
+            xb = -2.35 + BAY * (b + 1) - 0.03
+            if k == 1 and b == 2:
+                poly3d([(xa, GLASS_LO, zf + 0.02), (xb, GLASS_LO, zf + 0.02),
+                        (xb, GLASS_LO + 0.30, zf + 0.02), (xa + 0.36, GLASS_LO + 0.42, zf + 0.02),
+                        (xa, GLASS_LO + 0.30, zf + 0.02)], (0.0, 0.0, 0.018), glass, "glazing_remnant")
+                poly3d([(xb - 0.30, GLASS_LO + 0.30, zf + 0.035), (xb, GLASS_LO + 0.30, zf + 0.035),
+                        (xb, GLASS_LO + 0.50, zf + 0.035)], (0.0, 0.0, 0.012), glass_l, "glazing_shard")
+                poly3d([(xa + 0.36, GLASS_LO + 0.42, zf + 0.030), (xb - 0.30, GLASS_LO + 0.30, zf + 0.030),
+                        (xa + 0.50, GLASS_LO + 0.86, zf + 0.020)], (0.0, 0.0, 0.012), glass_l, "glazing_shard")
+            else:
+                glass_quad([(xa, GLASS_LO, zf + 0.02), (xb, GLASS_LO, zf + 0.02),
+                            (xb, GLASS_HI, zf + 0.02), (xa, GLASS_HI, zf + 0.02)], 0.024, glass, "glazing")
+        # 竖框 6 根 + 中横档 + 上槛
         for i in range(6):
-            x = -2.35 + 0.94 * i
-            box((0.055, Y_HI - 0.26, 0.07), (x, (0.22 + Y_HI - 0.02) * 0.5, zf + 0.01), steel, name="glazing_bar")
+            x = -2.35 + BAY * i
+            box((0.055, Y_HI - 0.26, 0.07), (x, (0.22 + GLASS_HI) * 0.5, zf + 0.01), steel, name="glazing_bar")
+        box((4.76, 0.045, 0.07), (0.0, 0.86, zf + 0.015), steel, name="glazing_transom")
+        box((4.76, 0.055, 0.10), (0.0, GLASS_HI + 0.01, zf + 0.015), steel_d, name="glazing_head")
         # 采光面下槛
         box((4.80, 0.10, 0.12), (0.0, 0.175, zf + 0.04), steel_d, name="glazing_curb")
         # 斜屋面
@@ -449,16 +512,15 @@ def build_hall_roof_unit():
         box((4.90, 0.03, 0.16), (0.0, Y_LO - 0.05, zb - 0.02), sheet_d, name="gutter_bot")
         box((4.90, 0.10, 0.03), (0.0, Y_LO + 0.01, zb - 0.10), sheet_d, name="gutter_in")
         box((4.90, 0.10, 0.03), (0.0, Y_LO + 0.01, zb + 0.06), sheet_d, name="gutter_out")
-        # 锈迹
-        stain([(-2.1, Y_HI - 0.05), (-1.6, Y_HI - 0.05), (-1.55, Y_LO + 0.1), (-2.05, Y_LO + 0.1)],
-              zf + 0.06, rust)
-        # 缺一块玻璃（第 2 个齿的第 3 格）
-        if k == 1:
-            poly3d([(-0.50, 0.24, zf + 0.045), (0.40, 0.24, zf + 0.045), (0.30, 0.62, zf + 0.045),
-                    (-0.35, 0.55, zf + 0.045)], (0.0, 0.0, 0.012), glass_l, "broken_pane")
+        # 下槛上沿的两条短锈水
+        for (sx, ww, hh) in ((-1.72, 0.11, 0.085), (-0.62, 0.07, 0.070)):
+            streak(sx, 0.224, ww, hh, zf + 0.101, rust, name="curb_rust")
 
     # 檐口泛水
     box((5.02, 0.08, 0.20), (0.0, Y_HI + 0.03, 0.09), steel_d, name="eave_flash")
+    # 檐沟下的两个短落水嘴（贴住檐沟底）
+    for sx in (-2.20, 2.20):
+        cyl(0.042, 0.18, (sx, 0.075, 2.93), steel_d, verts=10, name="gutter_spout")
     # 两端支座
     for sx in (-1.0, 1.0):
         box((0.16, 0.16, 3.0), (2.34 * sx, 0.12, 1.52), steel, name="seat")
@@ -489,6 +551,9 @@ def build_hall_pipe_rack():
         box((0.07, 0.05, 0.17), (x, 0.600, 0.110), steel, name="bracket_arm")
         for (rad, y, z, m) in PIPES:
             cyl(rad + 0.012, 0.055, (x, y, z), clamp, rot=(0.0, HALF, 0.0), verts=12, name="pipe_clamp")
+        # 支架横担上的固定螺栓
+        for by in (-0.08, 0.30, 0.68):
+            box((0.032, 0.032, 0.022), (x, by, 0.064), clamp, name="bar_bolt")
 
     # 中间法兰（带螺栓）
     for (rad, y, z, m) in PIPES[:2]:
@@ -510,10 +575,14 @@ def build_hall_pipe_rack():
         beam((0.45, 0.705, 0.195), (0.45 + math.cos(ang) * 0.080, 0.705, 0.195 + math.sin(ang) * 0.080),
              0.012, 0.012, rust, "valve_spoke")
 
-    # 管身锈迹：挂在最外一根管的下半侧
-    for (sx, w) in ((-1.9, 0.5), (0.2, 0.35), (1.7, 0.4)):
-        stain([(sx - w * 0.5, -0.02), (sx + w * 0.5, -0.02), (sx + w * 0.4, 0.10), (sx - w * 0.4, 0.10)],
-              0.360, rust)
+    # 管身锈蚀段：贴身的锈色套箍（不再有悬在管前的锈色贴片）
+    for (sx, w, idx) in ((-1.86, 0.46, 0), (-0.10, 0.22, 0), (1.72, 0.34, 0),
+                         (0.92, 0.20, 1), (-0.15, 0.16, 2)):
+        rad, y, z, m = PIPES[idx]
+        cyl(rad + 0.003, w, (sx, y, z), rust, rot=(0.0, HALF, 0.0), verts=16, name="rust_sleeve")
+    # 大管上的旧黄漆识别环
+    band_m = mat("p_band", (0.46, 0.37, 0.16), rough=0.78)
+    cyl(0.110 + 0.0025, 0.06, (0.32, 0.0, 0.26), band_m, rot=(0.0, HALF, 0.0), verts=16, name="id_band")
 
 
 # ---------------------------------------------------------------- 6 办公楼墙板
@@ -524,7 +593,7 @@ def build_office_wall_panel():
     groove = mat("o_groove", (0.235, 0.230, 0.222), rough=0.95)
     trim = mat("o_trim", (0.360, 0.352, 0.335), rough=0.88)
     steel = mat("o_steel", (0.150, 0.155, 0.158), metal=0.7, rough=0.50)
-    rust = mat("o_rust", (0.320, 0.200, 0.130), rough=0.90)
+    rust = mat("o_rust", (0.205, 0.150, 0.108), rough=0.90)
 
     # 四块抹灰面，横竖各一道凹缝
     for (x0, x1, y0, y1) in ((-2.50, -0.02, 1.07, 3.40), (0.02, 2.50, 1.07, 3.40),
@@ -552,14 +621,38 @@ def build_office_wall_panel():
     # 两端壁柱线 + 分格竖线
     for sx in (-1.0, 1.0):
         box((0.12, 3.15, 0.03), (2.44 * sx, 1.825, 0.265), trim, name="quoin")
-        box((0.05, 3.15, 0.01), (2.505 * sx, 1.825, 0.275), groove, name="quoin_line")
+        box((0.05, 3.15, 0.01), (2.492 * sx, 1.825, 0.275), groove, name="quoin_line")
 
-    # 落水痕与修补块
-    for (sx, w, h) in ((-1.9, 0.30, 1.05), (-0.55, 0.16, 0.70), (1.35, 0.42, 0.55), (2.28, 0.14, 0.80)):
-        stain([(sx - w * 0.5, 3.26 - h), (sx + w * 0.5, 3.26 - h),
-               (sx + w * 0.35, 3.24), (sx - w * 0.35, 3.24)], 0.252, rust)
+    # 落水痕：上宽下窄的渐细锈水（不再是从压顶垂下的整块梯形）
+    for (sx, w, h) in ((-2.16, 0.16, 0.95), (-0.68, 0.09, 0.52), (1.36, 0.13, 0.68), (2.02, 0.07, 0.36)):
+        streak(sx, 3.26, w, h, 0.252, rust, name="rain_streak")
+    # 修补块
     box((0.30, 0.22, 0.012), (-1.30, 2.20, 0.256), plaster_d, name="patch")
     box((0.26, 0.05, 0.010), (-1.30, 2.10, 0.262), steel, name="patch_line")
+
+    # 右端雨水立管 + 集水斗（墙面原本整片空白）
+    px = 2.18
+    cyl(0.042, 2.74, (px, 1.72, 0.268), steel, verts=12, name="downpipe")
+    box((0.22, 0.17, 0.16), (px, 3.08, 0.235), trim, name="pipe_hopper")
+    box((0.16, 0.10, 0.05), (px, 3.02, 0.305), steel, name="hopper_mouth")
+    for yb in (0.62, 1.62, 2.66):
+        box((0.14, 0.045, 0.095), (px, yb, 0.248), steel, name="pipe_clip")
+    box((0.16, 0.07, 0.05), (px, 0.335, 0.268), steel, name="pipe_grate")
+    streak(px - 0.02, 3.22, 0.10, 0.80, 0.252, rust, name="pipe_rust")
+
+    # 通风百叶
+    vx, vy = -1.32, 2.92
+    box((0.62, 0.38, 0.03), (vx, vy, 0.258), trim, name="louver_frame")
+    box((0.50, 0.27, 0.012), (vx, vy, 0.276), groove, name="louver_dark")
+    for k in range(4):
+        box((0.50, 0.030, 0.016), (vx, vy - 0.092 + 0.061 * k, 0.286), trim, name="louver_slat")
+
+    # 左侧小接线箱与沿墙线管
+    box((0.17, 0.24, 0.06), (-2.16, 1.92, 0.275), plaster_d, name="jbox")
+    box((0.11, 0.025, 0.008), (-2.16, 1.99, 0.308), steel, name="jbox_lid")
+    cyl(0.016, 0.92, (-2.16, 1.33, 0.282), steel, verts=8, name="conduit")
+    for yb in (1.24, 1.60):
+        box((0.06, 0.03, 0.045), (-2.16, yb, 0.284), steel, name="conduit_clip")
 
 
 # ---------------------------------------------------------------- 7 办公楼窗
@@ -585,6 +678,14 @@ def build_office_window():
     for (x0, x1, y0, y1) in ((-0.80, -0.03, 0.09, 0.92), (0.03, 0.80, 0.09, 0.92),
                              (-0.80, -0.03, 0.98, 1.42), (0.03, 0.80, 0.98, 1.42)):
         glass_quad([(x0, y0, gz), (x1, y0, gz), (x1, y1, gz), (x0, y1, gz)], 0.018, glass, "pane")
+    # 上扇的开启扇边框（内侧凸线，读得出是推拉/上悬扇）
+    for sx in (-1.0, 1.0):
+        x0, x1 = (-0.80, -0.035) if sx < 0 else (0.035, 0.80)
+        xc, ww = (x0 + x1) * 0.5, x1 - x0
+        box((ww, 0.036, 0.030), (xc, 1.402, 0.067), alu_d, name="sash_top")
+        box((ww, 0.036, 0.030), (xc, 0.988, 0.067), alu_d, name="sash_bottom")
+        box((0.030, 0.44, 0.030), (x0 + 0.015, 1.195, 0.067), alu_d, name="sash_side")
+        box((0.030, 0.44, 0.030), (x1 - 0.015, 1.195, 0.067), alu_d, name="sash_side")
     # 开启扇的胶条与压线
     box((1.70, 0.016, 0.02), (0.0, 1.428, 0.055), rubber, name="gasket")
     box((1.70, 0.016, 0.02), (0.0, 1.428, 0.078), alu_d, name="bead")
@@ -598,9 +699,16 @@ def build_office_window():
     box((1.80, 0.02, 0.02), (0.0, -0.070, 0.230), alu_d, name="sill_groove")
     for sx in (-0.78, 0.78):
         box((0.08, 0.12, 0.18), (sx, -0.090, 0.10), sill, name="corbel")
+    # 窗台滴水孔
+    for sx in (-0.45, 0.45):
+        box((0.09, 0.010, 0.008), (sx, -0.042, 0.298), rubber, name="sill_slot")
+    # 顶部披水
+    box((1.90, 0.020, 0.14), (0.0, 1.508, 0.075), alu_d, name="head_flash")
     # 拉手
     box((0.10, 0.022, 0.022), (-0.60, 0.985, 0.135), alu_d, name="handle")
     box((0.022, 0.06, 0.022), (-0.645, 0.960, 0.115), alu_d, name="handle_lug")
+    box((0.10, 0.022, 0.022), (0.60, 0.985, 0.135), alu_d, name="handle")
+    box((0.022, 0.06, 0.022), (0.645, 0.960, 0.115), alu_d, name="handle_lug")
     # 预埋锚件
     for (ax, ay) in ((-0.88, 1.44), (0.88, 1.44), (-0.88, 0.02), (0.88, 0.02)):
         box((0.09, 0.09, 0.015), (ax, ay, 0.128), alu_d, name="anchor")
@@ -635,9 +743,13 @@ def build_office_door():
         box((0.74, 0.09, 0.06), (cx, 2.075, 0.075), alu, name="leaf_rail_top")
         box((0.74, 0.26, 0.06), (cx, 0.20, 0.075), alu, name="leaf_rail_bottom")
         box((0.74, 0.10, 0.06), (cx, 1.86, 0.075), alu, name="leaf_rail_mid")
+        box((0.74, 0.045, 0.055), (cx, 1.07, 0.075), alu, name="leaf_rail_mid2")
         glass_quad([(cx - 0.33, 0.34, 0.075), (cx + 0.33, 0.34, 0.075),
                     (cx + 0.33, 1.80, 0.075), (cx - 0.33, 1.80, 0.075)], 0.014, glass, "leaf_glass")
         box((0.70, 0.10, 0.02), (cx, 0.16, 0.108), steel, name="kick_plate")
+        # 合页三枚
+        for hy in (0.45, 1.10, 1.85):
+            box((0.035, 0.16, 0.075), (0.762 * sx, hy, 0.075), steel, name="hinge")
         # 竖向拉手（内外各一）
         for zz in (0.135, 0.02):
             cyl(0.016, 0.42, (cx + 0.26 * sx, 1.06, zz), steel, rot=(0.0, 0.0, 0.0), verts=10, name="pull")
@@ -666,7 +778,9 @@ def build_dock_canopy():
     deck = mat("c_deck", (0.250, 0.258, 0.258), metal=0.55, rough=0.60)
     deck_d = mat("c_deck_dark", (0.185, 0.192, 0.194), metal=0.55, rough=0.62)
     gutter = mat("c_gutter", (0.220, 0.228, 0.230), metal=0.7, rough=0.55)
-    rust = mat("c_rust", (0.295, 0.158, 0.088), rough=0.90)
+    rust = mat("c_rust", (0.195, 0.135, 0.095), rough=0.90)
+    yellow = mat("c_yellow", (0.57, 0.43, 0.11), rough=0.78)
+    lamp = mat("c_lamp", (0.95, 0.88, 0.70), rough=0.40, emit=(1.0, 0.86, 0.60), strength=3.0)
 
     Y_TOP_W, Y_TOP_E = 1.35, 1.00
     Y_BOT_W, Y_BOT_E = 0.55, 0.35
@@ -680,6 +794,7 @@ def build_dock_canopy():
     for sx in (-2.35, 2.35):
         beam((sx, Y_TOP_W, 0.03), (sx, Y_TOP_E, Z_E), 0.12, 0.14, steel, "chord_top")
         beam((sx, Y_BOT_W, 0.03), (sx, Y_BOT_E, Z_E), 0.11, 0.11, steel, "chord_bot")
+        box((0.20, 0.26, 0.12), (sx, Y_TOP_W - 0.03, 0.22), steel_d, name="chord_gusset")
         for zz, frac in ((1.0, 0.25), (2.0, 0.50), (3.0, 0.75), (Z_E, 1.0)):
             yt = Y_TOP_W + (Y_TOP_E - Y_TOP_W) * frac
             yb = Y_BOT_W + (Y_BOT_E - Y_BOT_W) * frac
@@ -695,6 +810,14 @@ def build_dock_canopy():
         z = 0.03 + (Z_E - 0.03) * frac
         beam((-2.45, y, z), (2.45, y, z), 0.08, 0.10, steel, "purlin")
 
+    def top_y(zz):
+        return Y_TOP_W + (Y_TOP_E - Y_TOP_W) * (zz - 0.03) / (Z_E - 0.03)
+
+    # 榀间剪刀撑（在檩条下方穿过，仰视时屋面也有结构层次）
+    for (za, zb_) in ((0.90, 2.70),):
+        beam((-2.30, top_y(za) - 0.16, za), (2.30, top_y(zb_) - 0.16, zb_), 0.045, 0.045, steel_d, "roof_brace")
+        beam((2.30, top_y(za) - 0.16, za), (-2.30, top_y(zb_) - 0.16, zb_), 0.045, 0.045, steel_d, "roof_brace")
+
     # 顶板（外挑 0.15）+ 压型肋
     poly3d([(-2.60, Y_TOP_W + 0.02, 0.02), (2.60, Y_TOP_W + 0.02, 0.02),
             (2.60, Y_TOP_E + 0.02, 4.15), (-2.60, Y_TOP_E + 0.02, 4.15)], (0.0, -0.05, 0.0), deck, "roof_deck")
@@ -703,26 +826,34 @@ def build_dock_canopy():
         beam((x, Y_TOP_W + 0.075, 0.05), (x, Y_TOP_E + 0.075, 4.12), 0.07, 0.045, deck_d, "roof_rib")
     # 檐口封边
     beam((-2.62, Y_TOP_E + 0.03, 4.15), (2.62, Y_TOP_E + 0.03, 4.15), 0.05, 0.16, deck_d, "fascia")
+    # 檐口前沿的黄黑警示条
+    for i in range(10):
+        hx = -2.34 + 0.52 * i
+        beam((hx - 0.15, 1.10, 4.18), (hx + 0.15, 0.96, 4.18), 0.004, 0.055, yellow, "fascia_hazard")
+    # 雨棚下的条形灯（挂在中间那根檩条下）
+    yb_l = top_y(1.82) - 0.155
+    box((1.15, 0.07, 0.11), (0.0, yb_l, 1.82), steel_d, name="canopy_lamp")
+    box((1.05, 0.018, 0.075), (0.0, yb_l - 0.044, 1.82), lamp, name="canopy_lamp_glow")
 
-    # 排水沟 + 落水管
+    # 排水沟
     box((5.30, 0.03, 0.22), (0.0, Y_TOP_E - 0.06, 4.22), gutter, name="gutter_bot")
     box((5.30, 0.14, 0.03), (0.0, Y_TOP_E + 0.01, 4.10), gutter, name="gutter_in")
     box((5.30, 0.14, 0.03), (0.0, Y_TOP_E + 0.01, 4.34), gutter, name="gutter_out")
     for sx in (-1.0, 1.0):
         box((0.05, 0.16, 0.24), (2.64 * sx, Y_TOP_E - 0.02, 4.22), gutter, name="gutter_cap")
-    cyl(0.048, 0.95, (2.60, 0.52, 4.20), gutter, verts=10, name="downpipe")
-    cyl(0.048, 0.35, (2.60, 0.10, 4.06), gutter, rot=(HALF, 0.0, 0.0), verts=10, name="downpipe_shoe")
-    box((0.10, 0.06, 0.06), (2.60, 0.95, 4.20), steel, name="pipe_bracket")
+    # 檐沟两端的落水口（短管插进檐沟，不再悬空在半空）
+    for sx in (-2.28, 2.28):
+        cyl(0.055, 0.18, (sx, Y_TOP_E - 0.12, 4.22), gutter, verts=10, name="gutter_outlet")
+        cyl(0.042, 0.20, (sx, Y_TOP_E - 0.26, 4.22), steel_d, verts=10, name="outlet_stub")
 
     # 两根斜撑
     for sx in (-1.0, 1.0):
         beam((2.05 * sx, 0.05, 0.05), (2.05 * sx, Y_BOT_W - 0.03, 2.30), 0.13, 0.13, steel, "brace")
         box((0.16, 0.14, 0.12), (2.05 * sx, 0.09, 0.06), steel_d, name="brace_shoe")
         box((0.14, 0.12, 0.14), (2.05 * sx, Y_BOT_W - 0.02, 2.30), steel_d, name="brace_clamp")
-    # 锈迹
-    for (sx, w) in ((-1.85, 0.55), (0.65, 0.40)):
-        stain([(sx - w * 0.5, Y_TOP_W - 0.05), (sx + w * 0.5, Y_TOP_W - 0.05),
-               (sx + w * 0.45, Y_TOP_W + 0.03), (sx - w * 0.45, Y_TOP_W + 0.03)], 0.285, rust)
+    # 墙梁正面的短锈水
+    for (sx, ww) in ((-1.78, 0.10), (-0.85, 0.06), (0.85, 0.09)):
+        streak(sx, 1.325, ww, 0.09, 0.261, rust, name="beam_rust")
 
 
 # ---------------------------------------------------------------- 10 门卫室
@@ -739,7 +870,7 @@ def build_guard_booth():
     door_m = mat("g_door", (0.290, 0.310, 0.300), metal=0.6, rough=0.55)
     steel = mat("g_steel", (0.170, 0.175, 0.178), metal=0.8, rough=0.45)
     lamp = mat("g_lamp", (0.95, 0.90, 0.78), rough=0.4, emit=(1.0, 0.88, 0.62), strength=6.0)
-    rust = mat("g_rust", (0.300, 0.170, 0.100), rough=0.90)
+    rust = mat("g_rust", (0.200, 0.140, 0.100), rough=0.90)
 
     H = 3.20
     # 基础与地坪
@@ -758,9 +889,10 @@ def build_guard_booth():
         for sz in (-1.0, 1.0):
             box((0.24, H - 0.25, 0.24), (4.89 * sx, (H + 0.25) * 0.5, 3.64 * sz), wall_d, name="corner_pilaster")
 
-    # 外墙色带
-    for sz in (-1.0, 1.0):
-        box((10.00, 0.22, 0.02), (0.0, 1.18, 3.755 * sz), band, name="band")
+    # 外墙色带（正面在门洞处断开，不能横穿门洞悬空）
+    box((10.00, 0.22, 0.02), (0.0, 1.18, -3.755), band, name="band")
+    box((6.55, 0.22, 0.02), (-1.725, 1.18, 3.755), band, name="band")
+    box((2.35, 0.22, 0.02), (3.825, 1.18, 3.755), band, name="band")
     for sx in (-1.0, 1.0):
         box((0.02, 0.22, 7.30), (4.995 * sx, 1.18, 0.0), band, name="band")
 
@@ -772,41 +904,50 @@ def build_guard_booth():
     for sx in (-1.0, 1.0):
         box((0.14, 0.12, 7.28), (4.96 * sx, 3.26, 0.0), wall_d, name="parapet")
         box((0.20, 0.04, 7.34), (4.96 * sx, 3.34, 0.0), roofm, name="parapet_cap")
-    # 屋面排水口
-    cyl(0.06, 0.30, (-4.55, 3.18, 3.10), steel, verts=8, name="roof_drain")
+    # 女儿墙溢流口（从前檐口伸出）
+    for sx in (-4.45, 4.45):
+        cyl(0.05, 0.26, (sx, 3.25, 3.84), steel, rot=(HALF, 0.0, 0.0), verts=10, name="overflow_scupper")
 
-    # 正面窗（推拉窗 3.0 x 1.2）
-    box((3.06, 0.08, 0.14), (0.0, 2.54, 0.06), frame, name="win_head")
-    box((3.06, 0.08, 0.14), (0.0, 1.26, 0.06), frame, name="win_sill_frame")
+    # 正面窗（推拉窗 3.0 x 1.2；窗洞 x -3.40..-0.40，y 1.30..2.50，必须落在前墙 z=3.75 上）
+    WX = -1.90
+    WZ = 3.70
+    box((3.08, 0.08, 0.16), (WX, 2.54, WZ), frame, name="win_head")
+    box((3.08, 0.08, 0.16), (WX, 1.26, WZ), frame, name="win_sill_frame")
     for sx in (-1.0, 1.0):
-        box((0.08, 1.28, 0.14), (1.49 * sx, 1.90, 0.06), frame, name="win_jamb")
-    box((0.06, 1.28, 0.10), (0.0, 1.90, 0.05), frame, name="win_mullion")
-    glass_quad([(-1.45, 1.34, 0.075), (1.45, 1.34, 0.075), (1.45, 2.46, 0.075), (-1.45, 2.46, 0.075)],
-               0.015, glass, "win_glass")
-    box((3.20, 0.06, 0.26), (0.0, 1.21, 0.13), conc_d, name="win_counter")
-    box((3.06, 0.02, 0.02), (0.0, 1.30, 0.135), frame, name="win_bead")
+        box((0.08, 1.20, 0.16), (WX + 1.48 * sx, 1.90, WZ), frame, name="win_jamb")
+    for sx in (-0.49, 0.0, 0.49):
+        box((0.07 if sx == 0.0 else 0.055, 1.24, 0.13), (WX + sx, 1.90, WZ), frame, name="win_mullion")
+    for i in range(4):
+        x0 = WX - 1.44 + 0.73 * i
+        glass_quad([(x0, 1.32, 3.722), (x0 + 0.70, 1.32, 3.722),
+                    (x0 + 0.70, 2.48, 3.722), (x0, 2.48, 3.722)], 0.015, glass, "win_glass")
+    box((3.20, 0.06, 0.26), (WX, 1.205, 3.88), conc_d, name="win_counter")
+    box((3.10, 0.025, 0.03), (WX, 1.305, 3.785), frame, name="win_bead")
+    box((3.14, 0.035, 0.045), (WX, 2.585, 3.775), steel, name="win_drip")
 
     # 侧面窗 2.0 x 1.2
     for sx in (-1.0, 1.0):
         for sz in (1.0,):
-            box((0.14, 0.08, 2.06), (4.86 * sx, 2.54, -0.20), frame, name="swin_head")
-            box((0.14, 0.08, 2.06), (4.86 * sx, 1.26, -0.20), frame, name="swin_sill")
-            box((0.14, 1.28, 0.08), (4.86 * sx, 1.90, -1.24), frame, name="swin_jamb")
-            box((0.14, 1.28, 0.08), (4.86 * sx, 1.90, 0.84), frame, name="swin_jamb")
-            glass_quad([(4.93 * sx, 1.34, -1.20), (4.93 * sx, 1.34, 0.80),
-                        (4.93 * sx, 2.46, 0.80), (4.93 * sx, 2.46, -1.20)], 0.015, glass, "swin_glass")
+            box((0.14, 0.08, 2.06), (4.92 * sx, 2.54, -0.20), frame, name="swin_head")
+            box((0.14, 0.08, 2.06), (4.92 * sx, 1.26, -0.20), frame, name="swin_sill")
+            box((0.14, 1.28, 0.08), (4.92 * sx, 1.90, -1.24), frame, name="swin_jamb")
+            box((0.14, 1.28, 0.08), (4.92 * sx, 1.90, 0.84), frame, name="swin_jamb")
+            glass_quad([(4.955 * sx, 1.34, -1.20), (4.955 * sx, 1.34, 0.80),
+                        (4.955 * sx, 2.46, 0.80), (4.955 * sx, 2.46, -1.20)], 0.015, glass, "swin_glass")
             box((0.24, 0.06, 2.16), (4.90 * sx, 1.21, -0.20), conc_d, name="swin_counter")
 
-    # 门（1.1 x 2.2）
-    box((1.16, 0.10, 0.20), (2.10, 2.50, 0.05), frame, name="door_head")
+    # 门（1.1 x 2.2；门洞 x 1.55..2.65，y 0.25..2.45，同样落在前墙上）
+    DX = 2.10
+    DZ = 3.70
+    box((1.16, 0.10, 0.20), (DX, 2.50, DZ), frame, name="door_head")
     for sx in (1.0, -1.0):
-        box((0.10, 2.22, 0.20), (2.10 + 0.55 * sx, 1.36, 0.05), frame, name="door_jamb")
-    box((1.02, 2.14, 0.05), (2.10, 1.32, 0.10), door_m, bevel=0.01, name="door_leaf")
-    glass_quad([(1.78, 1.75, 0.135), (2.42, 1.75, 0.135), (2.42, 2.30, 0.135), (1.78, 2.30, 0.135)],
+        box((0.10, 2.22, 0.20), (DX + 0.55 * sx, 1.36, DZ), frame, name="door_jamb")
+    box((1.00, 2.14, 0.06), (DX, 1.34, DZ), door_m, bevel=0.01, name="door_leaf")
+    glass_quad([(1.78, 1.75, 3.733), (2.42, 1.75, 3.733), (2.42, 2.30, 3.733), (1.78, 2.30, 3.733)],
                0.012, glass, "door_glass")
-    box((0.05, 0.34, 0.03), (2.52, 1.10, 0.16), steel, name="door_handle")
-    box((0.03, 0.06, 0.06), (2.52, 1.10, 0.12), steel, name="handle_lug")
-    box((0.90, 0.10, 0.02), (2.10, 0.28, 0.14), steel, name="kick_plate")
+    box((0.05, 0.34, 0.03), (2.52, 1.10, 3.755), steel, name="door_handle")
+    box((0.03, 0.06, 0.06), (2.52, 1.10, 3.725), steel, name="handle_lug")
+    box((0.90, 0.10, 0.02), (DX, 0.30, 3.735), steel, name="kick_plate")
     box((1.60, 0.14, 0.55), (2.10, 0.06, 3.95), conc, name="step")
     box((1.70, 0.05, 0.60), (2.10, 0.135, 3.93), conc_d, name="step_cap")
 
@@ -823,13 +964,16 @@ def build_guard_booth():
     box((1.10, 0.30, 0.04), (2.10, 2.78, 3.78), conc_d, name="booth_sign")
     for i in range(3):
         box((0.80 - i * 0.16, 0.03, 0.01), (2.10, 2.83 - i * 0.06, 3.805), steel, name="sign_line")
-    cyl(0.05, 2.95, (4.85, 1.55, 3.64), steel, verts=10, name="downpipe")
-    box((0.14, 0.10, 0.10), (4.82, 2.98, 3.64), steel, name="pipe_hopper")
-    cyl(0.05, 0.30, (4.85, 0.10, 3.50), steel, rot=(HALF, 0.0, 0.0), verts=10, name="pipe_shoe")
-    # 锈迹（正面墙与侧面）
-    stain([(-2.35, 2.55), (-1.85, 2.55), (-1.90, 3.10), (-2.30, 3.10)], 3.761, rust)
-    stain([(3.35, 2.62), (3.70, 2.62), (3.66, 3.05), (3.39, 3.05)], 3.761, rust)
-    stain([(-3.10, 2.30), (-2.86, 2.30), (-2.88, 2.90), (-3.08, 2.90)], 3.761, rust)
+    # 落水管从前墙角柱旁绕出来（原位置埋在壁柱/墙体里，外面根本看不见）
+    cyl(0.045, 2.86, (4.70, 1.73, 3.80), steel, verts=10, name="downpipe")
+    box((0.17, 0.16, 0.16), (4.70, 3.10, 3.83), steel, name="pipe_hopper")
+    for yb in (0.70, 1.60, 2.60):
+        box((0.14, 0.04, 0.08), (4.70, yb, 3.80), steel, name="pipe_clip")
+    cyl(0.045, 0.26, (4.70, 0.18, 3.95), steel, rot=(HALF, 0.0, 0.0), verts=10, name="pipe_shoe")
+    # 雨痕（窗台下方与落水管旁，细长渐收）
+    for (sx, ytop, ww, hh) in ((-2.95, 1.18, 0.16, 0.36), (-0.90, 1.18, 0.10, 0.26),
+                               (1.15, 1.18, 0.12, 0.30), (4.70, 3.02, 0.12, 0.44)):
+        streak(sx, ytop, ww, hh, 3.752, rust, name="wall_rust")
 
 
 # ---------------------------------------------------------------- 11 角楼
@@ -842,7 +986,7 @@ def build_corner_tower():
     frame = mat("t_frame", (0.150, 0.155, 0.158), metal=0.8, rough=0.45)
     glass = mat("t_glass", (0.135, 0.170, 0.175), metal=0.35, rough=0.18)
     steel = mat("t_steel", (0.180, 0.186, 0.190), metal=0.80, rough=0.48)
-    steel_r = mat("t_steel_rust", (0.300, 0.180, 0.110), metal=0.4, rough=0.85)
+    steel_r = mat("t_steel_rust", (0.205, 0.140, 0.100), metal=0.4, rough=0.85)
     roofm = mat("t_roof", (0.245, 0.245, 0.240), metal=0.3, rough=0.75)
 
     # 台基
@@ -872,21 +1016,35 @@ def build_corner_tower():
         for sx in (-1.0, 1.0):
             box((0.08, 0.16, 4.92), (2.54 * sx, y, 0.0), stone, name="string_course")
 
-    # 窗（两面的窗洞都塞玻璃 + 钢框）
-    for (axis, at, u0) in (("x", 2.35, 0.0), ("x", -2.35, 0.0), ("z", 2.35, 0.0), ("z", -2.35, 0.0)):
+    # 四面的窗：窗扇移到墙外皮附近，补侧挺、横档、石窗台与窗楣
+    for (axis, at) in (("x", 2.35), ("x", -2.35), ("z", 2.35), ("z", -2.35)):
+        so = 1.0 if at > 0 else -1.0
+        wa = so * 2.47
         for (y0, y1) in ((3.80, 5.40), (5.80, 6.90)):
+            ym = (y0 + y1) * 0.5
             if axis == "x":
-                glass_quad([(-0.78, y0 + 0.06, at), (0.78, y0 + 0.06, at),
-                            (0.78, y1 - 0.05, at), (-0.78, y1 - 0.05, at)], 0.02, glass, "tower_glass")
-                box((1.66, 0.06, 0.10), (0.0, y1 - 0.02, at), frame, name="win_frame")
-                box((1.66, 0.06, 0.10), (0.0, y0 + 0.02, at), frame, name="win_frame")
-                box((0.05, y1 - y0, 0.08), (0.0, (y0 + y1) * 0.5, at), frame, name="win_mullion")
+                glass_quad([(-0.78, y0 + 0.06, wa), (0.78, y0 + 0.06, wa),
+                            (0.78, y1 - 0.05, wa), (-0.78, y1 - 0.05, wa)], 0.02, glass, "tower_glass")
+                box((1.66, 0.06, 0.10), (0.0, y1 - 0.02, wa), frame, name="win_frame")
+                box((1.66, 0.06, 0.10), (0.0, y0 + 0.02, wa), frame, name="win_frame")
+                for sx in (-1.0, 1.0):
+                    box((0.06, y1 - y0, 0.09), (0.80 * sx, ym, wa), frame, name="win_frame")
+                box((0.05, y1 - y0, 0.08), (0.0, ym, wa), frame, name="win_mullion")
+                box((1.56, 0.04, 0.08), (0.0, ym, wa), frame, name="win_transom")
+                box((1.92, 0.10, 0.20), (0.0, y0 - 0.055, 2.545 * so), stone_d, name="win_sill")
             else:
-                glass_quad([(at, y0 + 0.06, -0.78), (at, y0 + 0.06, 0.78),
-                            (at, y1 - 0.05, 0.78), (at, y1 - 0.05, -0.78)], 0.02, glass, "tower_glass")
-                box((0.10, 0.06, 1.66), (at, y1 - 0.02, 0.0), frame, name="win_frame")
-                box((0.10, 0.06, 1.66), (at, y0 + 0.02, 0.0), frame, name="win_frame")
-                box((0.08, y1 - y0, 0.05), (at, (y0 + y1) * 0.5, 0.0), frame, name="win_mullion")
+                glass_quad([(wa, y0 + 0.06, -0.78), (wa, y0 + 0.06, 0.78),
+                            (wa, y1 - 0.05, 0.78), (wa, y1 - 0.05, -0.78)], 0.02, glass, "tower_glass")
+                box((0.10, 0.06, 1.66), (wa, y1 - 0.02, 0.0), frame, name="win_frame")
+                box((0.10, 0.06, 1.66), (wa, y0 + 0.02, 0.0), frame, name="win_frame")
+                for sz in (-1.0, 1.0):
+                    box((0.09, y1 - y0, 0.06), (wa, ym, 0.80 * sz), frame, name="win_frame")
+                box((0.08, y1 - y0, 0.05), (wa, ym, 0.0), frame, name="win_mullion")
+                box((0.08, 0.04, 1.56), (wa, ym, 0.0), frame, name="win_transom")
+                box((0.20, 0.10, 1.92), (2.545 * so, y0 - 0.055, 0.0), stone_d, name="win_sill")
+    # 窗台端头的流锈
+    for (sx, ytop, hh) in ((-0.96, 3.70, 0.52), (0.92, 3.70, 0.34), (0.97, 5.70, 0.38), (-0.95, 5.70, 0.24)):
+        streak(sx, ytop, 0.065, hh, 2.501, steel_r, name="wall_rust")
 
     # 顶部瞭望窗带 7.15 - 8.15
     for sz in (-1.0, 1.0):
@@ -914,6 +1072,11 @@ def build_corner_tower():
         box((0.30, 0.90, 4.50), (2.35 * sx, 8.70, 0.0), brick, name="parapet")
         box((0.40, 0.10, 4.60), (2.35 * sx, 9.20, 0.0), stone, name="coping")
     box((4.60, 0.12, 4.60), (0.0, 8.80, 0.0), roofm, name="roof_slab")
+    # 屋面检修口与通风立管（补屋顶剪影）
+    box((0.82, 0.12, 0.82), (1.15, 8.86, 1.10), roofm, name="roof_hatch")
+    box((0.90, 0.05, 0.90), (1.15, 8.945, 1.10), steel, name="roof_hatch_cap")
+    cyl(0.085, 0.62, (-1.20, 9.11, -0.95), steel, verts=10, name="vent_stack")
+    cyl(0.15, 0.045, (-1.20, 9.42, -0.95), steel, verts=10, name="vent_cap")
 
     # 外挂钢梯（后墙 -Z 面）
     LZ = -2.56
@@ -952,6 +1115,11 @@ FONT = {
     "O": ("111", "101", "101", "101", "111"),
     "R": ("110", "101", "110", "101", "101"),
     "Y": ("101", "101", "010", "010", "010"),
+    "W": ("101", "101", "101", "101", "111"),
+    "K": ("101", "101", "110", "101", "101"),
+    "S": ("111", "100", "111", "001", "111"),
+    "0": ("111", "101", "101", "101", "111"),
+    "4": ("101", "101", "111", "001", "001"),
 }
 
 
@@ -960,8 +1128,8 @@ def build_factory_sign():
     panel_d = mat("s_panel_dark", (0.170, 0.160, 0.145), rough=0.92)
     frame = mat("s_frame", (0.130, 0.135, 0.138), metal=0.75, rough=0.50)
     letter = mat("s_letter", (0.620, 0.610, 0.575), metal=0.35, rough=0.55)
-    rust = mat("s_rust", (0.330, 0.170, 0.090), rough=0.92)
-    rust_d = mat("s_rust_dark", (0.215, 0.115, 0.070), rough=0.94)
+    rust = mat("s_rust", (0.225, 0.140, 0.090), rough=0.92)
+    rust_d = mat("s_rust_dark", (0.125, 0.082, 0.055), rough=0.94)
     steel = mat("s_steel", (0.190, 0.195, 0.198), metal=0.80, rough=0.48)
 
     # 面板（离墙 0.10）
@@ -975,13 +1143,13 @@ def build_factory_sign():
         for sy in (0.12, 1.08):
             box((0.07, 0.07, 0.02), (sx, sy, 0.192), frame, name="frame_bolt")
 
-    # 锈斑（面板正面）
-    for pts in (((-2.85, 0.10), (-2.20, 0.14), (-2.05, 0.52), (-2.60, 0.74), (-2.99, 0.40)),
-                ((-0.55, 0.02), (0.10, 0.02), (0.02, 0.30), (-0.62, 0.26)),
-                ((1.90, 0.86), (2.70, 0.80), (2.95, 1.12), (2.20, 1.18)),
-                ((1.10, 0.06), (1.62, 0.10), (1.55, 0.34), (1.02, 0.28))):
-        stain(list(pts), 0.191, rust)
-    stain([(-1.55, 0.24), (-1.15, 0.22), (-1.10, 0.66), (-1.42, 0.72)], 0.1905, rust_d)
+    # 锈蚀：先把边角小块锈斑压暗，再从螺栓/上框垂下细锈水（不再是大块橙色贴纸）
+    stain([(-2.94, 0.05), (-2.52, 0.06), (-2.60, 0.26), (-2.72, 0.34), (-2.92, 0.27)], 0.191, rust)
+    stain([(2.42, 0.96), (2.90, 0.90), (2.96, 1.14), (2.60, 1.16)], 0.191, rust)
+    stain([(-2.86, 0.08), (-2.58, 0.09), (-2.66, 0.22), (-2.82, 0.24)], 0.1908, rust_d)
+    for (sx, ww, hh, ln) in ((-2.58, 0.13, 0.46, 0.01), (-1.42, 0.07, 0.28, -0.01), (-0.06, 0.10, 0.36, 0.02),
+                             (1.02, 0.06, 0.22, -0.01), (2.06, 0.12, 0.42, 0.01), (2.72, 0.08, 0.30, 0.0)):
+        streak(sx, 1.155, ww, hh, 0.191, rust, lean=ln, name="sign_streak")
 
     # 立体字块 FACTORY
     px = 0.155
@@ -1008,9 +1176,33 @@ def build_factory_sign():
                     c += 1
         x0 += adv
 
-    # 小字行（假字）
-    for i, (lx, lw) in enumerate(((-2.05, 0.55), (-1.35, 0.42), (-0.80, 0.60), (0.55, 0.30), (2.20, 0.5))):
-        box((lw, 0.045, 0.012), (lx, 0.115, 0.196), letter, name="sub_text")
+    # 小字行：用同一套点阵字写出「WORKS 04」
+    spx = 0.052
+    sadv = 3 * spx + 0.044
+    cx = -0.76
+    for ch in "WORKS 04":
+        if ch == " ":
+            cx += sadv * 0.55
+            continue
+        rows = FONT[ch]
+        for r, row in enumerate(rows):
+            c = 0
+            while c < 3:
+                if row[c] == "1":
+                    c2 = c
+                    while c2 < 3 and row[c2] == "1":
+                        c2 += 1
+                    w = (c2 - c) * spx
+                    box((w - 0.006, spx - 0.006, 0.012),
+                        (cx + c * spx + w * 0.5, 0.095 + (4 - r) * spx + spx * 0.5, 0.196),
+                        letter, name="sub_text")
+                    c = c2
+                else:
+                    c += 1
+        cx += sadv
+    # 面板背后的两条加强横档（斜看时不再是悬空的一张板）
+    for by in (0.26, 0.94):
+        box((5.82, 0.05, 0.055), (0.0, by, 0.075), steel, name="back_rail")
 
     # 支架：三组托架 + 斜撑 + 底部支腿
     for sx in (-2.20, 0.0, 2.20):
