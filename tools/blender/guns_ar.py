@@ -709,10 +709,249 @@ def build_fal():
     return parts, anchors
 
 
+# ================================================================ SIG MCX
+def _mcx_flash_hider(z0, by):
+    """MCX 原厂鸟笼消焰器：螺纹座 + 带泄气槽的主体 + 端环。返回 (Part, 出弹口 z)。"""
+    # 主体单独成型再做布尔减，避免连带把螺纹座和端环一起卷进运算
+    body = Part("mb")
+    body.add(tube((0.0, by, z0 - 0.030), 0.0124, 0.0050, 0.034, axis="z", segs=14), "steel")
+    c = Part("cut")
+    for a_deg in (30.0, 150.0, 270.0):
+        a = math.radians(a_deg)
+        c.add(box((0.0098 * math.cos(a), by + 0.0098 * math.sin(a), z0 - 0.034),
+                  (0.0076, 0.0076, 0.024), bevel=0.0,
+                  rot=(0.0, 0.0, a_deg)), "port")
+    body.cut(c)
+    p = Part("Muzzle_none")
+    p.merge(body)
+    # 螺纹座：从 z0-0.002 起套住枪管端 6mm，与主体重叠，接口不留缝
+    p.add(tube((0.0, by, z0 - 0.006), 0.0118, 0.0046, 0.024, axis="z", segs=14), "steel")
+    p.add(tube((0.0, by, z0 - 0.052), 0.0114, 0.0052, 0.012, axis="z", segs=14), "steel_dark")
+    return p, z0 - 0.058
+
+
+def _mcx_suppressor(z0, by, heavy=False):
+    """MCX 用的轻型消音器（替代库里的 32 段版本，面数减半）。
+
+    z0 是枪管末端；尾部锥面拧进 -0.554 的螺纹座，前端一个出口环。
+    """
+    p = Part("Muzzle_muzzle_supp_heavy" if heavy else "Muzzle_suppressor")
+    r = 0.0202 if heavy else 0.0178
+    ln = 0.208 if heavy else 0.152
+    p.add(lathe([(z0 - 0.004, 0.0105), (z0 - 0.018, r), (z0 - ln, r),
+                 (z0 - ln - 0.008, r - 0.0018)], segs=12, axis="z", origin=(0.0, by),
+                closed=False, cap_start=True, cap_end=False), "steel_dark")
+    p.add(tube((0.0, by, z0 - ln - 0.010), r - 0.0018, 0.0052, 0.006, axis="z",
+               segs=12), "steel_dark")
+    for i in range(3 if heavy else 2):
+        p.add(tube((0.0, by, z0 - (0.062 if heavy else 0.048) - 0.046 * i), r + 0.0018,
+                   r - 0.0016, 0.006, axis="z", segs=12), "steel")
+    return p, z0 - ln - 0.014
+
+
+def _mcx_stock(name="Stock_standard", mat="polymer", beam_w=0.024, beam_lo_w=0.020,
+               rear_z=0.304, pad_z=0.313, pad_h=0.076, cheek=(0.041, 0.244),
+               solid=False, hook=False):
+    """MCX 折叠托族的单个变体：铰链座 + 前端立柱 + 骨架梁 + 后端竖板 + 橡胶托垫。
+
+    所有变体都从 z=0.149 的铰链座起，与机匣尾部的铰链块咬合，不靠缓冲管；
+    solid=True 换成整块托板，给重型／精确射手用。
+    """
+    p = Part(name)
+    # 折叠铰链座（套在机匣后部的铰链轴上）
+    p.add(box((0.0, 0.004, 0.158), (0.030, 0.034, 0.018), bevel=0.0025, segs=1), "steel_dark")
+    p.add(cyl((0.0, 0.004, 0.158), 0.0082, 0.034, axis="x", segs=10), "steel")
+    # 前端立柱
+    p.add(box((0.0, 0.012, 0.174), (0.026, 0.042, 0.014), bevel=0.003, segs=1), mat)
+    mid = (0.174 + rear_z) * 0.5
+    span = rear_z - 0.174
+    if solid:
+        p.add(box((0.0, 0.012, mid), (0.030, 0.078, span), bevel=0.004, segs=1), mat)
+    else:
+        p.add(box((0.0, 0.031, mid), (beam_w, 0.011, span), bevel=0.0025, segs=1), mat)
+        p.add(box((0.0, -0.007, mid), (beam_lo_w, 0.010, span), bevel=0.0025, segs=1), mat)
+    # 后端竖板 + 橡胶托垫
+    p.add(box((0.0, 0.012, rear_z), (0.036, pad_h, 0.014), bevel=0.003, segs=1), mat)
+    p.add(box((0.0, 0.012, pad_z), (0.040, pad_h + 0.004, 0.008), bevel=0.004, segs=1), "rubber")
+    if cheek is not None:
+        p.add(box((0.0, cheek[0], cheek[1]), (0.022, 0.012, 0.094), bevel=0.004, segs=1), mat)
+    if hook:
+        p.add(box((0.0, -0.036, rear_z - 0.014), (0.024, 0.030, 0.026), bevel=0.004, segs=1), mat)
+    # 托底背带环
+    p.add(tube((0.0, -0.020, rear_z - 0.022), 0.0070, 0.0042, 0.004, axis="x", segs=8),
+          "steel")
+    return p
+
+
+def _mcx_stocks():
+    """MCX 折叠托的六个变体：全部挂同一个铰链接口。"""
+    return {
+        "standard": _mcx_stock("Stock_standard"),
+        "light": _mcx_stock("Stock_light", beam_w=0.018, beam_lo_w=0.015,
+                            rear_z=0.300, pad_z=0.307, pad_h=0.062,
+                            cheek=(0.038, 0.240)),
+        "heavy": _mcx_stock("Stock_heavy", solid=True, rear_z=0.306, pad_z=0.315,
+                            pad_h=0.086, cheek=(0.046, 0.246)),
+        "stock_carbon": _mcx_stock("Stock_stock_carbon", mat="carbon", beam_w=0.020,
+                                   rear_z=0.304, pad_z=0.313),
+        "stock_precision": _mcx_stock("Stock_stock_precision", beam_w=0.022,
+                                      rear_z=0.306, pad_z=0.315, pad_h=0.082,
+                                      cheek=(0.052, 0.250), hook=True),
+        "stock_sniper": _mcx_stock("Stock_stock_sniper", beam_w=0.026, rear_z=0.318,
+                                   pad_z=0.327, pad_h=0.092, cheek=(0.050, 0.262)),
+    }
+
+
+def build_mcx():
+    """SIG MCX：方截面 M-LOK 护木 + 整段顶部导轨 + 短行程活塞 + 折叠骨架托。
+
+    与 HK416 同属 AR 系，机匣高度、枪管轴、导轨面全部沿用同一套基准
+    （导轨 0.044 / 枪管轴 0.016），所以瞄具与双手 IK 仍然对得上；
+    外形用 MCX 的语言：护木只做 M-LOK 不做四面导轨、顶部导轨机匣尾连到护木前端、
+    左侧非往复拉机柄、护木前露出短行程活塞导气箍、枪托是折叠骨架托。
+    """
+    parts = []
+    anchors = []
+    BY = 0.016
+    RAIL_Y = 0.044
+    MUZZLE_Z = -0.560
+
+    base = Part("Base")
+
+    # ---- 上机匣（钢）：方肩平顶，前脸收口，抛壳窗真开孔
+    upper = Part("upper")
+    upper.add(prism([(0.134, 0.026), (0.130, 0.038), (0.112, 0.042),
+                     (-0.150, 0.042), (-0.160, 0.034), (-0.160, -0.004),
+                     (-0.068, -0.004), (-0.068, -0.008), (0.120, -0.008),
+                     (0.134, -0.002)],
+                    0.050, axis="x", bevel=0.003, segs=2), "steel")
+    cut = Part("cut")
+    cut.add(box((0.0255, 0.018, 0.016), (0.014, 0.019, 0.058), bevel=0.001), "port")
+    upper.cut(cut, min_vol=0.6)
+    base.merge(upper)
+    # 抛壳窗里的枪机框 + 半露的弹壳
+    base.add(box((0.0185, 0.018, 0.012), (0.009, 0.017, 0.046), bevel=0.001), "steel_dark")
+    base.add(cyl((0.0205, 0.018, 0.038), 0.0048, 0.012, axis="x", segs=12), "brass")
+    # 挡壳板
+    base.add(prism([(0.046, 0.004), (0.050, 0.022), (0.068, 0.026), (0.068, 0.006)],
+                   0.010, axis="x", at=0.028, bevel=0.0015), "steel")
+    # 左侧非往复拉机柄：外露滑槽 + 手柄
+    base.add(box((-0.0262, 0.028, -0.052), (0.0014, 0.0075, 0.084), bevel=0.0), "port")
+    base.add(box((-0.0298, 0.028, -0.010), (0.0110, 0.0110, 0.034), bevel=0.002), "steel_dark")
+    base.add(box((-0.0298, 0.028, 0.010), (0.0128, 0.0120, 0.011), bevel=0.0018), "steel")
+
+    # ---- 下机匣（钢）+ 喇叭形弹匣井
+    base.add(prism([(0.136, 0.000), (0.136, -0.026), (0.112, -0.045), (0.086, -0.045),
+                    (0.0845, -0.064), (-0.0255, -0.064), (-0.0235, -0.045),
+                    (-0.118, -0.040), (-0.124, -0.006), (-0.096, -0.006),
+                    (-0.096, 0.000)], 0.046, axis="x", bevel=0.0025, segs=2), "steel")
+    base.add(prism([(0.090, -0.058), (0.086, -0.068), (-0.028, -0.068), (-0.024, -0.058)],
+                   0.052, axis="x", bevel=0.002), "steel")
+    # 上下机匣接缝暗线
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0235, -0.005, 0.000), (0.0012, 0.0018, 0.232),
+                     bevel=0.0), "port")
+    # 双手快慢机 + 左侧弹匣释放
+    for s in (-1.0, 1.0):
+        base.add(cyl((s * 0.0262, -0.010, 0.078), 0.0062, 0.006, axis="x", segs=14),
+                 "steel_dark")
+        base.add(box((s * 0.0288, -0.016, 0.087), (0.004, 0.008, 0.021), bevel=0.0012,
+                     rot=(-20.0, 0.0, 0.0)), "steel_dark")
+    base.add(cyl((-0.0262, -0.022, 0.070), 0.0058, 0.006, axis="x", segs=14), "steel_dark")
+    # 前后销
+    add_pin(base, (0.0, -0.018, 0.120), r=0.0038, h=0.050)
+    add_pin(base, (0.0, -0.020, -0.108), r=0.0038, h=0.050)
+    # 后部折叠铰链座（枪托挂在这里）
+    base.add(box((0.0, 0.004, 0.144), (0.034, 0.038, 0.024), bevel=0.003), "steel_dark")
+    base.add(cyl((0.0, 0.004, 0.144), 0.0080, 0.038, axis="x", segs=16), "steel")
+
+    # ---- 扳机组 + 手枪握把
+    add_trigger_group(base, 0.013, 0.078, -0.045, -0.080)
+    add_pistol_grip(base, (0.0, -0.088, 0.100), (0.036, 0.098, 0.046), 16.0,
+                    mat="polymer", reach=0.014)
+
+    # ---- 顶部皮卡汀尼导轨：机匣尾一直到护木前端，整段不断
+    add_rail(base, 0.130, -0.462, RAIL_Y)
+    # 折叠机瞄（低伏平躺在导轨上）
+    base.add(box((0.0, 0.0505, 0.106), (0.022, 0.0045, 0.014), bevel=0.001), "steel_dark")
+    base.add(box((0.0, 0.0505, -0.438), (0.020, 0.0045, 0.012), bevel=0.001), "steel_dark")
+
+    # ---- 护木：方截面 M-LOK，先掏空再开槽
+    hg = Part("hg")
+    hg.add(prism([(0.024, 0.030), (0.016, 0.038), (-0.016, 0.038), (-0.024, 0.030),
+                  (-0.024, -0.008), (-0.017, -0.016), (0.017, -0.016), (0.024, -0.008)],
+                 0.320, axis="z", at=-0.310, bevel=0.003, segs=2), "polymer")
+    cav = Part("cav")
+    cav.add(cyl((0.0, 0.012, -0.310), 0.0170, 0.350, axis="z", segs=16, bevel=0.0), "port")
+    hg.cut(cav)
+    slots = Part("slots")
+    for i in range(8):
+        z = -0.172 - 0.037 * i
+        for s in (-1.0, 1.0):
+            slots.add(box((s * 0.024, 0.013, z), (0.018, 0.0095, 0.026),
+                          bevel=0.0015), "port")
+        slots.add(box((0.0, -0.011, z), (0.0105, 0.018, 0.026), bevel=0.0015), "port")
+    hg.cut(slots)
+    base.merge(hg)
+    # 枪管螺母 + 护木前端钢箍
+    base.add(tube((0.0, 0.016, -0.158), 0.0215, 0.0125, 0.024, axis="z", segs=16), "steel")
+    base.add(tube((0.0, 0.012, -0.472), 0.0210, 0.0140, 0.010, axis="z", segs=16), "steel")
+
+    # ---- 枪管 + 短行程活塞导气箍（护木前露出一段）
+    barrel = [(-0.150, 0.0126), (-0.210, 0.0126), (-0.214, 0.0100), (-0.520, 0.0100),
+              (-0.524, 0.0092), (-0.540, 0.0092), (-0.542, 0.0080), (MUZZLE_Z, 0.0080),
+              (MUZZLE_Z, 0.0042), (MUZZLE_Z + 0.030, 0.0042)]
+    base.add(lathe(barrel, segs=24, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    base.add(prism([(-0.016, 0.001), (0.016, 0.001), (0.016, 0.030), (0.010, 0.038),
+                    (-0.010, 0.038), (-0.016, 0.030)], 0.042, axis="z", at=-0.500,
+                   bevel=0.002), "steel")
+    base.add(tube((0.0, 0.0365, -0.500), 0.0072, 0.0034, 0.030, axis="z", segs=12),
+             "steel_dark")
+    base.add(cyl((0.0, 0.0365, -0.519), 0.0090, 0.009, axis="z", segs=12), "steel")
+    # 背带环 / QD 座
+    base.add(tube((-0.0262, -0.002, -0.430), 0.0075, 0.0045, 0.004, axis="x", segs=14),
+             "steel")
+    base.add(tube((-0.0262, 0.000, 0.118), 0.0068, 0.0042, 0.004, axis="x", segs=14),
+             "steel")
+    # 枪口螺纹座：常驻在枪管末端，任何枪口装置都从这里接手
+    base.add(tube((0.0, BY, -0.567), 0.0118, 0.0046, 0.030, axis="z", segs=16), "steel")
+    parts.append(base)
+
+    # ---- 弹匣：标准 / 扩容 / 45 发鼓 / 60 发鼓（快拔件不进 glb 以控面数）
+    for q in _mags((0.0, -0.046, 0.032),
+                   standard=(0.040, 0.180, 0.066, 6.0, 4.0, "polymer", 4),
+                   quick=(0.040, 0.122, 0.066, 6.0, 3.0, "polymer", 3),
+                   extended=(0.040, 0.215, 0.066, 6.0, 5.0, "polymer", 5)):
+        parts.append(q)
+
+    # ---- 枪口装置全集：原厂件换成 MCX 自己的三叉消焰器
+    mp, tip = _mcx_flash_hider(MUZZLE_Z, BY)
+    mv = _muzzles(MUZZLE_Z, BY, 0.0095, none_part=mp, none_tip=tip)
+    for key in ("suppressor", "muzzle_supp_heavy"):
+        _dispose(mv[key][0])
+        mv[key] = _mcx_suppressor(MUZZLE_Z, BY, heavy=(key == "muzzle_supp_heavy"))
+    for key, (mpart, mtip) in mv.items():
+        parts.append(mpart)
+        anchors.append(Anchor("MuzzleTip_" + key, (0.0, BY, mtip)))
+
+    # ---- 枪托：折叠骨架托的原厂件 + 五个替换件，共用铰链接口
+    parts.extend(_mcx_stocks().values())
+
+    # ---- 前握把：全部挂护木底部的 M-LOK 槽位
+    parts.extend(build_grip_variants(-0.394, -0.016).values())
+
+    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, tip + 0.006)))
+    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.09, 0.10)))
+    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.04, -0.28)))
+    anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
+    return parts, anchors
+
+
 BUILDERS = {
     "hk416": build_hk416,
     "hk416x": build_hk416x,
     "scar_l": build_scar_l,
     "g36c": build_g36c,
     "fal": build_fal,
+    "mcx": build_mcx,
 }

@@ -5,9 +5,12 @@ extends CanvasLayer
 ## 装备选项直接由 Items 生成；防弹衣、插板与头盔的费用由部署费统一收取。
 
 signal deployed
+## 军火库模式专用：关窗回到基地，不开始对局。
+signal armory_closed
 
 const MapStoreScript := preload("res://scripts/game/map_store.gd")
 const MatchPresetsScript := preload("res://scripts/game/match_presets.gd")
+const ShopLedgerScript := preload("res://scripts/game/shop_ledger.gd")
 const MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const LobbyBackdropScript := preload("res://scripts/ui/lobby_backdrop.gd")
@@ -64,6 +67,7 @@ const SUBTABS := {
 		{"id": "gear", "name": "护甲与装具"},
 		{"id": "devices", "name": "光学设备"},
 		{"id": "extras", "name": "道具与部署物"},
+		{"id": "ledger", "name": "记录"},
 	],
 }
 
@@ -122,6 +126,8 @@ const ATTACH_SHORT := {
 }
 
 var player: Player
+## 军火库模式：复用同一套配置台界面，但没有任务页、底部按钮是「完成」。
+var _armory_mode := false
 
 # 三个出战位的选择，部署时才交给玩家。空串表示"无"，部署时过滤掉。
 # 两个主武器位各记一份，允许两边选同一把枪。
@@ -195,6 +201,9 @@ func _is_pvp() -> bool:
 	return Net.online() and Net.game_mode == "pvp"
 
 
+## 部署台的初始化：按战役、死亡竞赛、生涯/PVP 三套规则定下配装与敌人数，
+## 再同步出战武器、建界面，最后决定直接出战还是停在配置台等玩家操作。
+## 会写 GameState 的部署状态与配装，并消费 career_auto_deploy 等一次性标志。
 func setup(player_ref: Player) -> void:
 	player = player_ref
 	GameState.deploying = true
@@ -232,6 +241,8 @@ func setup(player_ref: Player) -> void:
 		# 老存档可能带着没买断的甲/盔，先按军械库现状降到最低可用配装。
 		GameState.sanitize_gear()
 		_apply_defaults()
+		# 生涯局：基地军火库配好的三格直接顶掉默认三件套。
+		_seed_loadout_from_base()
 		# PVP 是纯玩家对抗：敌人数钉死在 0，上一局残留的 8/16 不能带进来，
 		# 否则连上对抗局会发现地图里还有 AI。
 		if _is_pvp():
@@ -243,11 +254,93 @@ func setup(player_ref: Player) -> void:
 	# 默认三把枪也要算进部署费，否则首次打开时显示的"本次花费"会少算枪钱。
 	_sync_deployed_weapons()
 	_build()
+	# 生涯合同从基地 MAIL 直接接单：不打断流程，按军火库配装立刻出击。
+	# 钱不够时 _deploy() 会返回 false，退回配置台让玩家看见原因。
+	if GameState.career_pending and GameState.career_auto_deploy:
+		GameState.career_auto_deploy = false
+		if _deploy():
+			return
+		open()
+		return
+	# 大厅「继续游戏」：按存档里的配装直接出击，不停配置台。
+	if GameState.continue_auto_deploy:
+		GameState.continue_auto_deploy = false
+		if _deploy():
+			return
+		open()
+		return
 	# headless 测试环境直接部署，避免配置台暂停脚本流程。
 	if DisplayServer.get_name() == "headless":
 		_deploy()
 	else:
 		open()
+
+
+## 基地军火库入口：同一套配置台，改成不部署的独立界面。
+## 装备/购买/预设照常可用，改完点「完成」回基地。
+func setup_armory(player_ref: Player) -> void:
+	_armory_mode = true
+	player = player_ref
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	layer = 60
+	GameState.sanitize_gear()
+	_apply_defaults()
+	_seed_loadout_from_base()
+	_sync_deployed_weapons()
+	_tab = "weapons"
+	_build()
+	open()
+
+
+## 军火库关窗：回到基地，不开始对局也不扣部署费。
+func close_armory() -> void:
+	if not _armory_mode:
+		return
+	GameState.persist_progress()
+	_close_armory()
+
+
+func _close_armory() -> void:
+	if not visible:
+		return
+	visible = false
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	armory_closed.emit()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not _armory_mode:
+		return
+	if event.is_action_pressed("ui_cancel"):
+		_close_armory()
+		get_viewport().set_input_as_handled()
+
+
+## 基地军火库写好的三格配装，部署台照单全收。
+## 空数组 = 玩家没进过军火库，保持默认三件套。
+func _seed_loadout_from_base() -> void:
+	if GameState.deployed_weapon_ids.is_empty():
+		return
+	var ids: Array[String] = []
+	var keys: Array[String] = []
+	for i in GameState.deployed_weapon_ids.size():
+		var wid := String(GameState.deployed_weapon_ids[i])
+		var key := ""
+		if i < GameState.deployed_slot_keys.size():
+			key = String(GameState.deployed_slot_keys[i])
+		if key == "" or not SLOT_KEYS.has(key):
+			continue
+		if not GameState.weapon_available(wid):
+			continue
+		ids.append(wid)
+		keys.append(key)
+	if ids.is_empty():
+		return
+	for slot_key: String in SLOT_KEYS:
+		_loadout_ids[slot_key] = ""
+	for i in ids.size():
+		_loadout_ids[keys[i]] = ids[i]
 
 
 ## 首次打开时的默认配装：轻型携板背心（前后两块插板）+ 老钢盔。
@@ -302,10 +395,12 @@ func _build() -> void:
 	root.add_child(dim)
 
 	# 可动背景场景：和大厅共用同一套，轮播到哪个算哪个。
-	var backdrop := LobbyBackdropScript.new()
-	backdrop.name = "Backdrop"
-	backdrop.set("menu_scrim", false)
-	root.add_child(backdrop)
+	# 军火库是叠在基地房间上的窗口，背景留空让基地继续可见。
+	if not _armory_mode:
+		var backdrop := LobbyBackdropScript.new()
+		backdrop.name = "Backdrop"
+		backdrop.set("menu_scrim", false)
+		root.add_child(backdrop)
 
 	# 铺满整个窗口，只留一圈边距：宽屏下武器/头盔能排 4 列，不再挤在 900px 里。
 	var panel := PanelContainer.new()
@@ -344,7 +439,7 @@ func _build() -> void:
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 12)
 	var title := Label.new()
-	title.text = "部署配置"
+	title.text = "军火库" if _armory_mode else "部署配置"
 	title.add_theme_font_size_override("font_size", 28)
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	header.add_child(title)
@@ -369,18 +464,23 @@ func _build() -> void:
 		button.add_theme_font_size_override("font_size", 15)
 		button.pressed.connect(_set_tab.bind(tab_id))
 		# 死亡竞赛不选枪/甲/物资，只保留任务页。
-		button.visible = not (_is_deathmatch() and tab_id != "mission")
+		# 军火库只改配装：没有「购买」页，底部也不部署。
+		button.visible = (not (_is_deathmatch() and tab_id != "mission")
+			and not (_armory_mode and tab_id in ["mission", "purchase"]))
 		tab_row.add_child(button)
 		_tab_buttons[tab_id] = button
 	header.add_child(tab_row)
 	# PVE 部署台的出口：随时回大厅，不扣部署费也不开打。
-	if not Net.online():
+	if _armory_mode or not Net.online():
 		var exit_button := Button.new()
 		exit_button.name = "ExitDeployButton"
-		exit_button.text = "退出"
+		exit_button.text = "返回基地" if _armory_mode else "退出"
 		exit_button.custom_minimum_size = Vector2(72, 32)
 		exit_button.add_theme_font_size_override("font_size", 15)
-		exit_button.pressed.connect(_exit_to_lobby)
+		if _armory_mode:
+			exit_button.pressed.connect(_close_armory)
+		else:
+			exit_button.pressed.connect(_exit_to_lobby)
 		header.add_child(exit_button)
 	vbox.add_child(header)
 
@@ -428,11 +528,14 @@ func _build() -> void:
 	vbox.add_child(_deploy_hint)
 
 	_deploy_button = Button.new()
-	_deploy_button.text = "部署"
+	_deploy_button.text = "完成" if _armory_mode else "部署"
 	_deploy_button.custom_minimum_size = Vector2(0, 44)
 	_deploy_button.add_theme_font_size_override("font_size", 17)
 	TacticalUIScript.style_primary_button(_deploy_button, 6)
-	_deploy_button.pressed.connect(_deploy)
+	if _armory_mode:
+		_deploy_button.pressed.connect(_close_armory)
+	else:
+		_deploy_button.pressed.connect(_deploy)
 	vbox.add_child(_deploy_button)
 
 	# 右栏：当前配装总览。它自己带滚动条，内容再长也不会把部署按钮挤出去。
@@ -1024,6 +1127,9 @@ func _build_faction_section(parent: VBoxContainer) -> void:
 		# 精英小队只服务 Boss 战开关：平时不摆在势力列表里，避免和普通清剿混淆。
 		if fid == "boss_squad" and not GameState.boss_wars:
 			continue
+		# 终局专属势力（暗影全阵容）永远不进部署台名单。
+		if bool(f.get("hidden_in_deploy", false)):
+			continue
 		var button := Button.new()
 		# 只显示势力名：战术点/编制是内部平衡数据，摆在部署台上既难读又像任务说明。
 		button.text = String(f.get("label", fid))
@@ -1291,7 +1397,7 @@ func _slot_card(slot_key: String) -> Control:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
 	if def != null:
-		top.add_child(_card_label("整备 ¥%s" % _money(GameState.weapon_deploy_fee(def.id)),
+		top.add_child(_card_label("整备 $%s" % _money(GameState.weapon_deploy_fee(def.id)),
 			12, TacticalUIScript.ACCENT))
 
 	var bottom := _row()
@@ -1458,7 +1564,7 @@ func _weapon_card(def: WeaponDef, slot_key: String, selected: bool) -> Control:
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(name_label)
 	# 右侧的状态：能带 → 整备费；不能带 → 差哪一步。不写价格，免得看成"现在能买"。
-	var tag_text := "¥%s" % _money(GameState.weapon_deploy_fee(def.id))
+	var tag_text := "$%s" % _money(GameState.weapon_deploy_fee(def.id))
 	var tag_color := TacticalUIScript.ACCENT
 	if not bool(gate["ok"]):
 		tag_text = "需解锁"
@@ -1481,7 +1587,7 @@ func _weapon_card(def: WeaponDef, slot_key: String, selected: bool) -> Control:
 		button.pressed.connect(_on_weapon.bind(slot_key, def.id))
 	else:
 		button.disabled = true
-		button.tooltip_text = "先解锁再买断，才能带上场"
+		button.tooltip_text = "未解锁 / 未买断"
 	return button
 
 
@@ -1560,7 +1666,7 @@ func _detail_header(def: WeaponDef, slot_key: String) -> Control:
 	var name_label := _card_label(def.display_name, 22, TacticalUIScript.TEXT_PRIMARY, true)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
-	row.add_child(_card_label("整备 ¥%s" % _money(GameState.weapon_deploy_fee(def.id)),
+	row.add_child(_card_label("整备 $%s" % _money(GameState.weapon_deploy_fee(def.id)),
 		14, TacticalUIScript.ACCENT))
 	var remove := _chip("移除", false, _on_weapon.bind(slot_key, ""), 52)
 	remove.add_theme_font_size_override("font_size", 11)
@@ -1770,7 +1876,7 @@ func _attach_block(parent: VBoxContainer, slot_key: String, def: WeaponDef,
 				button.text += "　需解锁"
 			else:
 				# 付款统一走「购买」页：这里只标出没买断，不提供成交入口。
-				button.text += "　¥%s" % _money(int(attach.get("price", 0)))
+				button.text += "　$%s" % _money(int(attach.get("price", 0)))
 			button.disabled = true
 		option_flow.add_child(button)
 	if shown == 0:
@@ -1916,7 +2022,7 @@ func _build_armor_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n最多 %d 块　整备 ¥%d" % [
+		button.text = "%s%s\n最多 %d 块　整备 $%d" % [
 			String(carrier.get("name", id)), suffix, plate_count,
 			GameState.gear_deploy_fee(price)]
 		button.disabled = not available
@@ -1965,7 +2071,7 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 			var hp_cap := int(round(Items.plate_max_hp(mid, lv)))
 			# 四个数字 + 名字挤在一行必然被截断。拆成两行：第一行是型号，
 			# 第二行是挡弹/耐久/整备费，锁定状态接在第二行末尾。
-			button.text = "%s %s%s\n挡 %d%%　耐 %d　整备 ¥%d" % [
+			button.text = "%s %s%s\n挡 %d%%　耐 %d　整备 $%d" % [
 				String(material.get("name", mid)), String(level_def.get("name", lv)),
 				suffix, block_pct, hp_cap, fee]
 			button.disabled = not available
@@ -2000,10 +2106,10 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 		"走路 ×%.2f ｜ 冲刺 ×%.2f ｜ 体力上限 ×%.2f" % [
 			lo.armor_penalty(), lo.sprint_penalty(), lo.stamina_cap_mult()]))
 	parent.add_child(_small_label(
-		"冲刺体力消耗 ×%.2f ｜ 站定回复 ×%.2f ｜ 负重走路 -%.1f/秒" % [
+		"冲刺体力消耗 ×%.2f ｜ 体力回复 ×%.2f ｜ 负重走路 -%.1f/秒" % [
 			lo.stamina_drain_mult(), lo.stamina_regen_mult(), lo.walk_drain_per_sec()]))
 	parent.add_child(_small_label("人机功效 ×%.2f" % lo.ergo_mult()))
-	parent.add_child(_small_label("插板整备费 ¥%d" % total_fee))
+	parent.add_child(_small_label("插板整备费 $%d" % total_fee))
 
 
 ## 单个部位的配置行：名称、数量/容量、增减按钮、防护与耐久。
@@ -2114,7 +2220,7 @@ func _build_helmet_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n防护 %d%%　整备 ¥%d" % [
+		button.text = "%s%s\n防护 %d%%　整备 $%d" % [
 			String(helmet.get("name", id)), suffix, int(round(block * 100.0)),
 			GameState.gear_deploy_fee(price)]
 		button.disabled = not available
@@ -2148,7 +2254,7 @@ func _build_mask_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n挡脸 %d%%　整备 ¥%d" % [
+		button.text = "%s%s\n挡脸 %d%%　整备 $%d" % [
 			String(mask.get("name", id)), suffix, int(round(block * 100.0)),
 			GameState.gear_deploy_fee(price)]
 		button.disabled = not available
@@ -2182,7 +2288,7 @@ func _build_headset_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n耳鸣 %d%%　整备 ¥%d" % [
+		button.text = "%s%s\n耳鸣 %d%%　整备 $%d" % [
 			String(headset.get("name", id)), suffix, int(round(mult * 100.0)),
 			GameState.gear_deploy_fee(price)]
 		button.disabled = not available
@@ -2201,10 +2307,21 @@ func _build_rig_section(parent: VBoxContainer) -> void:
 	for rig: Dictionary in Items.rigs():
 		var id := String(rig.get("id", ""))
 		var mag_slots := int(rig.get("max_magazines", 2))
+		var gate := GameState.tree_gate("rig", id)
+		var owned := GameState.gear_owned(id)
+		var available := bool(gate["ok"]) and owned
+		var suffix := ""
+		if not bool(gate["ok"]):
+			suffix = "　需解锁"
+		elif not owned:
+			suffix = "　未购买"
+		var price := int(rig.get("price", 0))
+		var price_text := "" if price <= 0 else "　整备 $%d" % GameState.gear_deploy_fee(price)
 		var button := Button.new()
-		button.custom_minimum_size = Vector2(210, 26)
+		button.custom_minimum_size = Vector2(210, 40)
 		button.add_theme_font_size_override("font_size", 12)
-		button.text = "%s (%d 弹夹)" % [String(rig.get("name", id)), mag_slots]
+		button.text = "%s%s\n%d 弹夹%s" % [String(rig.get("name", id)), suffix, mag_slots, price_text]
+		button.disabled = not available
 		button.modulate = Color(1, 1, 1) if id == current else Color(0.62, 0.62, 0.62)
 		button.pressed.connect(_on_rig.bind(id))
 		row.add_child(button)
@@ -2223,7 +2340,7 @@ func _build_throwable_section(parent: VBoxContainer) -> void:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 8)
 		var state_text := "" if available else "　未购买"
-		var label := _small_label("%s ×%d　¥%d/枚%s" % [
+		var label := _small_label("%s ×%d　$%d/枚%s" % [
 			String(GameState.THROWABLE_NAMES.get(id, id)), count,
 			GameState.throwable_price_of(id), state_text])
 		label.custom_minimum_size = Vector2(300, 0)
@@ -2343,13 +2460,13 @@ func _gear_pick_button(entry: Dictionary, kind: String) -> Button:
 		if not unlocked:
 			state_text = "需解锁"
 		elif not owned:
-			state_text = "¥%s 可购买" % _money(GameState.gear_price(id))
+			state_text = "$%s 可购买" % _money(GameState.gear_price(id))
 		elif carried:
 			state_text = "已佩戴"
 		else:
 			state_text = ""
 	elif not unlocked or not owned:
-		state_text = "需解锁" if not unlocked else "¥%s 可购买" % _money(GameState.gear_price(id))
+		state_text = "需解锁" if not unlocked else "$%s 可购买" % _money(GameState.gear_price(id))
 	elif not GameState.carried_deployables.has(id):
 		state_text = "不带"
 	else:
@@ -2381,8 +2498,12 @@ func _on_gear_pick(kind: String, id: String) -> void:
 		_rebuild_content()
 		return
 	if not GameState.gear_owned(id):
+		if _armory_mode:
+			_gear_hint = "未拥有：%s" % item_name
+			_rebuild_content()
+			return
 		if not GameState.buy_gear(id):
-			_gear_hint = "资金不足：%s ¥%s" % [item_name, _money(GameState.gear_price(id))]
+			_gear_hint = "资金不足：%s $%s" % [item_name, _money(GameState.gear_price(id))]
 			_rebuild_content()
 			return
 		GameState.sync_carried_gear()
@@ -2435,7 +2556,7 @@ func _build_optics_carry_section(parent: VBoxContainer) -> void:
 	if shown > 0:
 		parent.add_child(grid)
 		# 备用瞄具不再白带：每件按标价一成收整备费。
-		parent.add_child(_small_label("备用瞄具整备费 ¥%d" % GameState.carried_optic_deploy_fee()))
+		parent.add_child(_small_label("备用瞄具整备费 $%d" % GameState.carried_optic_deploy_fee()))
 
 
 func _on_toggle_carried_optic(aid: String) -> void:
@@ -2463,7 +2584,7 @@ func _build_medical_section(parent: VBoxContainer) -> void:
 			state_text = "　未购买"
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 8)
-		var label := _small_label("%s ×%d　¥%d/个%s" % [
+		var label := _small_label("%s ×%d　$%d/个%s" % [
 			String(Items.consumable(id).get("name", id)), count,
 			GameState.medical_price_of(id), state_text])
 		label.custom_minimum_size = Vector2(300, 0)
@@ -2533,7 +2654,7 @@ func _build_support_marker_section(parent: VBoxContainer) -> void:
 		# 已买断但升级树没点（老存档）同样算未解锁——不然又能白拿。
 		var state_text := "可携带" if ready else "需解锁"
 		if not ready and bool(gate["ok"]) and not owned:
-			state_text = "¥%s 未购买" % _money(price)
+			state_text = "$%s 未购买" % _money(price)
 		button.text = "%s　%s" % [GameState.support_name(id), state_text]
 		button.disabled = true
 		row.add_child(button)
@@ -2589,29 +2710,6 @@ func _on_support_step(id: String, delta: int) -> void:
 		_rebuild_content()
 
 
-## 共用携带数 +/-：只往已买断的弹种上铺，免得共用计数把没买的标记弹也算进背包。
-func _on_support_carry(delta: int) -> void:
-	var limit := GameState.support_carry_limit()
-	var next := GameState.support_carry_total() + delta
-	if next < 0 or next > limit:
-		Sfx.play("switch", -18.0, 0.8)
-		return
-	var pool: Array[String] = []
-	for raw_id in GameState.SUPPORT_MARKER_IDS:
-		var id := String(raw_id)
-		if GameState.support_available(id):
-			pool.append(id)
-	GameState.support_carry_by_type.clear()
-	var index := 0
-	while next > 0 and not pool.is_empty():
-		var id := pool[index % pool.size()]
-		GameState.support_carry_by_type[id] = GameState.support_carry_count(id) + 1
-		next -= 1
-		index += 1
-	Sfx.play("switch", -12.0, 0.9)
-	_rebuild_content()
-
-
 ## 光学设备：买断解锁，但一局只能佩戴一件（一种夜视或热成像）。
 ## 点未拥有的条目先购买再佩戴；点已拥有但未佩戴的条目直接换上。
 func _build_device_section(parent: VBoxContainer) -> void:
@@ -2630,7 +2728,7 @@ func _build_device_section(parent: VBoxContainer) -> void:
 		button.add_theme_font_size_override("font_size", 12)
 		var state_text := "已佩戴" if equipped else ("佩戴" if owned \
 			else ("需解锁" if not bool(gate["ok"]) \
-				else "¥%s 未购买" % _money(GameState.device_price(id))))
+				else "$%s 未购买" % _money(GameState.device_price(id))))
 		button.text = "%s　%s" % [GameState.device_name(id), state_text]
 		button.disabled = equipped or not owned
 		# 光学设备不做"选中反色"：它们不是二选一的选项按钮组，
@@ -2656,6 +2754,90 @@ func _on_select_device(id: String) -> void:
 	_rebuild_content()
 
 
+## 记录子页：哪件东西什么时候买过、单价多少。价格变动一节只列真变过的商品。
+func _build_ledger_section(parent: VBoxContainer) -> void:
+	var buys: Array = ShopLedgerScript.recent_buys(60)
+	parent.add_child(_section_label("支出总计"))
+	parent.add_child(_small_label("累计 $%d　·　最近 %d 笔成交" % [
+		ShopLedgerScript.total_spent(), buys.size()]))
+
+	var changed: Array = _ledger_changed_prices()
+	parent.add_child(_section_label("单价变动"))
+	if changed.is_empty():
+		parent.add_child(_small_label("没有变过价的东西。"))
+	else:
+		for row: Dictionary in changed:
+			parent.add_child(_small_label("%s　%s → %s　共 %d 笔" % [
+				String(row["name"]), _ledger_money(int(row["prev"])), _ledger_money(int(row["now"])),
+				int(row["count"])]))
+
+	parent.add_child(_section_label("最近补货"))
+	if buys.is_empty():
+		parent.add_child(_small_label("还没有成交记录。"))
+		return
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 3)
+	for head: String in ["时间", "名称", "件数", "单价", "合计"]:
+		grid.add_child(_ledger_cell(head, 13, true))
+	for raw: Variant in buys:
+		var row: Dictionary = raw
+		grid.add_child(_ledger_cell(_ledger_time(int(row.get("ts", 0))), 12, false))
+		grid.add_child(_ledger_cell(String(row.get("name", row.get("id", ""))), 12, false))
+		grid.add_child(_ledger_cell("×%d" % int(row.get("qty", 1)), 12, false))
+		grid.add_child(_ledger_cell(_ledger_money(int(row.get("unit", 0))), 12, false))
+		grid.add_child(_ledger_cell(_ledger_money(int(row.get("total", 0))), 12, false))
+	parent.add_child(grid)
+
+
+func _ledger_cell(text: String, size: int, head: bool) -> Label:
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.add_theme_font_size_override("font_size", size)
+	lbl.add_theme_color_override("font_color",
+			Color(0.62, 0.66, 0.7) if head else Color(0.86, 0.88, 0.9))
+	return lbl
+
+
+func _ledger_money(value: int) -> String:
+	return "$%s" % String.num(value, 0)
+
+
+## 时间戳只显示月/日 时:分，账本不关心秒。
+func _ledger_time(ts: int) -> String:
+	if ts <= 0:
+		return "—"
+	var d := Time.get_datetime_dict_from_unix_time(ts)
+	return "%02d/%02d %02d:%02d" % [int(d["month"]), int(d["day"]), int(d["hour"]), int(d["minute"])]
+
+
+## 同一件东西买过两种及以上单价才算变过价，取最近一笔为现价。
+func _ledger_changed_prices() -> Array:
+	var names: Dictionary = {}
+	var order: Array = []
+	for raw: Variant in ShopLedgerScript.recent_buys(200):
+		var row: Dictionary = raw
+		var key := "%s:%s" % [String(row.get("kind", "")), String(row.get("id", ""))]
+		if not names.has(key):
+			names[key] = {"name": String(row.get("name", "")), "prices": []}
+			order.append(key)
+		var slot: Dictionary = names[key]
+		var unit := int(row.get("unit", 0))
+		var seen: Array = slot["prices"]
+		if not unit in seen:
+			seen.append(unit)
+	var out: Array = []
+	for key: String in order:
+		var slot: Dictionary = names[key]
+		var prices: Array = slot["prices"]
+		if prices.size() < 2:
+			continue
+		out.append({"name": slot["name"], "prev": int(prices[prices.size() - 2]),
+			"now": int(prices[prices.size() - 1]), "count": prices.size()})
+	return out
+
+
 ## 购买页：所有买断商品集中在这里，成交前必须过确认弹窗。
 ## 装备页与武器页只负责「装配」，不承担付款，避免误触直接扣钱。
 ## 购买页按二级菜单分组：一次只列出「光学设备 / 支援标记弹 / 武器配件」其中一类，
@@ -2665,6 +2847,8 @@ func _build_purchase_tab(parent: VBoxContainer, group := "devices") -> void:
 		parent.add_child(_small_label(_purchase_hint))
 
 	match group:
+		"ledger":
+			_build_ledger_section(parent)
 		"weapons":
 			parent.add_child(_section_label("主武器"))
 			_add_weapon_purchase_grid(parent, "large")
@@ -2678,7 +2862,7 @@ func _build_purchase_tab(parent: VBoxContainer, group := "devices") -> void:
 			for id: String in GameState.MEDICAL_IDS:
 				var mgate := GameState.tree_gate("consumable", id)
 				med_grid.add_child(_purchase_row(
-					"%s（单件 ¥%d）" % [String(Items.consumable(id).get("name", id)),
+					"%s（单件 $%d）" % [String(Items.consumable(id).get("name", id)),
 						GameState.medical_price_of(id)],
 					GameState.medical_price_of(id), GameState.medical_owned(id),
 					_purchase_medical.bind(id), bool(mgate["ok"]), String(mgate["text"])))
@@ -2716,6 +2900,8 @@ func _build_purchase_tab(parent: VBoxContainer, group := "devices") -> void:
 			_gear_purchase_grid(parent, _gear_ids_of("mask"))
 			parent.add_child(_section_label("战术耳机"))
 			_gear_purchase_grid(parent, _gear_ids_of("headset"))
+			parent.add_child(_section_label("胸挂"))
+			_gear_purchase_grid(parent, _gear_ids_of("rig"))
 		"attachments":
 			parent.add_child(_section_label("武器配件"))
 			for slot: String in Items.SLOTS:
@@ -2784,7 +2970,7 @@ func _purchase_row(item_name: String, price: int, owned: bool, action: Callable,
 	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	name_label.add_theme_font_size_override("font_size", 14)
 	row.add_child(name_label)
-	var price_label := _small_label("¥%s" % _money(price))
+	var price_label := _small_label("$%s" % _money(price))
 	price_label.custom_minimum_size = Vector2(96, 26)
 	row.add_child(price_label)
 	var buy := Button.new()
@@ -2873,8 +3059,10 @@ func _purchase_gear(id: String) -> void:
 ## 确认弹窗：整层拦截点击，取消/确认都可以退出；资金不足时直接给提示，不弹窗。
 func _ask_purchase(category: String, id: String, item_name: String, price: int) -> void:
 	_purchase_hint = ""
+	if _armory_mode:
+		return
 	if GameState.economy_enabled and not GameState.can_afford(price):
-		_purchase_hint = "资金不足：%s 需要 ¥%s，当前 ¥%s" % [
+		_purchase_hint = "资金不足：%s 需要 $%s，当前 $%s" % [
 			item_name, _money(price), _money(GameState.credits)]
 		_rebuild_content()
 		return
@@ -2908,11 +3096,11 @@ func _ask_purchase(category: String, id: String, item_name: String, price: int) 
 
 	box.add_child(_section_label("确认购买"))
 	var words := Label.new()
-	words.text = "花费 ¥%s 购买「%s」？" % [_money(price), item_name]
+	words.text = "花费 $%s 购买「%s」？" % [_money(price), item_name]
 	words.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	words.add_theme_font_size_override("font_size", 15)
 	box.add_child(words)
-	box.add_child(_small_label("当前资金 ¥%s　→　购买后 ¥%s" % [
+	box.add_child(_small_label("当前资金 $%s　→　购买后 $%s" % [
 		_money(GameState.credits), _money(GameState.credits - price)]))
 
 	var buttons := HBoxContainer.new()
@@ -2951,7 +3139,7 @@ func _confirm_purchase(category: String, id: String, item_name: String, price: i
 		"gear":
 			ok = GameState.buy_gear(id)
 	if ok:
-		_purchase_hint = "已购买 %s（¥%s）" % [item_name, _money(price)]
+		_purchase_hint = "已购买 %s（$%s）" % [item_name, _money(price)]
 		Sfx.play("switch", -8.0, 1.1)
 	else:
 		_purchase_hint = "购买失败：资金不足（%s）" % item_name
@@ -3278,23 +3466,9 @@ func _on_delete_preset(preset_name: String) -> void:
 	_rebuild_content()
 
 
-## 头盔覆盖部位的展示文本（用 Loadout.HELMET_LABELS，如 top → 顶部）。
-func _helmet_parts_text(raw_parts: Variant) -> String:
-	if typeof(raw_parts) != TYPE_ARRAY:
-		return "无"
-	var parts: Array = raw_parts
-	if parts.is_empty():
-		return "无"
-	var labels: PackedStringArray = PackedStringArray()
-	for raw_part in parts:
-		var part := String(raw_part)
-		labels.append(String(Loadout.HELMET_LABELS.get(part, part)))
-	return "、".join(labels)
-
-
 ## ================================================================ 右侧当前配装总览
 ## 常驻在所有分页右侧：任何时候都能看见"这一趟带什么、花多少钱"。
-## 之前只有底部一行"本次整备费 ¥1,210"，玩家完全看不出钱花在哪、
+## 之前只有底部一行"本次整备费 $1,210"，玩家完全看不出钱花在哪、
 ## 也记不住三把枪各装了什么镜、带了几个弹匣。
 
 ## 重建右侧总览。任何会改动配装的操作都会调 _rebuild_content()，
@@ -3364,11 +3538,60 @@ func _rebuild_summary() -> void:
 			if amount <= 0:
 				continue
 			_summary_box.add_child(_summary_kv(String(COST_LABELS.get(key, key)),
-				"¥%s" % _money(amount)))
-		_summary_box.add_child(_summary_total("合计", "¥%s" % _money(total)))
+				"$%s" % _money(amount)))
+		# 生涯局的押金不在整备费分项里，但确实要一起从现金扣走。
+		var deposit := GameState.career_deposit_due()
+		if deposit > 0:
+			_summary_box.add_child(_summary_kv("押金（退还）", "$%s" % _money(deposit)))
+		# 生效保单的保费也在同一刻扣走，合计必须含它，否则显示比实扣少一截。
+		var premium := GameState.insurance_premium()
+		if premium > 0:
+			_summary_box.add_child(_summary_kv("保费", "$%s" % _money(premium)))
+		_summary_box.add_child(_summary_total("合计", "$%s" % _money(total + deposit + premium)))
+
+	# 保险：与整备费一起在部署时扣，所以放在花费同一栏里，看得见总数。
+	if GameState.economy_enabled and not GameState.infinite_funds:
+		_summary_box.add_child(_summary_heading("保险"))
+		_summary_box.add_child(_insurance_table())
 
 	if _summary_scroll != null:
 		_summary_scroll.set_deferred("scroll_vertical", prev_scroll)
+
+
+## 保险选择：一张保单一行，点一下买这一局的，再点一次取消。
+## 每局最多两张，上限由 GameState.insurance_toggle 兜底。
+func _insurance_table() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	var quote := GameState.insurance_quote()
+	if not bool(quote.get("unlocked", false)):
+		box.add_child(_summary_kv("未开放", "打完第 10 张合同后出现"))
+		return box
+	for raw in quote.get("items", []):
+		var item: Dictionary = raw
+		var id := String(item.get("id", ""))
+		var btn := Button.new()
+		btn.text = "%s $%s" % [String(item.get("name", id)),
+			_money(int(item.get("premium", 0)))]
+		btn.toggle_mode = true
+		btn.button_pressed = bool(item.get("selected", false))
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.tooltip_text = String(item.get("detail", ""))
+		TacticalUIScript.style_choice_button(btn, btn.button_pressed)
+		btn.pressed.connect(_on_insurance_toggle.bind(id))
+		box.add_child(btn)
+	box.add_child(_summary_kv("已选", "%d / %d" % [
+		GameState.insurance_ids.size(), int(quote.get("max", 2))]))
+	box.add_child(_summary_kv("保费", "$%s" % _money(int(quote.get("total", 0)))))
+	if int(quote.get("streak", 0)) > 0:
+		box.add_child(_summary_kv("无理赔", "×%.2f" % float(quote.get("streak_mult", 1.0))))
+	return box
+
+
+func _on_insurance_toggle(id: String) -> void:
+	GameState.insurance_toggle(id)
+	_rebuild_summary()
+	_update_credits()
 
 
 ## 总览里的小标题：比正文亮一号，带一条细分隔线。
@@ -3555,7 +3778,7 @@ func _polish_choice_groups(node: Node) -> void:
 		TacticalUIScript.style_choice_button(b, false)
 
 
-## 金额统一千分位，避免 ¥18000 和 ¥900 在列表里对不齐。
+## 金额统一千分位，避免 $18000 和 $900 在列表里对不齐。
 func _money(value: int) -> String:
 	var digits := str(absi(value))
 	var out := ""
@@ -3865,22 +4088,6 @@ func _on_carrier(id: String) -> void:
 	_rebuild_content()
 
 
-func _on_plate_material(id: String) -> void:
-	var lo := GameState.player_loadout
-	if not GameState.gear_available(GameState.plate_gear_id(id, lo.plate_level)):
-		return
-	GameState.set_plate_material(id)
-	_rebuild_content()
-
-
-func _on_plate_level(level: int) -> void:
-	var lo := GameState.player_loadout
-	if not GameState.gear_available(GameState.plate_gear_id(lo.plate_material, level)):
-		return
-	GameState.set_plate_level(level)
-	_rebuild_content()
-
-
 ## 选一块插板型号：材质与等级一起定，买断按这一块算。
 func _on_plate_combo(material_id: String, level: int) -> void:
 	if not GameState.gear_available(GameState.plate_gear_id(material_id, level)):
@@ -3888,11 +4095,6 @@ func _on_plate_combo(material_id: String, level: int) -> void:
 	GameState.set_plate_material(material_id)
 	GameState.set_plate_level(level)
 	Sfx.play("switch", -12.0, 0.95)
-	_rebuild_content()
-
-
-func _on_plate_part(part: String) -> void:
-	GameState.toggle_plate_part(part)
 	_rebuild_content()
 
 
@@ -3948,6 +4150,8 @@ func _on_headset(id: String) -> void:
 
 
 func _on_rig(id: String) -> void:
+	if not GameState.gear_available(id):
+		return
 	GameState.set_rig(id)
 	# 换小胸挂后，原来的弹匣数和投掷物可能装不下，自动裁剪到新上限。
 	_clamp_magazines_to_rig()
@@ -4052,6 +4256,15 @@ func _update_credits() -> void:
 	if _credits_label == null:
 		return
 	_recompute_ammo_weight()
+	# 军火库只改配装、不部署：不显示整备费，底部按钮永远可点。
+	if _armory_mode:
+		_credits_label.text = "资金 $%s" % _money(GameState.credits)
+		if _deploy_button != null:
+			_deploy_button.disabled = false
+			_deploy_button.text = "完成"
+		if _deploy_hint != null:
+			_deploy_hint.visible = false
+		return
 	# PVP/死亡竞赛无限资金：不再因为余额卡住部署。
 	if GameState.infinite_funds:
 		_credits_label.text = "资金无限"
@@ -4062,21 +4275,32 @@ func _update_credits() -> void:
 			_deploy_hint.visible = false
 		return
 	var cost := GameState.deployment_cost()
+	var premium := GameState.insurance_premium()
+	# 押金出击时一起扣，按钮的可负担判断必须含它，否则按钮亮着、点下去再被拒。
+	var deposit := GameState.career_deposit_due()
+	var total := cost + premium + deposit
 	if GameState.economy_enabled:
-		_credits_label.text = "资金 ¥%s　｜　本次整备费 ¥%s" % [
-			_money(GameState.credits), _money(cost)]
+		if deposit > 0:
+			_credits_label.text = "资金 $%s　｜　本次整备费 $%s　｜　保费 $%s　｜　押金 $%s" % [
+				_money(GameState.credits), _money(cost), _money(premium), _money(deposit)]
+		elif premium > 0:
+			_credits_label.text = "资金 $%s　｜　本次整备费 $%s　｜　保费 $%s" % [
+				_money(GameState.credits), _money(cost), _money(premium)]
+		else:
+			_credits_label.text = "资金 $%s　｜　本次整备费 $%s" % [
+				_money(GameState.credits), _money(cost)]
 	else:
-		_credits_label.text = "资金 ¥%s" % _money(GameState.credits)
+		_credits_label.text = "资金 $%s" % _money(GameState.credits)
 
-	var affordable := GameState.can_afford(cost)
+	var affordable := GameState.can_afford(total)
 	if _deploy_button != null:
 		_deploy_button.disabled = not affordable
-		_deploy_button.text = "部署　¥%s" % _money(cost) if GameState.economy_enabled else "部署"
+		_deploy_button.text = "部署　$%s" % _money(total) if GameState.economy_enabled else "部署"
 	if _deploy_hint != null:
 		_deploy_hint.visible = not affordable
 		if not affordable:
-			_deploy_hint.text = "资金不足：需要 ¥%s，当前 ¥%s" % [
-				_money(cost), _money(GameState.credits)]
+			_deploy_hint.text = "资金不足：需要 $%s，当前 $%s" % [
+				_money(total), _money(GameState.credits)]
 
 
 func _on_faction(id: String) -> void:
@@ -4178,18 +4402,6 @@ func _build_campaign_brief(root: Control) -> void:
 	_campaign_row(box, "配装", GameState.campaign.loadout_text())
 	_campaign_row(box, "医疗", _campaign_medical_text(ch))
 	_campaign_row(box, "投掷物", _campaign_throwable_text(ch))
-
-	var tip_title := Label.new()
-	tip_title.text = "本章教学"
-	tip_title.add_theme_font_size_override("font_size", 17)
-	box.add_child(tip_title)
-	for raw in ch.get("tips", []):
-		var tip: Dictionary = raw
-		var lbl := Label.new()
-		lbl.text = "· " + String(tip.get("text", ""))
-		lbl.add_theme_font_size_override("font_size", 14)
-		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		box.add_child(lbl)
 
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -4329,10 +4541,11 @@ func _deploy() -> bool:
 	# 否则"没出动却动了背包"。
 	var inventory_before := GameState.inventory.duplicate(true)
 	GameState.sync_carried_gear()
-	var cost := GameState.deployment_cost()
+	# 生涯局要连押金一起付得起才算过：押金出击时实扣，成功退回。
+	var cost := GameState.deploy_total_cost() + GameState.career_deposit_due()
 	# 买不起就不应用任何装备；否则部署完再扣费失败，玩家会白拿一套。
 	# 死亡竞赛免部署费，跳过余额检查。
-	if not GameState.infinite_funds and not GameState.can_afford(cost):
+	if not GameState.career_resuming and not GameState.infinite_funds and not GameState.can_afford(cost):
 		_update_credits()
 		GameState.inventory = inventory_before
 		return false

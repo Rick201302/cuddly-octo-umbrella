@@ -85,12 +85,6 @@ static func world_of_span(layout: Dictionary, gx: int, gz: int, fp: Vector2i) ->
 		(float(gz) + float(fp.y) * 0.5) * cell)
 
 
-static func cell_at(layout: Dictionary, pos: Vector3) -> Vector2i:
-	var o := origin_of(layout)
-	var cell := cell_of(layout)
-	return Vector2i(int(floor((pos.x - o.x) / cell)), int(floor((pos.z - o.z) / cell)))
-
-
 ## 地图边界（世界 XZ 矩形）。
 static func bounds_of(layout: Dictionary) -> Rect2:
 	var o := origin_of(layout)

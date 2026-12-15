@@ -101,11 +101,6 @@ func set_progress(ratio: float, text: String) -> void:
 		_status.text = text
 
 
-func set_hint(text: String) -> void:
-	if _hint != null:
-		_hint.text = text
-
-
 ## 收尾：先让「就绪」露一下脸，再淡出释放。
 func finish() -> void:
 	if _bar == null:

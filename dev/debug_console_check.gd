@@ -46,15 +46,15 @@ func _ready() -> void:
 	console._execute("money 7777")
 	_check("money 生效", GameState.credits == 7777)
 
-	# 4) 新作弊：给物品/技能点/传送。
+	# 4) 新作弊：给物品/美金/传送。
 	var before := GameState.item_count("medkit")
 	console._execute("give medkit 2")
 	_check("give 加物品", GameState.item_count("medkit") == before + 2)
 	console._execute("give not_an_item")
 	_check("give 拒绝未知 id", _last_has(console, "没有这个物品"))
-	var points_before: int = GameState.profile.points
+	var credits_before: int = GameState.credits
 	console._execute("points 3")
-	_check("points 加技能点", GameState.profile.points == points_before + 3)
+	_check("points 加美金", GameState.credits == credits_before + 4500)
 	console._execute("tp 10 -20")
 	var player := main.get_node_or_null("Player")
 	_check("tp 传送到坐标", player != null and absf(player.global_position.x - 10.0) < 0.6)

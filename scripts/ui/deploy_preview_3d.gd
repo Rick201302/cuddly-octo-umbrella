@@ -87,18 +87,6 @@ func poll() -> Dictionary:
 	return check
 
 
-## 当前这次放置能不能放（不看 id，只看结论）。
-func is_placeable() -> bool:
-	return bool(check.get("ok", false))
-
-
-## 最近一次失败的 reason（成功时是空串）。
-func last_reason() -> String:
-	if bool(check.get("ok", false)):
-		return ""
-	return String(check.get("reason", ""))
-
-
 # ================================================================ 幽灵网格
 
 func _update_ghost(ok: bool) -> void:

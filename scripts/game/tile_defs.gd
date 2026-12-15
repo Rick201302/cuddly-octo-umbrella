@@ -253,9 +253,5 @@ static func can_rotate(id: String) -> bool:
 	return bool(TILES.get(id, {}).get("rot90", false))
 
 
-static func is_cover(id: String) -> bool:
-	return bool(TILES.get(id, {}).get("cover", false))
-
-
 static func is_building(id: String) -> bool:
 	return bool(TILES.get(id, {}).get("building", false))

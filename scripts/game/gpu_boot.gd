@@ -49,6 +49,14 @@ func _detect() -> void:
 	if GameState.gpu_software:
 		push_warning("GPU: 检测到软件渲染器（%s），高级光影会严重掉帧。" % adapter)
 		print("GPU: 软件渲染！请安装显卡驱动，或在设置里指定独立显卡后重启。")
+		# 默认画质是"视觉优先"，软件光栅扛不住：这里是唯一一处就地降级，
+		# 且只改运行期内存值、不写 settings.cfg——换好显卡后不用再去设置里改回来。
+		GameState.quality_level = 0
+		GameState.shadow_quality = 0
+		GameState.gi_mode = 0
+		GameState.fog_quality = 0
+		GameState.aa_mode = 0
+		GameState.gpu_accel = false
 
 
 func _is_software(adapter: String) -> bool:

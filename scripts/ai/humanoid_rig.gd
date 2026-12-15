@@ -124,10 +124,6 @@ func attach_foot(bone: String, node: Node3D) -> void:
 	_feet[bone] = node
 
 
-func has_bone(bone: String) -> bool:
-	return _idx.has(bone)
-
-
 ## 当前腿姿态下，踝关节相对髋抬高了多少（骨骼局部单位，未乘角色缩放）。
 ##
 ## 为什么不在调用方用公式算：蹲姿角度会和走路摆动（swing/knee）叠加，
@@ -181,28 +177,10 @@ func set_crouch(theta: float) -> void:
 
 
 ## 身体前倾/侧倾（冲刺、受击、探头）。角度很小，肉眼只当姿态变化。
+## 保留这个入口给老调用方（remote_player.gd 也在用）；实现已统一到 set_spine，
+## 否则两处各写一次 spine，后写的会把先写的覆盖掉。
 func set_lean(pitch: float, roll: float) -> void:
-	if skeleton == null:
-		return
-	if _idx.has("spine"):
-		skeleton.set_bone_pose_rotation(int(_idx["spine"]),
-			Quaternion(Vector3.RIGHT, pitch) * Quaternion(Vector3.BACK, roll))
-	# 头反向补偿一半，避免整个人像在点头。
-	if _idx.has("head"):
-		skeleton.set_bone_pose_rotation(int(_idx["head"]),
-			Quaternion(Vector3.RIGHT, -pitch * 0.5) * Quaternion(Vector3.BACK, -roll * 0.5))
-
-
-## 大腿额外抬起的角度（替身同步蹲姿时用，叠加在走路摆动之上）。
-func add_thigh_lift(angle: float) -> void:
-	if skeleton == null:
-		return
-	for bone: String in ["thigh_l", "thigh_r"]:
-		if not _idx.has(bone):
-			continue
-		var idx := int(_idx[bone])
-		var cur := skeleton.get_bone_pose_rotation(idx)
-		skeleton.set_bone_pose_rotation(idx, cur * Quaternion(Vector3.RIGHT, angle))
+	set_spine(pitch, roll)
 
 
 ## 腿部姿态的唯一写入点：走路摆动和蹲姿在这里合成，不会有两个函数抢同一根骨。
@@ -240,3 +218,153 @@ func _set_pelvis_offset(offset: Vector3) -> void:
 		return
 	var rest := Transform3D(Basis(), Vector3(0.0, 0.95, 0.0))
 	skeleton.set_bone_pose_position(int(_idx["pelvis"]), rest.origin + offset)
+
+## —— 动画层接口（humanoid_motion.gd 用）—————————————————————————————
+## 上面那些函数是「自己算角度自己写」，下面这些是「别人算好角度我照着写」。
+## 统一由 _apply_spine / _apply_head / _set_pelvis_offset 三个单写点落地，
+## 避免多个入口抢同一根骨——谁最后写谁赢的话，姿态会随调用顺序乱跳。
+
+## 头骨静止高度（骨架局部，米）：眼睛/观察点都相对它算 pitch。
+const HEAD_REST_Y := 1.56
+## 头的偏航/俯仰限幅（弧度，约 ±66° / ±34°）。真人回头上限也就这个量级，
+## 再大脖子会拧成橡皮人，而且头是上了骨的 Mesh，超限会明显穿模。
+const HEAD_YAW_MAX := 1.15
+const HEAD_PITCH_MAX := 0.6
+## 头追踪目标的跟随速度（1/秒）。帧率无关：k = 1 - exp(-ω·dt)。
+const HEAD_TRACK_OMEGA := 14.0
+
+## 换弹时躯干下沉/侧转的满量（w=1 时叠加到 spine 上，弧度）。
+const RELOAD_PITCH := -0.14
+const RELOAD_ROLL := 0.09
+
+## 倒地姿态（t=1 时）：骨盆下沉量（米）、前倾、侧翻、大腿前摆、膝后折，
+## 以及躯干/头再往前垂多少。这组数配合起来是「膝盖先软、再侧倒」的跪倒，
+## 不是原地瞬移 90°。
+const DEATH_HIP_DROP := 0.42
+const DEATH_HIP_FWD := 0.05
+const DEATH_PELVIS_PITCH := -0.30
+const DEATH_PELVIS_ROLL := 0.42
+const DEATH_THIGH := 1.15
+const DEATH_KNEE := 2.1
+const DEATH_SPINE_PITCH := -0.35
+const DEATH_HEAD_PITCH := -0.35
+
+## 当前躯干三轴（弧度，符号见 set_spine）与换弹/死亡权重。
+var _spine_pitch := 0.0
+var _spine_roll := 0.0
+var _spine_yaw := 0.0
+var _reload_w := 0.0
+var _death_t := 0.0
+## 头相对躯干的偏航/俯仰（已限幅、已平滑）。
+var _head_yaw := 0.0
+var _head_pitch := 0.0
+
+
+## 躯干三轴：pitch 正 = 后仰、负 = 前倾；roll 绕 +Z；yaw 绕 +Y。
+## 换弹偏移和倒地垂头在内部合成，调用方只管给主姿态。
+func set_spine(pitch: float, roll: float, yaw: float = 0.0) -> void:
+	_spine_pitch = pitch
+	_spine_roll = roll
+	_spine_yaw = yaw
+	_apply_spine()
+	_apply_head()
+
+
+## 换弹姿态权重 0..1：躯干前倾下沉一点、向持枪侧微转，头跟着压低。
+## 只动 spine/head —— 手臂和弹匣挂在上半身节点上，不在骨架里，这里碰不到。
+func set_reload_pose(w: float) -> void:
+	_reload_w = clampf(w, 0.0, 1.0)
+	_apply_spine()
+	_apply_head()
+
+
+## 头看向骨架局部坐标里的一个点。yaw/pitch 各自限幅后按 delta 平滑跟随。
+## 目标可以很远（比如前方 5 米的敌人），只取它相对头的方向。
+func set_head_look(target_local: Vector3, delta: float = 1.0 / 60.0) -> void:
+	if skeleton == null or not _idx.has("head"):
+		return
+	var dx := target_local.x
+	var dy := target_local.y - HEAD_REST_Y
+	var dz := target_local.z
+	var flat := sqrt(dx * dx + dz * dz)
+	var yaw_t := 0.0
+	var pitch_t := 0.0
+	if flat > 0.0001:
+		# 绕 +Y 正角把 -Z 转向 -X，所以 +X 方向要取负号（和 enemy.gd 老公式一致）。
+		yaw_t = clampf(atan2(-dx, -dz), -HEAD_YAW_MAX, HEAD_YAW_MAX)
+		pitch_t = clampf(atan2(dy, flat), -HEAD_PITCH_MAX, HEAD_PITCH_MAX)
+	var k := 1.0 - exp(-HEAD_TRACK_OMEGA * clampf(delta, 0.0, 0.1))
+	_head_yaw = lerpf(_head_yaw, yaw_t, k)
+	_head_pitch = lerpf(_head_pitch, pitch_t, k)
+	_apply_head()
+
+
+## 骨盆 sway（左右/上下/前后，米）。相对静止位置的偏移量，不是绝对坐标。
+func set_pelvis_sway(offset: Vector3) -> void:
+	if _death_t > 0.0:
+		return
+	_set_pelvis_offset(offset)
+
+
+## 腿部姿态转调（步态摆动与膝屈由动画层算好）。
+func set_leg_pose(swing_l: float, swing_r: float, knee_l: float, knee_r: float) -> void:
+	if skeleton == null:
+		return
+	_apply_leg_pose(swing_l, swing_r, knee_l, knee_r)
+
+
+## 死亡倒地：t 从 0 走到 1（约 0.45 秒）呈现「膝盖发软 → 跪倒 → 躯干前垂」。
+## 内部用 smoothstep 缓动，开头慢、中间快、落地前再收一下，比匀速像人。
+func set_death_collapse(t: float) -> void:
+	if skeleton == null:
+		return
+	_death_t = clampf(t, 0.0, 1.0)
+	var e := _death_ease(_death_t)
+	if _idx.has("pelvis"):
+		var idx := int(_idx["pelvis"])
+		skeleton.set_bone_pose_position(idx,
+			Vector3(0.0, 0.95 - DEATH_HIP_DROP * e, DEATH_HIP_FWD * e))
+		skeleton.set_bone_pose_rotation(idx,
+			Quaternion(Vector3.RIGHT, DEATH_PELVIS_PITCH * e)
+			* Quaternion(Vector3.BACK, DEATH_PELVIS_ROLL * e))
+	# 两条腿不同步折：差一点点角度，倒地看起来才不是对称的机械动作。
+	_apply_leg_pose(DEATH_THIGH * e, DEATH_THIGH * e * 0.92,
+		-DEATH_KNEE * e, -DEATH_KNEE * e * 0.88)
+	_apply_spine()
+	_apply_head()
+
+
+## smoothstep：0→1 的 S 形缓动，端点导数为 0。
+func _death_ease(t: float) -> float:
+	return t * t * (3.0 - 2.0 * t)
+
+
+## spine 的唯一写入点：主姿态 + 换弹偏移 + 倒地前垂，一次合成一个四元数。
+func _apply_spine() -> void:
+	if skeleton == null or not _idx.has("spine"):
+		return
+	var pitch := _spine_pitch + RELOAD_PITCH * _reload_w
+	var roll := _spine_roll + RELOAD_ROLL * _reload_w
+	var yaw := _spine_yaw
+	if _death_t > 0.0:
+		pitch += DEATH_SPINE_PITCH * _death_ease(_death_t)
+	skeleton.set_bone_pose_rotation(int(_idx["spine"]),
+		Quaternion(Vector3.UP, yaw) * Quaternion(Vector3.RIGHT, pitch)
+		* Quaternion(Vector3.BACK, roll))
+
+
+## head 的唯一写入点：反向补偿一半躯干角（否则整个人像在点头），
+## 再叠上「看目标」的偏航/俯仰；倒地时额外垂头。
+func _apply_head() -> void:
+	if skeleton == null or not _idx.has("head"):
+		return
+	# 符号：头骨的 pitch 正 = 抬下巴（和 spine 同向），所以躯干前倾要减、
+	# 「看目标」的俯仰直接加。
+	var pitch := -_spine_pitch * 0.5 + _head_pitch
+	var roll := -_spine_roll * 0.5
+	var yaw := _head_yaw - _spine_yaw * 0.5
+	if _death_t > 0.0:
+		pitch += DEATH_HEAD_PITCH * _death_ease(_death_t)
+	skeleton.set_bone_pose_rotation(int(_idx["head"]),
+		Quaternion(Vector3.UP, yaw) * Quaternion(Vector3.RIGHT, pitch)
+		* Quaternion(Vector3.BACK, roll))

@@ -18,15 +18,15 @@ const FUSE_HEIGHT := 0.03
 const FUSE_Y := 0.032
 
 # 闪光弹的致盲半径；破片弹的伤害半径仍由 damage/radius 字段控制。
-const FLASH_RADIUS := 12.0
+const FLASH_RADIUS := 10.0
 # 烟雾云参数：玩家嫌 5 米太小，扩到 7.5 米、持续 14 秒。AI 的遮断判定
 # 也用这个半径，所以扩大后是真的"一整条街都看不清"，不只是画面变大。
-const SMOKE_RADIUS := 7.5
-const SMOKE_LIFETIME := 14.0
+const SMOKE_RADIUS := 6.5
+const SMOKE_LIFETIME := 12.0
 
 var fuse := 2.6
-var damage := 90.0
-var radius := 6.0
+var damage := 78.0
+var radius := 5.5
 ## 爆炸球的视觉半径（米）。>0 时火球按这个半径放大，让"看到的爆炸范围"等于
 ## 真正结算伤害的半径；0 保持破片雷原来的 3.2 米观感。
 var blast_visual_radius := 0.0
@@ -412,15 +412,6 @@ func _explode() -> void:
 		return
 	_exploded = true
 	GamepadSupport.pulse(_blast_rumble_kind())
-
-
-## 爆炸震动按距离衰减：脚边一发是重振，隔条街只剩轻微抖动。
-func _blast_rumble_kind() -> String:
-	var body := get_tree().get_first_node_in_group("player") as Node3D
-	if body != null and body.global_position.distance_to(global_position) > 18.0:
-		return "explosion_far"
-	return "explosion"
-
 	match kind:
 		"smoke":
 			# 烟雾弹不爆炸：只放烟，伤害字段保持 0，避免误伤队友/敌人。
@@ -443,6 +434,14 @@ func _blast_rumble_kind() -> String:
 			_spawn_effect()
 			Sfx.play_at("explosion", global_position, 2.0)
 	queue_free()
+
+
+## 爆炸震动按距离衰减：脚边一发是重振，隔条街只剩轻微抖动。
+func _blast_rumble_kind() -> String:
+	var body := get_tree().get_first_node_in_group("player") as Node3D
+	if body != null and body.global_position.distance_to(global_position) > 18.0:
+		return "explosion_far"
+	return "explosion"
 
 
 func _damage_targets() -> void:

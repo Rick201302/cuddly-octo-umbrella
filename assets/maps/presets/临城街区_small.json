@@ -3533,21 +3533,9 @@
   },
   {
    "id": "house_4x4",
-   "x": 22,
-   "y": 1,
-   "rot": 0
-  },
-  {
-   "id": "house_4x4",
    "x": 16,
    "y": 2,
    "rot": 0
-  },
-  {
-   "id": "house_4x4",
-   "x": 21,
-   "y": 2,
-   "rot": 1
   },
   {
    "id": "house_awning",
@@ -3683,12 +3671,6 @@
   },
   {
    "id": "house_awning",
-   "x": 1,
-   "y": 10,
-   "rot": 0
-  },
-  {
-   "id": "house_awning",
    "x": 3,
    "y": 10,
    "rot": 0
@@ -3745,12 +3727,6 @@
    "id": "house_awning",
    "x": 21,
    "y": 10,
-   "rot": 0
-  },
-  {
-   "id": "house_awning",
-   "x": 1,
-   "y": 14,
    "rot": 0
   },
   {
@@ -3943,12 +3919,6 @@
    "id": "house_awning",
    "x": 21,
    "y": 20,
-   "rot": 0
-  },
-  {
-   "id": "house_awning",
-   "x": 1,
-   "y": 22,
    "rot": 0
   },
   {
@@ -4437,17 +4407,6 @@
    "rot": 1
   },
   {
-   "kind": "wall",
-   "x": 14.0,
-   "z": 38.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.6,
-   "mat": "concrete",
-   "door": false,
-   "window": false
-  },
-  {
    "kind": "prop",
    "id": "trash_bin",
    "x": 14.0,
@@ -4489,17 +4448,6 @@
   {
    "kind": "wall",
    "x": 38.0,
-   "z": -18.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.6,
-   "mat": "concrete",
-   "door": false,
-   "window": false
-  },
-  {
-   "kind": "wall",
-   "x": 38.0,
    "z": -14.0,
    "rot": 1,
    "len": 4.0,
@@ -4512,17 +4460,6 @@
    "kind": "wall",
    "x": 38.0,
    "z": -10.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.6,
-   "mat": "concrete",
-   "door": false,
-   "window": false
-  },
-  {
-   "kind": "wall",
-   "x": 38.0,
-   "z": 14.0,
    "rot": 1,
    "len": 4.0,
    "h": 2.6,
@@ -4567,33 +4504,11 @@
    "rot": 0
   },
   {
-   "kind": "wall",
-   "x": 38.0,
-   "z": 38.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.6,
-   "mat": "brick",
-   "door": false,
-   "window": false
-  },
-  {
    "kind": "prop",
    "id": "dead_tree",
    "x": 38.0,
    "z": 38.0,
    "rot": 1
-  },
-  {
-   "kind": "wall",
-   "x": -18.0,
-   "z": -26.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.2,
-   "mat": "concrete",
-   "door": false,
-   "window": false
   },
   {
    "kind": "wall",
@@ -4625,17 +4540,6 @@
    "len": 4.0,
    "h": 2.8,
    "mat": "brick",
-   "door": false,
-   "window": false
-  },
-  {
-   "kind": "wall",
-   "x": 34.0,
-   "z": -26.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.8,
-   "mat": "concrete",
    "door": false,
    "window": false
   },
@@ -5139,28 +5043,6 @@
   },
   {
    "kind": "wall",
-   "x": -26.0,
-   "z": -46.0,
-   "rot": 0,
-   "len": 4.0,
-   "h": 2.6,
-   "mat": "brick",
-   "door": false,
-   "window": false
-  },
-  {
-   "kind": "wall",
-   "x": -26.0,
-   "z": 46.0,
-   "rot": 0,
-   "len": 4.0,
-   "h": 2.6,
-   "mat": "brick",
-   "door": false,
-   "window": false
-  },
-  {
-   "kind": "wall",
    "x": -14.0,
    "z": -46.0,
    "rot": 0,
@@ -5370,17 +5252,6 @@
   },
   {
    "kind": "wall",
-   "x": -46.0,
-   "z": -38.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.6,
-   "mat": "concrete",
-   "door": false,
-   "window": false
-  },
-  {
-   "kind": "wall",
    "x": 46.0,
    "z": -38.0,
    "rot": 1,
@@ -5430,17 +5301,6 @@
    "rot": 1,
    "len": 4.0,
    "h": 1.4,
-   "mat": "brick",
-   "door": false,
-   "window": false
-  },
-  {
-   "kind": "wall",
-   "x": -46.0,
-   "z": -26.0,
-   "rot": 1,
-   "len": 4.0,
-   "h": 2.6,
    "mat": "brick",
    "door": false,
    "window": false
@@ -5717,6 +5577,314 @@
    "len": 4.0,
    "h": 2.6,
    "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -2.0,
+   "z": -22.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.8,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 2.0,
+   "z": -22.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.8,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -18.0,
+   "z": -2.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.8,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -18.0,
+   "z": 2.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.8,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -38.0,
+   "z": -26.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -26.0,
+   "z": -14.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -6.0,
+   "z": -14.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -22.0,
+   "z": -10.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 2.0,
+   "z": -10.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 26.0,
+   "z": -10.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -6.0,
+   "z": -2.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 18.0,
+   "z": -2.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -2.0,
+   "z": 2.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 22.0,
+   "z": 2.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -38.0,
+   "z": 6.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -14.0,
+   "z": 6.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 10.0,
+   "z": 6.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 34.0,
+   "z": 6.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -22.0,
+   "z": 14.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 2.0,
+   "z": 14.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -22.0,
+   "z": 22.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 2.0,
+   "z": 22.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 2.0,
+   "z": 38.0,
+   "rot": 1,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -42.0,
+   "z": -10.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "brick",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": -2.0,
+   "z": 18.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": -14.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": 10.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
+   "door": false,
+   "window": false
+  },
+  {
+   "kind": "wall",
+   "x": 6.0,
+   "z": 34.0,
+   "rot": 0,
+   "len": 4.0,
+   "h": 2.6,
+   "mat": "concrete",
    "door": false,
    "window": false
   }

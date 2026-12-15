@@ -216,7 +216,7 @@ func _build_player_section(parent: VBoxContainer) -> void:
 func _build_money_section(parent: VBoxContainer) -> void:
 	var grid := _section(parent, "经济")
 	_credits_label = Label.new()
-	_credits_label.text = "资金 ¥%d" % GameState.credits
+	_credits_label.text = "资金 $%d" % GameState.credits
 	_credits_label.add_theme_font_size_override("font_size", 14)
 	_credits_label.add_theme_color_override("font_color", Color(0.92, 0.82, 0.45))
 	grid.add_child(_credits_label)
@@ -247,7 +247,7 @@ func _on_money_set(amount: int) -> void:
 
 func _refresh_money() -> void:
 	if _credits_label != null:
-		_credits_label.text = "资金 ¥%d" % GameState.credits
+		_credits_label.text = "资金 $%d" % GameState.credits
 
 
 func _build_enemy_section(parent: VBoxContainer) -> void:
@@ -461,7 +461,9 @@ func _play_step() -> void:
 func _reset_player() -> void:
 	if player == null:
 		return
-	player.health = player.MAX_HEALTH
+	player.blood = player.MAX_BLOOD
+	player.call("_reset_parts")
+	player.damage_serial = 0
 	player.stamina = player.max_stamina
 	player.pain = 0.0
 	player.bleeding = false
@@ -650,13 +652,13 @@ func _update_vitals() -> void:
 	]
 	if player.splint_debuff > 0.0:
 		limb_line += " ｜ 夹板恢复 %.1fs" % player.splint_debuff
-	_vitals.text = "体力 %.0f/%.0f ｜ 疼痛 %.0f\n失血 %s ｜ 骨折 %s ｜ 血量 %.0f\n%s" % [
+	_vitals.text = "体力 %.0f/%.0f ｜ 疼痛 %.0f\n失血 %s ｜ 骨折 %s ｜ 血容量 %.0f cc\n%s" % [
 		player.stamina,
 		player.max_stamina,
 		player.pain,
 		"是" if player.bleeding else "否",
 		"是" if player.fracture else "否",
-		player.health,
+		player.blood,
 		limb_line,
 	]
 

@@ -226,16 +226,6 @@ func part_hp(part: String) -> float:
 	return best
 
 
-## 该部位一块板的耐久上限，界面显示 "87/130" 用。
-func part_max_hp(part: String) -> float:
-	return plate_max_hp()
-
-
-## 全身插板总数，计价与负重都用它。
-func total_plate_count() -> int:
-	return plate_parts.size()
-
-
 func covers(part: String) -> bool:
 	if part == "head":
 		return _helmet_any_part() or mask_id != "mask_none"
@@ -298,10 +288,6 @@ func _helmet_any_part() -> bool:
 ## 兼容旧调用：该部位最好的那块插板的耐久（没有板返回 0）。
 func plate_hp(part: String) -> float:
 	return part_hp(part)
-
-
-func plate_broken(part: String) -> bool:
-	return part_count(part) > 0 and not part_live(part)
 
 
 ## 把粗部位或精确部位解析成一块还有耐久的插板部位。
@@ -465,12 +451,12 @@ const BASE_KIT_WEIGHT := 2.0
 ## 移速（小头）：每超出基准 1kg 只慢 0.5%，冲刺 0.8%。
 const SPEED_PENALTY_PER_KG := 0.005
 const SPRINT_PENALTY_PER_KG := 0.008
-## 体力（大头）：冲刺每秒多掉 6%，站定回复慢 1.8%，超过 6kg 走路还会持续流失。
+## 体力（大头）：冲刺每秒多掉 3.5%，回复慢 1%，超过 6kg 走路还会持续流失。
 ## 回复系数比冲刺缓和：装备再重也得回得动气，否则只能站着喘。
-const STAMINA_DRAIN_PER_KG := 0.045
-const STAMINA_REGEN_PENALTY_PER_KG := 0.014
-## 体力上限（中头）：每超出基准 1kg 压 0.8%，最多压到 62%。
-const STAMINA_CAP_PENALTY_PER_KG := 0.006
+const STAMINA_DRAIN_PER_KG := 0.035
+const STAMINA_REGEN_PENALTY_PER_KG := 0.010
+## 体力上限（中头）：每超出基准 1kg 压 0.4%，最多压到 82%。
+const STAMINA_CAP_PENALTY_PER_KG := 0.004
 ## 枪械额外压体力回复：超过 1kg 的部分每公斤再慢 1.5%，
 ## 背着 8kg 机枪站定回体力比轻装慢一成多，换枪能感觉到但不至于回不上气。
 const WEAPON_REGEN_FREE_KG := 1.0
@@ -480,9 +466,9 @@ const WALK_DRAIN_FREE_KG := 6.0
 const WALK_DRAIN_PER_KG := 0.010
 const MIN_EQUIP_SPEED := 0.70
 const MIN_EQUIP_SPRINT := 0.62
-const MAX_STAMINA_DRAIN := 1.8
-const MIN_STAMINA_REGEN := 0.58
-const MIN_STAMINA_CAP := 0.68
+const MAX_STAMINA_DRAIN := 1.5
+const MIN_STAMINA_REGEN := 0.72
+const MIN_STAMINA_CAP := 0.82
 ## 人机功效惩罚：武器自身的 ergonomics 决定抬手快慢，携带物再从这个基础值上往下扣。
 ## 每超出基准 1kg 扣 0.7%（最多 16%），盾牌/断线钳/重胸挂这类"挂身上占手"的东西另算定额。
 ## 这一档刻意留得轻：换弹、掏枪、开镜速度掉太多就没法玩了。
@@ -980,17 +966,3 @@ func cycle_ammo() -> void:
 
 func ammo_label() -> String:
 	return AMMO_LABELS.get(ammo_type, ammo_type)
-
-
-func toggle_armor_part(part: String) -> void:
-	if part in armor_parts:
-		armor_parts.erase(part)
-	else:
-		armor_parts.append(part)
-
-
-func toggle_helmet_part(part: String) -> void:
-	if part in helmet_parts:
-		helmet_parts.erase(part)
-	else:
-		helmet_parts.append(part)

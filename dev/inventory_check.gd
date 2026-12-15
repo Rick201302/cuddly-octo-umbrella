@@ -152,7 +152,6 @@ func _ready() -> void:
 	var high_amount := 0.0
 	var low_amount := 0.0
 	if hud != null and hud._desat_material != null:
-		player.health = 100.0
 		player.blood = player.MAX_BLOOD
 		await get_tree().process_frame
 		await get_tree().process_frame
@@ -164,8 +163,9 @@ func _ready() -> void:
 	print("INV: desat high=%.2f low=%.2f" % [high_amount, low_amount])
 
 	# 10) 原厂瞄具回退：没写进配件槽的枪也要能识别“枪上现在是什么镜”。
-	var base_optic_ok: bool = GameState.effective_optic("akm") == "reddot_tube" \
-		and GameState.effective_optic("ak74") == "reddot_tube"
+	# f8e461c 起出厂一律机瞄，akm/ak74 默认 iron_ak。
+	var base_optic_ok: bool = GameState.effective_optic("akm") == "iron_ak" \
+		and GameState.effective_optic("ak74") == "iron_ak"
 	print("INV: base_optic=%s" % str(base_optic_ok))
 
 	# 11) 光学设备互斥：只能佩戴一种夜视或热成像。
@@ -186,7 +186,7 @@ func _ready() -> void:
 		and swap_interrupted and second_swapping \
 		and mag_drop_ok and loaded_guard and reloaded_drop_guard and synced_index \
 		and base_optic_ok and low_amount > 0.5 and select_ok
-	player.health = player.MAX_HEALTH
+	player.blood = player.MAX_BLOOD
 	print("INV: %s" % ("通过" if ok else "失败"))
 	get_tree().quit(0 if ok else 1)
 

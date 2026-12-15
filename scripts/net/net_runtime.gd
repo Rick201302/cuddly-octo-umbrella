@@ -70,7 +70,8 @@ func _process(delta: float) -> void:
 func _send_player_state() -> void:
 	# 每包都是同一条记录：位置 + 朝向 + 血量 + 死亡 + 当前武器。
 	# 15Hz 下字符串 weapon_id 很短，额外带宽可以忽略。
-	var health: float = player.health
+	# 远端只关心"还剩几成血"：发 0..100 的比例，视觉与死亡判定都按这个刻度。
+	var health: float = player.blood_ratio() * 100.0
 	var dead := not player.is_alive()
 	var weapon_id := _current_weapon_id()
 	# 瞄具 id 必须跟武器一起同步：远端以前只按 model_len 拉长同一把枪，
@@ -89,17 +90,22 @@ func _send_player_state() -> void:
 	if player.weapon != null and is_instance_valid(player.weapon) \
 			and player.weapon.has_method("laser_public_state"):
 		laser = player.weapon.laser_public_state()
+	# 外观包：派系/队伍、体色、头盔、胸挂（rig）、背包、插板部位。
+	# 只发装备相关的键，不含位置；远端只在外观签名变化时重建一次模型。
+	var look := {}
+	if player.has_method("net_look"):
+		look = player.net_look()
 	if multiplayer.is_server():
 		for id in Net.runtime_peer_ids():
 			if id == multiplayer.get_unique_id():
 				continue
 			rpc_id(id, "_recv_player_state", player.global_position, player.rotation.y,
-				health, dead, weapon_id, lean, crouch, downed, laser, 0, optic_id)
+				health, dead, weapon_id, lean, crouch, downed, laser, 0, optic_id, look)
 	elif Net.host_runtime_ready:
 		# 客户端之间没有直连：只发给主机，主机收到后在 _recv_player_state 里转发。
 		# 以前这里用 rpc()，Godot 的 rpc() 不会经主机转发，所以两个客户端互相看不见。
 		rpc_id(1, "_recv_player_state", player.global_position, player.rotation.y,
-			health, dead, weapon_id, lean, crouch, downed, laser, 0, optic_id)
+			health, dead, weapon_id, lean, crouch, downed, laser, 0, optic_id, look)
 
 
 func _current_weapon_id() -> String:
@@ -124,7 +130,8 @@ func _current_optic_id() -> String:
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func _recv_player_state(pos: Vector3, yaw: float, health: float,
 		dead: bool, weapon_id: String, lean := 0.0, crouch := 0.0,
-		downed := false, laser := {}, from_id := 0, optic_id := "") -> void:
+		downed := false, laser := {}, from_id := 0, optic_id := "",
+		look := {}) -> void:
 	var sender := multiplayer.get_remote_sender_id()
 	var who := from_id if from_id > 0 else sender
 	if who == 0 or who == multiplayer.get_unique_id():
@@ -140,14 +147,17 @@ func _recv_player_state(pos: Vector3, yaw: float, health: float,
 			who, sender, Net.game_mode,
 			remote.get_node_or_null("Visual").get_child_count()
 					if remote.get_node_or_null("Visual") != null else -1])
-	remote.apply_state(pos, yaw, health, dead, weapon_id, lean, crouch, downed, laser, optic_id)
+	# look 是外观包（team/faction/kind/体色/头盔/胸挂/背包/插板）。
+	# 旧客户端不发这个参数时是空字典，RemotePlayer 保持默认玩家外观。
+	remote.apply_state(pos, yaw, health, dead, weapon_id, lean, crouch, downed, laser,
+		optic_id, look)
 	# 主机把客户端的状态转发给其他客户端，否则 A 只看得到主机、看不到 C。
 	if multiplayer.is_server() and from_id == 0:
 		for id in Net.runtime_peer_ids():
 			if id == multiplayer.get_unique_id() or id == who:
 				continue
 			rpc_id(id, "_recv_player_state", pos, yaw, health, dead, weapon_id,
-					lean, crouch, downed, laser, who, optic_id)
+					lean, crouch, downed, laser, who, optic_id, look)
 
 
 ## 救治者调用：请主机把"我救你"带到目标 peer 那里。

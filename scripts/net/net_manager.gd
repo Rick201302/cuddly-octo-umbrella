@@ -323,11 +323,12 @@ func apply_player_damage(amount: float, part: String,
 	var player = get_tree().get_first_node_in_group("player")
 	if player != null and player.has_method("take_hit"):
 		# 只记录实际扣掉的血量（护甲挡下时 take_hit 不扣血，差值就是 0）。
-		var hp_before := float(player.get("health"))
+		# 玩家没有 HP 了：用血容量差除以 BLOOD_PER_DAMAGE 折算成伤害。
+		var blood_before := float(player.get("blood"))
 		var downed_before := float(player.get("downed_hp"))
 		player.take_hit(safe_amount, part, ammo_id, armor_part, from_dir)
-		# 只统计真正掉下去的 HP / 倒地血，不把按倍率流失的血容量算成伤害。
-		var lost := (hp_before - float(player.get("health"))) 			+ (downed_before - float(player.get("downed_hp")))
+		var lost := (blood_before - float(player.get("blood"))) / float(Player.BLOOD_PER_DAMAGE) \
+				+ (downed_before - float(player.get("downed_hp")))
 		var dealt := int(round(maxf(lost, 0.0)))
 		if dealt > 0 and not ai_source:
 			if multiplayer.is_server():

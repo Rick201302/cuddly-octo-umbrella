@@ -40,8 +40,8 @@ func _ready() -> void:
 	if not player.is_alive():
 		print("BOUNDARY: 越界满 15 秒判死 OK（无敌状态也生效）")
 	else:
-		_fail("越界满 15 秒仍未死亡（health=%.1f 界外计时=%.1f）" % [
-			player.health, float(guard.get("_outside_time"))])
+		_fail("越界满 15 秒仍未死亡（blood=%.1f 界外计时=%.1f）" % [
+			player.blood, float(guard.get("_outside_time"))])
 	_finish()
 
 

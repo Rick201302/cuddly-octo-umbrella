@@ -51,9 +51,9 @@ func _ready() -> void:
 		await get_tree().physics_frame
 		peak = maxf(peak, player.global_position.y)
 		if i % 30 == 0:
-			print("LADDER: t=%d y=%.2f climbing=%s has_ladder=%s hp=%.0f" % [
+			print("LADDER: t=%d y=%.2f climbing=%s has_ladder=%s blood=%.0f" % [
 				i, player.global_position.y, str(player._climbing),
-				str(player._ladder != null), player.health])
+				str(player._ladder != null), player.blood])
 		if player.global_position.y >= top_y - 0.01:
 			reached_top = true
 			break
@@ -64,8 +64,8 @@ func _ready() -> void:
 	var roof_y := top_y - 0.15
 	var inward_move := Vector2(player.global_position.x, player.global_position.z).distance_to(start_xz)
 	var on_roof: bool = player.global_position.y > roof_y - 0.4
-	print("LADDER: top=%.2f peak=%.2f now=%.2f inward=%.2f hp=%.0f alive=%s" % [
-		top_y, peak, player.global_position.y, inward_move, player.health,
+	print("LADDER: top=%.2f peak=%.2f now=%.2f inward=%.2f blood=%.0f alive=%s" % [
+		top_y, peak, player.global_position.y, inward_move, player.blood,
 		str(player.is_alive())])
 	var ok: bool = reached_top and on_roof and inward_move > 0.6
 	print("LADDER: %s" % ("OK" if ok else "FAIL"))

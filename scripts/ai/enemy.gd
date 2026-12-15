@@ -12,6 +12,7 @@ const DroppedItemScript := preload("res://scripts/items/dropped_item.gd")
 const Ballistics := preload("res://scripts/weapons/ballistics.gd")
 ## 世界枪模：敌人和联机替身共用第一人称那套几何，换镜才会改变外观。
 const WorldWeaponScript := preload("res://scripts/weapons/world_weapon.gd")
+const FpHandsScript := preload("res://scripts/player/fp_hands.gd")
 # cos(60°)：约 120° 视野，比原来的近全向更窄更真实；
 # 配合"胸/头两条射线任一条通畅即看见"，只露半个头也能被发现。
 const SIGHT_MIN_DOT := 0.5
@@ -59,6 +60,25 @@ var grenades := 0
 var spread_mult := 1.0
 # 指挥官重新分配职责的间隔；派系注入，塔利班重组更快。
 var order_interval := 5.0
+# 兵种分工：duty/duty_label/duty_note 只用于界面与调试，下面几个参数直接改 AI 行为。
+# 注意 role 这个变量名已被联机/小队编制占用（squad._role_for），这里不能复用。
+var _body_color := Color(0.30, 0.30, 0.29)
+var _gear_color := Color(0.19, 0.19, 0.18)
+var duty := "assault"
+var duty_label := ""
+var duty_note := ""
+## 开火散布倍率，越小越准（精确射手 0.55 / 机枪手 1.25）。
+var accuracy := 1.0
+## 站定瞄准累计到这个秒数后吃满 aim_bonus；0 表示该兵种没有蓄力精度。
+var aim_time := 0.0
+## 满蓄力时散布再乘 (1 - aim_bonus)。
+var aim_bonus := 0.0
+## 点射发数下限/上限：机枪手 10~16，其余 3~6。
+var burst_min := 3
+var burst_max := 6
+## 近失弹压制倍率：机枪手压得更狠。
+var suppress_mult := 1.0
+var _steady_aim := 0.0
 # Boss 阶段（1 正常 / 2 召唤支援 / 3 狂暴）。只有 kind == "boss" 会推进它，
 # 且只能单调递增，保证二阶段的召唤只触发一次。
 var _phase := 1
@@ -97,10 +117,21 @@ var loadout := Loadout.new()
 
 var agent: NavigationAgent3D
 const HumanoidRigScript := preload("res://scripts/ai/humanoid_rig.gd")
+## 动画层：状态机 + 弹簧。算出每帧躯干/头/腿该摆多少，再交给 rig 写骨骼。
+## 不走 class_name（这个项目里会 Parse Error），用 preload 拿脚本。
+const HumanoidMotionScript := preload("res://scripts/ai/humanoid_motion.gd")
+## 死亡倒地过渡时长（秒）：这段时间里播跪倒姿态，走完才把模型拆成碎块。
+const DEATH_COLLAPSE_TIME := 0.45
+## 蒙皮尸体的整身刚体寿命（秒）：8 秒和碎块 ragdoll 一致，尸体不会永久占物理服务器。
+const CORPSE_LIFETIME := 8.0
+## 观察目标的高度补偿：_aim_pos() 返回的是目标脚底，人眼大概在胸/头之间。
+const HEAD_LOOK_HEIGHT := 1.35
 
 var body_root: Node3D
 ## 人形骨架：把躯干/头/双腿/护甲板挂到骨头上（手臂和枪故意不上骨，见 humanoid_rig.gd）。
 var rig: RefCounted
+## 动画层实例（HumanoidMotion）：rig 建好之后才有，为空时退回旧摆腿逻辑。
+var motion: RefCounted
 # 上半身独立节点：lean/peek 只动 body_root，枪和头必须挂在这里面才跟得上。
 var head: Node3D
 var _nvg_root: Node3D
@@ -131,9 +162,18 @@ var left_foot: Node3D
 ## 站立时脚踝相对角色原点的高度（闭环基准，第一次落地时记录一次）。
 var _foot_rest_rel_y := INF
 var right_foot: Node3D
-var _walk_phase := 0.0
+## 死亡倒地过渡：0 = 刚死，1 = 姿势到位（之后才拆碎块）。_death_anim_on 是「还在过渡中」。
+var _death_anim_t := 0.0
+var _death_anim_on := false
 
 var can_see_player := false
+## 潜行发现进度 0..1：持续暴露才累加，断开视线会衰减。到 1 才算"看见"。
+## 这是潜行玩法的核心：敌人不是瞟一眼就全队开火，玩家有窗口缩回掩体。
+var spotting := 0.0
+const SPOT_TIME_NEAR := 0.30      # 贴脸持续暴露多久被发现
+const SPOT_TIME_FAR := 1.35       # 视距边缘持续暴露多久被发现
+const SPOT_DECAY := 1.6           # 目标脱离视线后每秒衰减多少
+const SPOT_SUSPICIOUS := 0.18     # 超过这个进度开始起疑、转身盯住
 ## 被无人机的真实视线看到。只喂小地图，不给头顶亮标、不进 HUD。
 var recon_revealed := false
 var last_seen_pos := Vector3.ZERO
@@ -283,10 +323,43 @@ const LEAN_BODY_ROLL := 0.05
 ## 蹲下阈值取压制临界值的一半：被半压住就该矮下去，不必等到脱战。
 const CROUCH_SUPPRESS := SUPPRESS_THRESHOLD * 0.55
 
+# 失血：中弹除了当帧掉血，还会持续流血，直到自己包扎或失血而死。
+## 每秒失血量的上下限：一颗步枪弹 1.5 HP/s，重伤到 3 HP/s 封顶。
+const BLEED_DPS_MIN := 1.5
+const BLEED_DPS_MAX := 3.0
+## 伤害换算失血速率：6 点伤害 ≈ 1.5/s，20 点伤害就到上限。
+const BLEED_DPS_PER_DAMAGE := 0.15
+## 最近一次交火（挨打或开火）过去多久，才允许自行包扎。
+const BANDAGE_QUIET_TIME := 6.0
+## 包扎耗时：站桩不动，中途再挨一枪就从头计时。
+const BANDAGE_TIME := 3.0
+## 医疗兵：找伤员的半径、贴脸读条的距离、读条时长、回血占最大血的比例。
+const MEDIC_SCAN_RADIUS := 8.0
+const MEDIC_HEAL_RANGE := 2.2
+const MEDIC_HEAL_TIME := 4.0
+const MEDIC_HEAL_RATIO := 0.35
+## 医疗兵眼里"需要救治"的血线：低于最大血的 60%。
+const MEDIC_INJURY_RATIO := 0.6
+
+
 # 战术层新增状态
 var _hidden_time := 0.0          # 连续看不见玩家的时长，掷弹兵据此盲投
 # 最后一次真正开枪的时间：战术换弹（别等空仓）与狙击手打完换位都要用它。
 var _last_shot_time := -1000.0
+## 出血状态：中弹后置位，包扎完成或死亡才清掉。
+var bleeding := false
+## 当前失血速率（HP/秒）。同一处伤口被连打几枪就按最重的那枪算。
+var _bleed_dps := 0.0
+## 最近一次交火（受击或开火）的时间戳，自行包扎要等它过去 BANDAGE_QUIET_TIME。
+var _last_combat_time := -1000.0
+## 剩余包扎时间，>0 表示正在包扎；包扎中再挨打会被清零重来。
+var _bandage_timer := 0.0
+## 正在包扎（蹲下、播音效），供姿态与对空还击判断。
+var _bandage_playing := false
+## 医疗兵：当前救治对象、剩余读条时间、下一次找伤员的冷却。
+var _medic_target: EnemyAgent = null
+var _medic_cast := 0.0
+var _medic_scan := 0.0
 var _recon_timer := 0.0          # 火力侦察点射的冷却
 var _patrol_pause := 0.0         # 巡逻到点后的原地观察时长
 var _look_phase := 0.0           # 观察时的缓慢扫视相位
@@ -371,6 +444,9 @@ func _ready() -> void:
 	add_child(agent)
 
 
+## 用兵种表 type_def 初始化这只敌人：写入血量、速度、视距、射击与反应参数，
+## 套上派系护甲与弹药，再建人形模型、就近设巡逻起点并接玩家信号。
+## 每个实例只在生成时调一次；之后再改 type_def 不会回写已生效的字段。
 func configure(level_ref: LevelBuilder, squad_ref, player_ref: Player, type_def: Dictionary) -> void:
 	level = level_ref
 	squad = squad_ref
@@ -405,6 +481,17 @@ func configure(level_ref: LevelBuilder, squad_ref, player_ref: Player, type_def:
 	grenades = int(type_def["grenades"])
 	spread_mult = float(type_def.get("spread_mult", 1.0))
 	order_interval = float(type_def.get("order_interval", 5.0))
+	_body_color = type_def.get("body_color", _body_color)
+	_gear_color = type_def.get("gear_color", _gear_color)
+	duty = str(type_def.get("role", "assault"))
+	duty_label = str(type_def.get("role_label", ""))
+	duty_note = str(type_def.get("role_note", ""))
+	accuracy = float(type_def.get("accuracy", 1.0))
+	aim_time = float(type_def.get("aim_time", 0.0))
+	aim_bonus = float(type_def.get("aim_bonus", 0.0))
+	burst_min = int(type_def.get("burst_min", 3))
+	burst_max = int(type_def.get("burst_max", 6))
+	suppress_mult = float(type_def.get("suppress_mult", 1.0))
 
 	# 兵种决定默认护甲配置；派系通过 type_def 注入 armor_level/helmet_level/armor_parts 覆盖。
 	var armor := _default_armor(kind)
@@ -548,6 +635,9 @@ func _on_player_fired() -> void:
 
 func _physics_process(delta: float) -> void:
 	if state == State.DEAD:
+		# 死后唯一还要跑的：推进倒地过渡。走完 0.45 秒才拆碎块，
+		# 拆早了视觉上就是「站着瞬间炸成一堆方块」。
+		_tick_death_pose(delta)
 		return
 	# 所有距离都按物理帧跑完整 AI：不再按距离跳帧，也不因玩家看向自己而提频。
 	# 后台决策任务只在这里取结果；没算完就沿用上一帧决策，绝不阻塞主线程。
@@ -562,7 +652,10 @@ func _physics_process(delta: float) -> void:
 	_unstick_timer = maxf(0.0, _unstick_timer - delta)
 	_block_shift_timer = maxf(0.0, _block_shift_timer - delta)
 	_block_time = maxf(0.0, _block_time - delta * 0.5)
-
+	# 失血不分状态推进：被压制、致盲、跑位时血一样在流。掉到 0 就地阵亡。
+	_tick_bleeding(delta)
+	if state == State.DEAD:
+		return
 	# 换弹计时放在最前面：躲手雷、致盲乱走期间也应该继续装弹，
 	# 否则被手雷逼退一次，敌人就能靠"不换弹"拖住整个节奏。
 	_update_reload(delta)
@@ -626,6 +719,16 @@ func _physics_process(delta: float) -> void:
 	# 被压制：先脱离火线。期间不感知、不规划、不开火，只跑位。
 	if _suppress_retreat > 0.0:
 		_do_suppression_retreat(delta)
+		_update_enemy_footsteps(delta)
+		return
+
+	# 脱离交火后自行包扎：站桩 3 秒、可被打断，读完就止血。
+	# 放在压制撤退之后：还在跑位、头顶有子弹的时候不处理伤口。
+	if _tick_bandage(delta):
+		_update_enemy_footsteps(delta)
+		return
+	# 医疗兵：附近有伤号就跑去救人，读条期间不开火也不移动。
+	if kind == "medic" and _tick_medic(delta):
 		_update_enemy_footsteps(delta)
 		return
 
@@ -819,7 +922,8 @@ func _perceive(delta: float) -> void:
 			or (player.weapon.is_ir_light_on() and _night_vision)
 	else:
 		_player_light_on = false
-	can_see_player = _check_sight()
+	var sighted := _check_sight()
+	_update_spotting(sighted, delta)
 	if can_see_player:
 		var now := _now()
 		var seen_body := _aim_body()
@@ -849,6 +953,55 @@ func _perceive(delta: float) -> void:
 					_heard_time = _now()
 					last_seen_pos = _heard_pos
 					last_seen_time = _heard_time
+
+
+## 潜行发现：视线命中只是"暴露"，持续暴露够久才升级成"确认看见"。
+## 近处起手快、远处慢；已经交过火的人（alertness 高）反应更快。
+## 进度没满时只记可疑位置并转身盯住，不进入开火状态。
+func _update_spotting(sighted: bool, delta: float) -> void:
+	if not sighted:
+		spotting = maxf(0.0, spotting - delta * SPOT_DECAY)
+		can_see_player = false
+		return
+	var body := _aim_body()
+	if body == null:
+		can_see_player = false
+		return
+	var dist := global_position.distance_to(body.global_position)
+	var span := maxf(4.0, sight_range - 4.0)
+	var needed := lerpf(SPOT_TIME_NEAR, SPOT_TIME_FAR, clampf((dist - 4.0) / span, 0.0, 1.0))
+	needed *= lerpf(1.0, 0.45, clampf(alertness / 100.0, 0.0, 1.0))
+	spotting = minf(1.0, spotting + delta / maxf(0.12, needed))
+	if spotting < 1.0:
+		can_see_player = false
+		if spotting >= SPOT_SUSPICIOUS:
+			# 起疑：记下大致方位、转头盯住，并让同队知道"那边有动静"。
+			last_seen_pos = body.global_position
+			last_seen_time = _now()
+			alertness = maxf(alertness, 25.0 + spotting * 45.0)
+			if squad and spotting >= 0.6:
+				squad.report_contact(global_position, last_seen_pos)
+		return
+	can_see_player = true
+
+
+## 玩家的显眼倍率：蹲下缩目标轮廓、静止再降一点，冲刺更容易被余光抓到。
+## 联机替身没有 crouch_amount，按站立算。
+func _stealth_visibility_mult() -> float:
+	if player == null:
+		return 1.0
+	var mult := 1.0
+	var crouch: Variant = player.get("crouch_amount")
+	if crouch != null:
+		mult *= lerpf(1.0, 0.55, clampf(float(crouch), 0.0, 1.0))
+	var v: Variant = player.get("velocity")
+	if v is Vector3:
+		var speed := Vector2(v.x, v.z).length()
+		if speed > 5.4:
+			mult *= 1.2
+		elif speed < 0.3:
+			mult *= 0.8
+	return mult
 
 
 func _update_hearing(delta: float) -> void:
@@ -994,6 +1147,10 @@ func _check_sight() -> bool:
 			if player.weapon != null and player.weapon.has_method("flash_multiplier"):
 				flash_dist *= clampf(float(player.weapon.flash_multiplier()), 0.2, 1.0)
 			effective_range = maxf(effective_range, flash_dist)
+
+	# 潜行可见度：蹲下缩目标轮廓、慢走更不显眼；冲刺更容易被余光抓到。
+	# 必须放在夜间/手电/枪口焰之后——那三段会整体重写 effective_range。
+	effective_range *= _stealth_visibility_mult()
 
 	# 警戒度接入视距：刚交过火/被压制的敌人看得更远，最多 +15%。
 	# 放在夜间/手电/枪口焰之后，否则夜间分支会把这里覆盖掉。
@@ -1432,10 +1589,12 @@ func _target_health_ratio() -> float:
 	var hp: Variant = body.get("health")
 	var max_hp: Variant = body.get("max_health")
 	if hp == null:
+		# 本地玩家没有 HP：用血容量比例代替，补刀判断照样成立。
+		if body.has_method("blood_ratio"):
+			return clampf(float(body.call("blood_ratio")), 0.0, 1.0)
 		return 1.0
-	# 联机替身只同步当前血量、没有上限字段：拿同一个 Player 类的上限当参照，
-	# 血量口径一致，合作模式里"补刀"这套判断才不会失效。
-	var cap := float(max_hp) if max_hp != null else float(Player.MAX_HEALTH)
+	# 联机替身只同步 0..100 的血量比例、没有上限字段，比例本身就是 0..100。
+	var cap := float(max_hp) if max_hp != null else 100.0
 	if cap <= 0.0:
 		return 1.0
 	return clampf(float(hp) / cap, 0.0, 1.0)
@@ -1676,6 +1835,9 @@ func _update_crouch(delta: float) -> void:
 ## 看得见目标时一律站直：蹲着枪口压在掩体下面，既打不出去，也会让 AI 变成不还击的哑巴。
 ## 所以除"换弹 / 双人探头"这两个主动压低的情形外，其余条件都要求暂时看不见玩家。
 func _wants_crouch() -> bool:
+	# 包扎一律蹲着：整个人缩下去处理伤口，玩家从远处也看得出他在干什么。
+	if _bandage_playing and is_on_floor():
+		return true
 	if state != State.COMBAT or _climb_active or not is_on_floor():
 		return false
 	if player == null or not player.is_alive() or _suppress_retreat > 0.0:
@@ -1750,15 +1912,13 @@ func _apply_crouch_pose() -> void:
 	# 头再低 5 厘米（局部量，随 body_scale 缩放），总落差 0.35 米。
 	if head != null:
 		head.position.y = _head_rest_y - CROUCH_HEAD_EXTRA * _crouch
-	# 躯干姿态（前倾 + 侧倾）统一在这里写：蹲下时上身前倾，侧身时绕 Z 倾。
-	# 一个函数一条写入路径，不会和 _update_lean 抢同一根骨头。
-	if rig != null:
-		rig.set_lean(-CROUCH_TORSO_PITCH * _crouch, -_enemy_lean * LEAN_TORSO_ROLL)
+	# 躯干姿态不在这里写了：spine 现在由动画层统一驱动（速度前倾 + 蹲姿 + 受击晃动
+	# 全部在 HumanoidMotion 里合成），这里再写一次会把动画层的结果覆盖掉。
 
 
 ## 头部朝向：身体由 _face_toward 转，头只补身体还没转完的差角。
 ## 探头/侧身时先在掩体外露出头和枪，而不是整个人转出去。
-func _update_head_aim(delta: float) -> void:
+func _update_head_aim(_delta: float) -> void:
 	if head == null:
 		return
 	var target := Vector3.ZERO
@@ -1769,15 +1929,18 @@ func _update_head_aim(delta: float) -> void:
 	elif _now() - last_seen_time < MEMORY_SECONDS:
 		target = last_seen_pos
 		has_target = true
-	var want := 0.0
+	# 头现在由头骨驱动（动画层负责限幅 ±1.15 / ±0.6 rad + 弹簧平滑），
+	# 不再直接转 Head 节点：节点和骨头各转一次会叠成双倍，脖子明显拧过头。
+	# 目标抬到胸高——_aim_pos() 给的是脚下位置，照脚下看会一直低头看地。
+	var look := Vector3(0.0, HEAD_LOOK_HEIGHT, -5.0)
 	if has_target:
-		var to_target := target - global_position
-		to_target.y = 0.0
-		if to_target.length() > 0.4:
-			want = wrapf(atan2(-to_target.x, -to_target.z) - rotation.y, -PI, PI)
-			# ±0.6 rad（约 34°）够看向侧前方，又不至于把脖子拧断。
-			want = clampf(want, -0.6, 0.6)
-	head.rotation.y = lerp_angle(head.rotation.y, want, delta * 7.0)
+		look = target + Vector3(0.0, HEAD_LOOK_HEIGHT, 0.0)
+		if body_root != null:
+			# 换成骨架局部坐标：skeleton 挂在 body_root 下且是单位变换，
+			# 所以 body_root 的局部坐标就是骨骼局部坐标。
+			look = body_root.to_local(look)
+	if motion != null:
+		motion.set_look_target(look)
 
 
 ## 换弹计时。备用弹匣打完仍会继续换弹，但每次只装六成，火力明显变稀，
@@ -2049,6 +2212,8 @@ func _do_combat(delta: float) -> void:
 			_climb_to(climb["pos"], delta)
 		return
 
+	# 精确射手蓄力：站定并持续看见目标才会变准，一动或失去视野就退回去。
+	_update_steady_aim(delta)
 	# 战术换弹：躲在掩体里、有队友在压制、弹匣下去一半多就先换满，
 	# 而不是打空仓、让玩家听见空仓声就冲上来。条件很严，不会打断交火中的火力。
 	_try_tactical_reload()
@@ -2965,7 +3130,9 @@ var _air_fire_timer := 0.0
 
 func _try_fire_air(delta: float) -> void:
 	_air_fire_timer = maxf(0.0, _air_fire_timer - delta)
-	if _air_fire_timer > 0.0 or reloading or blinded > 0.0:
+	# 包扎/救治读条期间双手占着，抬头打直升机也免了。
+	if _air_fire_timer > 0.0 or reloading or blinded > 0.0 \
+			or _bandage_playing or _medic_cast > 0.0:
 		return
 	var heli: Node3D = Support.active_heli
 	if heli == null or not is_instance_valid(heli):
@@ -3128,19 +3295,27 @@ func _try_fire(delta: float) -> void:
 		return
 
 	# 精确/快速单发：狙击手、OVERWATCH、28 米外。其余情况打点射，
-	# 重装兵弹链更长，一梭 6~10 发，其余 3~6 发。
+	# 机枪手一梭 10~16 发，其余 3~6 发（burst_min/burst_max 由兵种声明）。
 	var dist := global_position.distance_to(_aim_pos())
 	if kind == "sniper" or _order == Squad.Order.OVERWATCH or dist > 28.0:
 		_fire_round(_default_fire_target(), 1.0)
 		return
-	if kind == "heavy":
-		_burst_left = randi_range(6, 10)
-	else:
-		_burst_left = randi_range(3, 6)
+	_burst_left = randi_range(burst_min, burst_max)
 	_burst_timer = BURST_GAP
 	# 扣掉本梭已经打出的第一发，剩下的留给后续帧按 0.09 秒间隔补。
 	_burst_left -= 1
 	_fire_round(_default_fire_target(), 1.0)
+
+
+## 精确射手蓄力：站定并持续看见目标才慢慢变准；移动或失去视野时以两倍速度回落。
+func _update_steady_aim(delta: float) -> void:
+	if aim_time <= 0.0:
+		return
+	var moving := Vector2(velocity.x, velocity.z).length() > 0.35
+	if can_see_player and not moving and not reloading:
+		_steady_aim = minf(_steady_aim + delta, aim_time)
+	else:
+		_steady_aim = maxf(_steady_aim - delta * 2.0, 0.0)
 
 
 ## 少量概率瞄头，大部分打躯干。
@@ -3148,7 +3323,10 @@ func _default_fire_target() -> Vector3:
 	var body := _aim_body()
 	if body == null:
 		return global_position
-	var aim_height := 1.5 if randf() < 0.12 else 1.1
+	var head_chance := 0.12
+	if aim_time > 0.0:
+		head_chance = lerpf(0.12, 0.45, clampf(_steady_aim / maxf(aim_time, 0.01), 0.0, 1.0))
+	var aim_height := 1.5 if randf() < head_chance else 1.1
 	return body.global_position + Vector3(0, aim_height, 0)
 
 
@@ -3182,6 +3360,8 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 	# 每开一枪扣 1 发；霰弹枪一次击发也只算 1 发。
 	ammo -= 1
 	_last_shot_time = _now()
+	# 开枪同样是交火：边打边包扎不合理，6 秒静默窗口从这一枪重新算。
+	_last_combat_time = _last_shot_time
 	if ammo <= 0:
 		ammo = 0
 		_burst_left = 0
@@ -3191,6 +3371,11 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 	# 手臂受伤后握不稳枪：半档 ×1.5，归零 ×2.0。
 	spread *= lerpf(1.0, LIMB_ARM_SPREAD_MULT, limb_severity(limb_arm))
 	spread *= self.spread_mult
+	# 兵种准度：精确射手 0.55、机枪手 1.25（越小越准）。
+	spread *= accuracy
+	if aim_time > 0.0 and aim_bonus > 0.0:
+		var charge := clampf(_steady_aim / maxf(aim_time, 0.01), 0.0, 1.0)
+		spread *= 1.0 - aim_bonus * charge
 	# 被压制时手抖：压制越满散布越大，最多放大到 2.2 倍。
 	spread *= 1.0 + clampf(suppression / 100.0, 0.0, 1.0) * 1.2
 	# 自己或目标在烟里：肉眼只剩一团轮廓，散布放大，打不准。
@@ -3231,7 +3416,8 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 		var closest := eye + seg * close_t
 		var miss_dist := closest.distance_to(player_center)
 		if miss_dist < 2.5:
-			(suppressed_body as Player).add_suppression(lerpf(18.0, 6.0, miss_dist / 2.5), eye)
+			(suppressed_body as Player).add_suppression(
+				lerpf(18.0, 6.0, miss_dist / 2.5) * suppress_mult, eye)
 			# 实录音的破空声更短更脆，音量比合成版高 3dB，保证方向感清楚。
 			if randf() < 0.55:
 				var whiz_db := -7.0 if Sfx.has_real("whiz") else -10.0
@@ -3315,6 +3501,17 @@ func _lead_shift(target: Vector3, eye: Vector3, dist: float) -> Vector3:
 			factor = 0.55
 		"rusher":
 			factor = 0.45
+		# 扩展兵种：侦察兵与刺客枪口甩得快（近战贴脸），霰弹兵/爆破手/重装突击兵偏慢。
+		"scout":
+			factor = 0.9
+		"assassin":
+			factor = 0.75
+		"shotgunner":
+			factor = 0.5
+		"sapper":
+			factor = 0.55
+		"juggernaut":
+			factor = 0.55
 	var shift := flat * (dist / LEAD_BULLET_SPEED) * factor
 	# 目标横移速度再快，也不该把枪口甩到掩体外面去。
 	if shift.length() > LEAD_MAX:
@@ -3422,7 +3619,9 @@ func _try_throw_grenade() -> void:
 		# 封住他探头还击的那一下。
 		target = last_seen_pos + Vector3(0, 0.4, 0)
 		var roll_blind := randf()
-		if kind == "grenadier" and grenades > 0 and roll_blind < 0.3:
+		# 爆破手比掷弹兵更爱用破片：概率 0.6 vs 0.3。
+		var frag_blind := 0.65 if kind == "sapper" else 0.3
+		if (kind == "grenadier" or kind == "sapper") and grenades > 0 and roll_blind < frag_blind:
 			throw_kind = "frag"
 		elif roll_blind < 0.55:
 			throw_kind = "flash"
@@ -3431,7 +3630,9 @@ func _try_throw_grenade() -> void:
 	elif can_see_player and dist >= 6.0 and dist <= 30.0:
 		target = _aim_pos() + Vector3(0, 0.4, 0)
 		var roll := randf()
-		if kind == "grenadier" and grenades > 0 and roll < 0.45:
+		# 看得见目标时也一样：爆破手 0.6、掷弹兵 0.45。
+		var frag_seen := 0.6 if kind == "sapper" else 0.45
+		if (kind == "grenadier" or kind == "sapper") and grenades > 0 and roll < frag_seen:
 			throw_kind = "frag"
 		elif dist < 16.0 and roll < 0.75:
 			throw_kind = "flash" if roll < 0.6 else "impact"
@@ -3449,7 +3650,8 @@ func _try_throw_grenade() -> void:
 
 	if throw_kind == "frag":
 		grenades -= 1
-		_grenade_cooldown = 6.0
+		# 爆破手冷却更短：同一场交火里能多甩一颗。
+		_grenade_cooldown = 4.5 if kind == "sapper" else 6.0
 	else:
 		# 烟雾/闪光/碰炸不占破片配额，但冷却更长，避免整队连环糊烟。
 		_grenade_cooldown = 9.0
@@ -3517,12 +3719,18 @@ const HM_HIP_Y := 0.95
 const HM_THIGH := 0.45
 const HM_SHIN := 0.43
 const HM_FOOT_LEN := 0.27
-const HM_UPPER_ARM := 0.30
-const HM_FOREARM := 0.26
+const HM_UPPER_ARM := 0.34
+const HM_FOREARM := 0.32
 ## 肩关节（相对 UpperBody；UpperBody 在 1.15，所以肩 ≈ 1.425）。
 ## x = 0.168：加上三角肌胶囊半径 0.058 后外缘 0.226，肩宽正好 0.45。
 const HM_SHOULDER := Vector3(0.168, 0.275, -0.02)
 const HM_LEG_X := 0.135
+## 端枪姿态：枪托底板压在右肩前下方（三角肌外沿），枪口朝前偏内 5.7°、抬 1.7°。
+## pocket 是枪托底板的目标点（UpperBody 局部）：x 落在三角肌上、y 在肩下 7 cm、
+## z 取三角肌/胸肌前表面（-0.07）前面 2 cm，靠肩但不埋进胸里。
+const AIM_STOCK_POCKET := Vector3(0.180, 0.205, -0.090)
+const AIM_GUN_PITCH := 0.030
+const AIM_GUN_YAW := 0.100
 const SOLDIER_BODY_GLB := "res://assets/characters/soldier_body.glb"
 const SOLDIER_ARMS_GLB := "res://assets/characters/soldier_arms.glb"
 const BOSS_BODY_GLB := "res://assets/characters/boss_body.glb"
@@ -3530,6 +3738,9 @@ const FP_HAND_GLB := "res://assets/characters/fp_hand.glb"
 static var _soldier_body_scene: PackedScene = null
 static var _soldier_arms_meshes: Dictionary = {}
 static var _soldier_glb_checked := false
+## 按路径缓存的蒙皮身体场景：type_def["body_glb"] 指向不同模型时每个路径只 load 一次。
+## 加载失败的那次也缓存（值是默认兵体），同一路径不会反复重试。
+static var _body_scene_cache: Dictionary = {}
 ## Boss 身体（蒙皮）+ 手臂/手甲（IK 驱动，不蒙皮，单独导出）。
 static var _boss_body_scene: PackedScene = null
 static var _boss_arm_meshes: Dictionary = {}
@@ -3581,6 +3792,24 @@ static func _ensure_soldier_glbs() -> void:
 			hinst.queue_free()
 
 
+## 蒙皮身体的唯一解析点：type_def["body_glb"] 空串 = 默认兵体（soldier_body.glb），
+## 给了路径就按路径缓存加载；路径不存在或加载失败一律回退默认，绝不让整具人消失。
+static func _resolve_body_scene(type_def: Dictionary) -> PackedScene:
+	var raw: Variant = type_def.get("body_glb", "")
+	var path := "" if raw == null else String(raw)
+	if path == "":
+		return _soldier_body_scene
+	if _body_scene_cache.has(path):
+		return _body_scene_cache[path] as PackedScene
+	var scene: PackedScene = null
+	if ResourceLoader.exists(path):
+		scene = load(path) as PackedScene
+	if scene == null:
+		scene = _soldier_body_scene
+	_body_scene_cache[path] = scene
+	return scene
+
+
 func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	var body_color: Color = type_def["body_color"]
 	var gear_color: Color = type_def["gear_color"]
@@ -3597,7 +3826,10 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	root.scale = Vector3.ONE * scale_factor
 
 	_ensure_soldier_glbs()
-	var use_glb_body := (not boss) and (_soldier_body_scene != null)
+	# 身体来源只在这里解析一次：use_glb_body 判定与挂网格都用同一个结果。
+	var body_scene := _resolve_body_scene(type_def)
+	var use_glb_body := (not boss) and (body_scene != null) \
+		and not bool(type_def.get("procedural_body", false))
 	# Boss 有专门的护甲 GLB：有就用，没有才退回方盒子 Boss。
 	var use_glb_boss := boss and (_boss_body_scene != null)
 	var use_glb_skin := use_glb_body or use_glb_boss
@@ -3638,6 +3870,10 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 		_bevel(upper, Vector3(0, 0.215, -0.15), Vector3(0.40, 0.055, 0.035),
 			uniform_mat, 0.012, true)
 
+	# 医疗兵：背后一块白底红十字的反光牌，暗处也认得出谁是卫生员。
+	if kind == "medic" or bool(type_def.get("medic", false)):
+		_build_medic_mark(upper)
+
 	# 派系可选的头巾色块：塔利班等武装在额头缠一条布带。
 	if type_def.has("headband_color"):
 		var band_color: Color = type_def["headband_color"]
@@ -3652,11 +3888,74 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	# 「装备强化件」和面具滤罐（自检要数滤罐圆柱）。
 	if boss:
 		_build_boss_armor(root, upper, head, use_glb_boss)
+	# 扩展兵种的小件：每个兵种只加 1~2 件，剪影分得开就够（不改变装备体系）。
+	_build_kind_gear(upper)
 	_build_rig(root, upper)
 	if use_glb_body:
-		_attach_glb_soldier_mesh(body_color, gear_color)
+		_attach_glb_soldier_mesh(body_color, gear_color, body_scene)
 	elif use_glb_boss:
 		_attach_glb_boss_mesh()
+
+
+## 医疗兵标记：背上一块白牌 + 两根红色发光条拼成的十字。
+## 直接挂在 UpperBody 下，蹲姿/侧身会自动跟随；两个方盒 + 一块倒角板，开销可忽略。
+func _build_medic_mark(upper: Node3D) -> void:
+	var plate_mat := _cached_material("medic_plate", Color(0.90, 0.91, 0.88), 0.0, 0.7)
+	var cross_mat := StandardMaterial3D.new()
+	cross_mat.albedo_color = Color(0.72, 0.09, 0.10)
+	cross_mat.roughness = 0.5
+	# 自发光：室内/夜战也能看见那块红，医疗兵不会藏进阴影里。
+	cross_mat.emission_enabled = true
+	cross_mat.emission = Color(0.62, 0.06, 0.07)
+	cross_mat.emission_energy_multiplier = 1.4
+	# 背牌贴在背心外面：脸朝 -Z，所以背面是 +Z，1.5 厘米厚刚好压出层次。
+	_bevel(upper, Vector3(0, 0.10, 0.155), Vector3(0.20, 0.20, 0.012), plate_mat, 0.006, true)
+	# 红十字：竖条 + 横条，压在背牌上。
+	_part(upper, Vector3(0, 0.10, 0.163), Vector3(0.045, 0.145, 0.008), cross_mat)
+	_part(upper, Vector3(0, 0.10, 0.163), Vector3(0.135, 0.048, 0.008), cross_mat)
+
+
+## 扩展兵种的外观小件。都挂在 UpperBody 下（头件挂 head），蹲姿/侧身自动跟随。
+## 霰弹兵：胸口一排红色霰弹壳；侦察兵：轻装窄织带 + 左臂识别布；爆破手：背包上两块炸药；
+## 刺客：半张脸的面罩；重装突击兵：外挂加厚胸板 + 两块肩甲。
+func _build_kind_gear(upper: Node3D) -> void:
+	match kind:
+		"shotgunner":
+			var strap := _cached_material("kg_shot_strap", Color(0.16, 0.14, 0.11), 0.0, 0.9)
+			var shell := _cached_material("kg_shot_shell", Color(0.62, 0.16, 0.13), 0.1, 0.55)
+			_part(upper, Vector3(0, 0.062, -0.198), Vector3(0.32, 0.052, 0.016), strap, true)
+			for i in 6:
+				var t := float(i) - 2.5
+				_part(upper, Vector3(t * 0.05, 0.062, -0.209),
+					Vector3(0.022, 0.044, 0.012), shell, true)
+		"scout":
+			# 轻装：没有背包，只有一条窄织带和左臂识别布。
+			var webbing := _cached_material("kg_scout_web", Color(0.20, 0.21, 0.16), 0.0, 0.92)
+			var patch := _cached_material("kg_scout_patch", Color(0.46, 0.40, 0.22), 0.0, 0.85)
+			_part_rot(upper, Vector3(0, 0.10, -0.192), Vector3(0.028, 0.30, 0.012),
+				webbing, Vector3(0.0, 0.0, 0.55), true)
+			_part_rot(upper, Vector3(-0.196, 0.185, -0.020), Vector3(0.014, 0.046, 0.048),
+				patch, Vector3(0.0, 0.0, 0.12), true)
+		"sapper":
+			var charge := _cached_material("kg_sap_charge", Color(0.30, 0.26, 0.13), 0.0, 0.8)
+			var wire := _cached_material("kg_sap_wire", Color(0.55, 0.12, 0.10), 0.1, 0.6)
+			for side: float in [-1.0, 1.0]:
+				_part(upper, Vector3(side * 0.065, 0.095, 0.172),
+					Vector3(0.078, 0.105, 0.045), charge, true)
+			_part_rot(upper, Vector3(0.0, 0.175, 0.166), Vector3(0.008, 0.075, 0.008),
+				wire, Vector3(0.25, 0.0, 0.18), true)
+		"assassin":
+			if head != null:
+				var mask := _cached_material("kg_asm_mask", Color(0.045, 0.045, 0.05), 0.15, 0.75)
+				_bevel(head, Vector3(0, -0.074, -0.098), Vector3(0.150, 0.072, 0.046),
+					mask, 0.012, true)
+		"juggernaut":
+			var plate := _cached_material("kg_jug_plate", Color(0.21, 0.22, 0.24), 0.55, 0.42)
+			_bevel(upper, Vector3(0, 0.078, -0.172), Vector3(0.40, 0.255, 0.048),
+				plate, 0.03, true)
+			for side: float in [-1.0, 1.0]:
+				_dome(upper, Vector3(side * 0.205, 0.215, -0.020), 0.086, 0.078,
+					plate, 10, 2, Vector3.ZERO, true)
 
 
 ## 仅建腿部空骨节点（使用 GLB 蒙皮网格时不需要程序化几何，但骨架/布娃娃/联机死亡仍需节点）。
@@ -3684,15 +3983,26 @@ func _make_leg_rig_nodes(root: Node3D, x: float, is_right: bool) -> Node3D:
 ## 将 Blender 导出的蒙皮人形 GLB 挂到 HumanoidRig.skeleton，并按材质槽位覆写阵营配色。
 ## 材质走 CharacterMaterials 的「带顶点色」版本：Blender 里烘的顶点 AO
 ## 乘在 albedo 上，装备夹缝、腋下、护具与身体的接触处会自然变暗。
-func _attach_glb_soldier_mesh(body_color: Color, gear_color: Color) -> void:
-	if rig == null or rig.skeleton == null or _soldier_body_scene == null:
+func _attach_glb_soldier_mesh(body_color: Color, gear_color: Color,
+		body_scene: PackedScene = null) -> void:
+	# 调用方已按 type_def["body_glb"] 解析好场景；没传就用默认兵体。
+	var scene := body_scene if body_scene != null else _soldier_body_scene
+	if rig == null or rig.skeleton == null or scene == null:
 		return
 	var uniform_mat := CharacterMaterials.uniform(body_color, true)
 	var gear_mat := CharacterMaterials.gear(gear_color, true)
 	var skin_mat := CharacterMaterials.skin(true)
 	var boot_mat := CharacterMaterials.boot(true)
-	var inst := _soldier_body_scene.instantiate()
+	var inst := scene.instantiate()
 	var soldier_mesh := inst.find_child("SoldierMesh", true, false) as MeshInstance3D
+	if soldier_mesh == null:
+		soldier_mesh = inst.find_child("BossMesh", true, false) as MeshInstance3D
+	if soldier_mesh == null:
+		# 换用的 GLB（真人模型）不一定叫 SoldierMesh：取第一个网格兜底。
+		# soldier_body.glb 里 SoldierMesh 一定存在，走不到这一支，老外观不受影响。
+		for child in inst.find_children("*", "MeshInstance3D", true, false):
+			soldier_mesh = child as MeshInstance3D
+			break
 	if soldier_mesh == null or soldier_mesh.mesh == null:
 		inst.queue_free()
 		return
@@ -3831,8 +4141,10 @@ func _build_rig(root: Node3D, upper: Node3D) -> void:
 	if right_foot != null:
 		rig.attach_foot("shin_r", right_foot)
 	rig.attach_loose_meshes("spine", root)
+	# 动画层跟骨架一起建：每帧由它算躯干/头/腿的姿态，再写进 rig。
+	motion = HumanoidMotionScript.new()
 
-	# 黑杰克小队特殊标记：全黑护目带 + 胸口黑色识别片，远处也能认出这支精锐。
+	# 暗影小队特殊标记：全黑护目带 + 胸口黑色识别片，远处也能认出这支精锐。
 	if faction_id == "blackfox":
 		var mark_mat := StandardMaterial3D.new()
 		mark_mat.albedo_color = Color(0.015, 0.015, 0.018)
@@ -3841,6 +4153,71 @@ func _build_rig(root: Node3D, upper: Node3D) -> void:
 		_part(head, Vector3(0, 0.058, -0.104), Vector3(0.20, 0.07, 0.022), mark_mat, true)
 		_part(upper, Vector3(0, 0.02, -0.156), Vector3(0.18, 0.10, 0.014), mark_mat, true)
 		_part(upper, Vector3(0, 0.235, -0.142), Vector3(0.40, 0.045, 0.02), mark_mat, true)
+	else:
+		# 另外三个派系各加两三件小件：剪影上有区别，但不变装备体系。
+		_build_faction_look(upper)
+
+
+## 派系外观差异：铁锈帮破布头巾 + 斜挎弹带；亡命佣兵软帽护目镜 + 臂章；
+## 曜石保安盔罩面罩 + 臂章弹袋。都挂在 UpperBody/Head 下，蹲姿侧身自动跟随。
+func _build_faction_look(upper: Node3D) -> void:
+	if head == null:
+		return
+	# 头饰尺寸按 soldier_body.glb 实测：头骨中心在 y 0，头盔占 y −0.14..0.20、
+	# 半宽 0.16。布套半径 0.17 才能真的包在头盔外面，否则整块埋在网格里看不见。
+	var cloth := Color(0.28, 0.21, 0.13)
+	if faction_id == "irregular":
+		cloth = Color(0.25, 0.27, 0.22)
+	elif faction_id == "taliban":
+		cloth = Color(0.42, 0.38, 0.30)
+	var cloth_mat := _cached_material("fl_%s" % cloth.to_html(), cloth, 0.0, 0.92)
+	var dark_mat := _cached_material("fl_dark", Color(0.09, 0.09, 0.085), 0.0, 0.85)
+	var brass_mat := _cached_material("fl_brass", Color(0.52, 0.42, 0.22), 0.7, 0.4)
+	match faction_id:
+		"bandit":
+			# 破布头巾：只缠头盔下半圈，露出盔顶；后面打结、留两截布尾。
+			_taper(head, Vector3(0, -0.046, 0.004), 0.162, 0.166, 0.042, cloth_mat, 16, true)
+			_bevel(head, Vector3(0, -0.070, -0.104), Vector3(0.152, 0.062, 0.048),
+				cloth_mat, 0.012, true)
+			_part(head, Vector3(0, -0.010, 0.156), Vector3(0.052, 0.044, 0.038), cloth_mat, true)
+			_part_rot(head, Vector3(0.026, -0.082, 0.162), Vector3(0.026, 0.086, 0.011),
+				cloth_mat, Vector3(0.26, 0.0, 0.12), true)
+			_part_rot(head, Vector3(-0.024, -0.094, 0.156), Vector3(0.022, 0.070, 0.010),
+				cloth_mat, Vector3(0.40, 0.0, -0.14), true)
+			# 斜挎弹带：从左肩到右腰，带面压几颗黄铜弹壳。
+			_part_rot(upper, Vector3(0, 0.075, -0.196), Vector3(0.052, 0.32, 0.020),
+				cloth_mat, Vector3(0.0, 0.0, 0.60), true)
+			for i in 5:
+				var t := float(i) / 4.0 - 0.5
+				_part_rot(upper, Vector3(t * 0.21, 0.075 - t * 0.19, -0.208),
+					Vector3(0.015, 0.030, 0.010), brass_mat, Vector3(0.0, 0.0, 0.60), true)
+		"irregular":
+			# 软帽：盔沿下一圈前檐 + 盔顶压一副护目镜；头盔本身保留。
+			_part(head, Vector3(0, -0.050, -0.178), Vector3(0.212, 0.016, 0.098),
+				cloth_mat, true)
+			_part(head, Vector3(0, -0.038, -0.148), Vector3(0.196, 0.028, 0.052),
+				cloth_mat, true)
+			_part(head, Vector3(0, 0.040, -0.158), Vector3(0.212, 0.048, 0.034),
+				dark_mat, true)
+			var lens_mat := _cached_material("fl_lens", Color(0.20, 0.30, 0.34), 0.35, 0.18)
+			_part(head, Vector3(0, 0.040, -0.176), Vector3(0.178, 0.030, 0.006),
+				lens_mat, true)
+			# 右臂臂章：一小块橙棕色识别布。
+			var patch := _cached_material("fl_patch_merc", Color(0.52, 0.34, 0.15), 0.0, 0.85)
+			_part_rot(upper, Vector3(0.200, 0.200, -0.020), Vector3(0.016, 0.044, 0.050),
+				patch, Vector3(0.0, 0.0, -0.12), true)
+		"taliban":
+			# 盔罩：整顶盖住；下半张脸蒙面；左臂臂章 + 胸前三个弹袋。
+			_dome(head, Vector3(0, -0.052, 0.002), 0.170, 0.252, cloth_mat, 14, 2)
+			var wrap_mat := _cached_material("fl_wrap", Color(0.24, 0.23, 0.20), 0.0, 0.94)
+			_bevel(head, Vector3(0, -0.090, -0.096), Vector3(0.158, 0.072, 0.050),
+				wrap_mat, 0.014, true)
+			var band := _cached_material("fl_band_guard", Color(0.58, 0.13, 0.12), 0.0, 0.8)
+			_part_rot(upper, Vector3(-0.200, 0.200, -0.018), Vector3(0.016, 0.042, 0.046),
+				band, Vector3(0.0, 0.0, 0.12), true)
+			for i in 3:
+				_part(upper, Vector3((float(i) - 1.0) * 0.072, 0.015, -0.196),
+					Vector3(0.050, 0.074, 0.030), dark_mat, true)
 
 
 ## 夜间给头部加一副双筒夜视仪：两个圆筒 + 一个横向支架/电池盒。
@@ -3954,6 +4331,12 @@ func clear_night_vision() -> void:
 ## 供联机替身复用敌人外形：在外部节点上构建一套人形视觉，不把 EnemyAgent 放进场景树。
 ## 返回各部件引用（头/腿/枪/枪口/基准枪长），替身据此做死亡隐藏与枪械缩放。
 func build_proxy_visual(root: Node3D, type_def: Dictionary) -> Dictionary:
+	# 替身不走 configure()，这里补上建模要用到的兵种与派系配色，
+	# 否则联机替身/预览图会一律使用默认颜色。
+	if type_def.has("kind"):
+		kind = str(type_def["kind"])
+	_body_color = type_def.get("body_color", _body_color)
+	_gear_color = type_def.get("gear_color", _gear_color)
 	_build_humanoid(root, type_def)
 	return {
 		"head": head,
@@ -3972,9 +4355,12 @@ func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
 		_gear_mat: Material, skin_mat: Material, body_color: Color) -> void:
 	var weapon_id := WorldWeaponScript.weapon_id_for_kind(kind)
 	var gun := WorldWeaponScript.build(weapon_id, "", length)
-	# 枪托后端顶到胸口前沿（-0.12），枪身从胸前偏右伸出，枪口朝 -Z。
-	gun.position = Vector3(0.15, 0.02, -0.12 - length * 0.4)
-	gun.rotation.x = 0.05
+	# 枪位：把「枪托底板」压到右肩前下方，枪口朝前。
+	# 底板位置从模型几何自己量（_gun_stock_plate），不再按 length 猜系数——
+	# 换枪 / 换镜 / 改长度后枪托还压在肩上，弹匣和枪托也不会插进胸腹。
+	var stock_local: Vector3 = _gun_stock_plate(gun)
+	var gun_basis := Basis(Vector3.UP, AIM_GUN_YAW) * Basis(Vector3.RIGHT, AIM_GUN_PITCH)
+	gun.transform = Transform3D(gun_basis, AIM_STOCK_POCKET - gun_basis * stock_local)
 	upper.add_child(gun)
 
 	_muzzle_marker = gun.find_child("Muzzle", true, false) as Marker3D
@@ -3985,45 +4371,102 @@ func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
 		gun.add_child(_muzzle_marker)
 
 	# 手的位置取模型上的真实握点，换枪/换镜后不会脱把。
+	# 直接复用第一人称的 grip_pose：它自带掌根偏移与左右手的包裹角，
+	# 敌人手上不再是"握点=手腕"的悬空方块。
 	var rear := gun.find_child("GripRear", true, false) as Marker3D
 	var front := gun.find_child("GripFront", true, false) as Marker3D
-	var grip_hand: Vector3 = gun.transform * (
-		rear.position if rear != null else Vector3(0, -0.10, length * 0.10))
-	var guard_hand: Vector3 = gun.transform * (
-		front.position if front != null else Vector3(0, -0.055, -length * 0.18))
+	var rear_t: Transform3D = gun.transform * (
+		rear.transform if rear != null
+		else Transform3D(Basis(), Vector3(0, -0.10, length * 0.10)))
+	var front_t: Transform3D = gun.transform * (
+		front.transform if front != null
+		else Transform3D(Basis(), Vector3(0, -0.055, -length * 0.18)))
 	var right_shoulder := HM_SHOULDER
 	var left_shoulder := Vector3(-HM_SHOULDER.x, HM_SHOULDER.y, HM_SHOULDER.z)
-	var right_elbow := _solve_elbow(right_shoulder, grip_hand, HM_UPPER_ARM, HM_FOREARM, 1.0)
-	var left_elbow := _solve_elbow(left_shoulder, guard_hand, HM_UPPER_ARM, HM_FOREARM, -1.0)
+	# 两骨 IK 的硬极限：手离肩一旦接近臂长，肘部塌成直线，整条胳膊退化成
+	# 一根粗管子。右手握后握把本来就够得到；左肩到护木握点比臂长还远（长枪更明显），
+	# 所以左手沿枪轴往机匣方向滑到左肩刚好够得到——手始终贴在枪上，
+	# 不再用 _reach_point 把腕子从枪上拽下来（拽下来手就不在握把上了）。
+	var reach := (HM_UPPER_ARM + HM_FOREARM) * 0.88
+	var right_hand_t: Transform3D = FpHandsScript.grip_pose(rear_t, true, "rifle")
+	var left_hand_t: Transform3D = _support_hand_pose(gun, front_t, left_shoulder, reach)
+	if right_hand_t.origin.distance_to(right_shoulder) > reach:
+		right_hand_t = Transform3D(right_hand_t.basis,
+			_reach_point(right_shoulder, right_hand_t.origin, reach))
+	var grip_hand: Vector3 = right_hand_t.origin
+	var guard_hand: Vector3 = left_hand_t.origin
+	# 肘用正式两骨解算，极向量只决定肘朝哪弯：
+	# 右肘顺着大臂垂在右肋外下（抵肩时手臂本来就是折起来的，垂肘才自然），
+	# 左肘外下前方。原来的 55:45 偏置混合会把右肘顶成 x=0.37 的"鸡翅膀"、
+	# 把左肘拉到胸前中线，两臂就在胸前交叉了。
+	# 手腕在握把上是折的（实测右腕轴和前臂轴差 62.7°、左 10.1°），这是握把姿势本身，
+	# 掰直手掌手指就离开握把了，所以不改姿势，改由 _mount_glove 的腕垫把交叉处封住。
+	var right_elbow := _solve_elbow(right_shoulder, grip_hand, HM_UPPER_ARM, HM_FOREARM,
+		Vector3(0.30, -0.90, 0.12))
+	var left_elbow := _solve_elbow(left_shoulder, guard_hand, HM_UPPER_ARM, HM_FOREARM,
+		Vector3(-0.85, -0.45, 0.10))
 
 	# 上臂靠肩粗、靠肘细；前臂靠肘粗、靠腕细。优先使用 Blender 雕刻手臂网格，
 	# 没有时退回程序化锥形柱。
 	# 袖子用纯色布料，不用迷彩：迷彩贴到圆柱手臂上会变成一圈圈条纹。
 	var sleeve_mat := CharacterMaterials.sleeve_tinted(body_color)
-	if _soldier_arms_meshes.has("UpperArm") and _soldier_arms_meshes.has("ForeArm"):
-		_arm_mesh_seg(upper, right_shoulder, right_elbow, _soldier_arms_meshes["UpperArm"], sleeve_mat)
-		_arm_mesh_seg(upper, right_elbow, grip_hand, _soldier_arms_meshes["ForeArm"], sleeve_mat)
-		_arm_mesh_seg(upper, left_shoulder, left_elbow, _soldier_arms_meshes["UpperArm"], sleeve_mat)
-		_arm_mesh_seg(upper, left_elbow, guard_hand, _soldier_arms_meshes["ForeArm"], sleeve_mat)
+	# 前臂优先用第一人称袖子网格：它的腕端环半径 0.035 本来就是照手套 Cuff
+	# 内腔（半高 0.0363）做的，直接对接就不会再出现"袖口悬空、能看穿手腕"的断口。
+	# 它的 +Y 朝腕，和 soldier_arms 的 +Y 朝肩相反，靠 flip 参数翻 180°。
+	FpHandsScript._ensure_fp_hand_glb()
+	var fore_mesh: Mesh = FpHandsScript._fp_sleeve_fore
+	# 手套腕口实测半宽 0.0408 / 半高 0.0363，袖子最大端 r=0.05：girth 必须 <= 0.69，
+	# 否则袖管从手背穿出来（0.80 时能看到一块楔形）。
+	var fore_girth := 0.69
+	var fore_flip := true
+	if fore_mesh == null:
+		fore_flip = false
+		fore_girth = 0.74
+		if _soldier_arms_meshes.has("ForeArm"):
+			fore_mesh = _soldier_arms_meshes["ForeArm"] as Mesh
+	if _soldier_arms_meshes.has("UpperArm"):
+		_arm_mesh_seg(upper, right_shoulder, right_elbow, _soldier_arms_meshes["UpperArm"], sleeve_mat, 0.72)
+		_arm_mesh_seg(upper, left_shoulder, left_elbow, _soldier_arms_meshes["UpperArm"], sleeve_mat, 0.72)
 	else:
-		_limb_taper(upper, right_shoulder, right_elbow, 0.060, 0.048, sleeve_mat)
-		_limb_taper(upper, right_elbow, grip_hand, 0.050, 0.040, sleeve_mat)
-		_limb_taper(upper, left_shoulder, left_elbow, 0.060, 0.048, sleeve_mat)
-		_limb_taper(upper, left_elbow, guard_hand, 0.050, 0.040, sleeve_mat)
-	# 肩/肘关节球：平滑过渡，避免接缝。
-	_sphere(upper, right_shoulder + Vector3(-0.012, -0.016, 0.0), 0.050, 0.096, sleeve_mat,
-		10, 5)
-	_sphere(upper, left_shoulder + Vector3(0.012, -0.016, 0.0), 0.050, 0.096, sleeve_mat,
-		10, 5)
-	_sphere(upper, right_elbow, 0.046, 0.092, sleeve_mat, 10, 5)
-	_sphere(upper, left_elbow, 0.046, 0.092, sleeve_mat, 10, 5)
+		_limb_taper(upper, right_shoulder, right_elbow, 0.054, 0.043, sleeve_mat)
+		_limb_taper(upper, left_shoulder, left_elbow, 0.054, 0.043, sleeve_mat)
+	# 前臂不画到腕心：腕心已经埋在手套壳体里，袖管到那儿会被壳子切出一道楔形。
+	# 到腕前 9cm 收住（离手套壳足够远，断口环不会从手背透出来），剩下这一段
+	# 交给 _mount_glove 的锥形袖筒从腕后斜插进腕口内腔。
+	var right_fore: Vector3 = (grip_hand - right_elbow).normalized()
+	var left_fore: Vector3 = (guard_hand - left_elbow).normalized()
+	var right_fore_end: Vector3 = grip_hand - right_fore * 0.090
+	var left_fore_end: Vector3 = guard_hand - left_fore * 0.090
+	if fore_mesh != null:
+		_arm_mesh_seg(upper, right_elbow, right_fore_end, fore_mesh, sleeve_mat, fore_girth, fore_flip)
+		_arm_mesh_seg(upper, left_elbow, left_fore_end, fore_mesh, sleeve_mat, fore_girth, fore_flip)
+	else:
+		_limb_taper(upper, right_elbow, right_fore_end, 0.042, 0.0335, sleeve_mat)
+		_limb_taper(upper, left_elbow, left_fore_end, 0.042, 0.0335, sleeve_mat)
+	# 肩/肘关节球：平滑过渡，避免接缝。肘球必须比前臂肘端的开口（0.85×0.05=0.0425）
+	# 大一圈，否则袖子网格的环口会从球里透出来，折角处看到一圈锯齿状断口。
+	# 原来 0.036 比两侧都细，也是同一个问题。
+	# 关节球要细分够：球面只有 14 个径向面时，剪影是"齿轮"，贴在管口外侧特别扎眼。
+	# 肘球 0.042（管口实测 r=0.0288，球露 1.3cm），肩球 0.040（管口 0.0314）。
+	_sphere(upper, right_shoulder + Vector3(-0.012, -0.016, 0.0), 0.040, 0.080, sleeve_mat,
+		16, 6)
+	_sphere(upper, left_shoulder + Vector3(0.012, -0.016, 0.0), 0.040, 0.080, sleeve_mat,
+		16, 6)
+	_sphere(upper, right_elbow, 0.042, 0.086, sleeve_mat, 20, 8)
+	_sphere(upper, left_elbow, 0.042, 0.086, sleeve_mat, 20, 8)
 	_arm_joints = {"rs": right_shoulder, "re": right_elbow, "rh": grip_hand,
 		"ls": left_shoulder, "le": left_elbow, "lh": guard_hand}
-	# 手：优先用雕刻过的战术手套（和玩家同款），朝向按握点算：
-	# 手指 -Z、拇指 +X、手心 -Y。这样手指是绕着握把卷起来的，
-	# 而不是像旧版那样一块方盒子杵在枪上。
+	# 手：优先用第一人称那套雕刻手套零件（含护片/绑带），朝向由 grip_pose 给出：
+	# 手指 -Z、拇指 +X、手心 -Y，手指是绕着握把卷起来的。
 	var glove_mat := CharacterMaterials.glove(0.0, true)
-	if not _soldier_glove_parts.is_empty():
+	var pad_mat := CharacterMaterials.glove_pad(0.0, true)
+	var strap_mat := CharacterMaterials.glove_strap(0.0, true)
+	FpHandsScript._ensure_fp_hand_glb()
+	if not FpHandsScript._fp_glove_parts.is_empty():
+		# 只有一只左手手套，右手必须沿 X 轴镜像（拇指才朝外）。
+		_mount_glove(upper, right_hand_t, true, glove_mat, pad_mat, strap_mat, sleeve_mat, right_fore)
+		_mount_glove(upper, left_hand_t, false, glove_mat, pad_mat, strap_mat, sleeve_mat, left_fore)
+	elif not _soldier_glove_parts.is_empty():
 		var right_basis := _enemy_grip_basis(gun, true)
 		var left_basis := _enemy_grip_basis(gun, false)
 		for gspec: Array in [[grip_hand, right_basis], [guard_hand, left_basis]]:
@@ -4057,6 +4500,39 @@ func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
 				Vector3(0.086, 0.032, 0.086), uniform_mat, gun.rotation, true)
 
 
+## 把一只手套的零件挂到手腕位置；右手用 X 轴镜像复用同一份网格。
+## 手腕处补一段锥形袖筒：手套腕口内腔实测半宽 0.0408 / 半高 0.0363，前臂末端
+## 只有 0.025 左右，不补这一段从侧面就能看穿手腕（圆柱断口）。
+## 锥筒从前臂断口处（腕后 7.8cm，半径 0.0315 盖住 0.027 的袖管口）斜插进腕口
+## 内腔（局部 z=0.025，半径 0.028），两端都埋在实体里看不见；锥面本身补上断口。
+## 手套自带的 Cuff/CuffStrap（局部 z 0.042~0.076）整圈露在外面。
+func _mount_glove(parent: Node3D, hand_t: Transform3D, mirrored: bool,
+		glove_mat: Material, pad_mat: Material, strap_mat: Material,
+		sleeve_mat: Material = null, fore_dir: Vector3 = Vector3.BACK) -> void:
+	var holder := Node3D.new()
+	holder.transform = hand_t
+	if mirrored:
+		holder.scale = Vector3(-1, 1, 1)
+	parent.add_child(holder)
+	if sleeve_mat != null:
+		# 锥形袖筒：从袖管断口（腕后 9cm，半径 0.0272 与袖管口齐平，端面同色封住）
+		# 斜插进手套腕口内腔（手套局部 z=0.052，内腔实测半宽 0.0408 / 半高 0.0378，
+		# 前端 0.031 埋在里面看不见）；20 段径向防止近景露出多边形棱面。
+		var back: Vector3 = (hand_t.affine_inverse().basis * fore_dir).normalized()
+		_limb_taper(holder, back * 0.090, Vector3(0, 0, 0.052), 0.0272, 0.031, sleeve_mat,
+			false, 20)
+	for part_name: String in FpHandsScript._fp_glove_parts.keys():
+		var spec: Dictionary = FpHandsScript._fp_glove_parts[part_name]
+		var tag := str(spec.get("tag", "glove"))
+		var ginst := MeshInstance3D.new()
+		ginst.mesh = spec["mesh"] as Mesh
+		ginst.material_override = pad_mat if tag == "pad" else (
+			strap_mat if tag == "strap" else glove_mat)
+		ginst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ginst.visibility_range_end = 140.0
+		holder.add_child(ginst)
+
+
 ## 敌人手部朝向：手指 -Z、拇指 +X、手心 -Y（和第一人称手套同一套约定）。
 ## 右手握后握把：手背朝枪的右、掌心朝枪的左，拇指沿握把往下往前。
 ## 左手托前握把：手背朝枪的左、掌心朝枪的右。
@@ -4075,32 +4551,107 @@ static func _enemy_grip_basis(gun: Node3D, is_right: bool) -> Basis:
 	return Basis(x_axis, y_axis, z_axis)
 
 
-## 两骨解算：给定肩和手，按上臂/前臂的固定长度求肘。
-## 够不到时（长枪的前握把离肩太远，比整条手臂还长）沿肩→手直线伸出上臂，
-## 前臂由 _limb 的可变长度接上——宁可前臂略长，也不能让手离开枪。
+## 手肘位置：肩→手方向与"朝外下方偏后"偏置按 55:45 混合后取上臂长度。
+func _elbow_point(shoulder: Vector3, hand: Vector3, bias: Vector3, l1: float) -> Vector3:
+	var reach := (hand - shoulder).normalized() * 0.62 + bias.normalized() * 0.38
+	if reach.length_squared() < 1e-6:
+		return shoulder + Vector3(0, -l1, 0)
+	return shoulder + reach.normalized() * l1
+
+
+## 把点沿"肩→点"方向拉到半径 r 内：手臂够不到的距离直接压回可达范围。
+func _reach_point(shoulder: Vector3, target: Vector3, r: float) -> Vector3:
+	var d := target - shoulder
+	var dist := d.length()
+	if dist <= r or dist < 0.0001:
+		return target
+	return shoulder + d * (r / dist)
+
+
+## 两骨解算：给定肩和手，按上臂/前臂的固定长度求肘；pole 只决定肘往哪边弯。
+## 够不到时（前握把比整条手臂还远）沿 pole 撑开上臂，前臂再接上。
 func _solve_elbow(shoulder: Vector3, hand: Vector3, l1: float, l2: float,
-		side: float) -> Vector3:
+		pole: Vector3) -> Vector3:
 	var delta := hand - shoulder
 	var d := delta.length()
 	if d < 0.001:
 		return shoulder + Vector3(0, -l1, 0)
 	var dir := delta / d
+	# 极向量去掉沿肩→手方向的分量，剩下的就是"肘该偏向哪边"。
+	var perp := pole - dir * pole.dot(dir)
+	if perp.length_squared() < 1e-6:
+		perp = Vector3(dir.y, -dir.x, 0.0)
+	var bend := perp.normalized()
 	if d >= l1 + l2 - 0.005:
-		# 够不到：长枪的前握把离肩比整条手臂还远。上臂不能直指目标，
-		# 否则它会从胸口里穿过去；朝外下方撑开 30%，前臂再伸直接上。
-		var bend := Vector3(side * 0.55, -0.55, 0.05)
-		bend -= dir * bend.dot(dir)
-		if bend.length_squared() < 1e-6:
-			bend = Vector3(side, 0, 0)
-		return shoulder + (dir + bend.normalized() * 0.38).normalized() * l1
+		return shoulder + (dir + bend * 0.38).normalized() * l1
 	var a := (l1 * l1 - l2 * l2 + d * d) / (2.0 * d)
 	var h := sqrt(maxf(l1 * l1 - a * a, 0.0))
-	# 肘部朝外下方并略向前：贴着肋部会穿模，往侧面撑开才有"抬枪"的姿势。
-	var perp := Vector3(side * 0.72, -0.66, 0.20)
-	perp -= dir * perp.dot(dir)
-	if perp.length_squared() < 1e-6:
-		perp = Vector3(side, 0, 0)
-	return shoulder + dir * a + perp.normalized() * h
+	return shoulder + dir * a + bend * h
+
+
+## 托枪手：护木握点超过臂长时，沿枪轴朝机匣方向滑到左肩刚好够得到的位置。
+## 滑的是握点本身（手一直握在枪上），二分 12 次找边界。
+func _support_hand_pose(gun: Node3D, mark: Transform3D, shoulder: Vector3,
+		reach: float) -> Transform3D:
+	var pose: Transform3D = FpHandsScript.grip_pose(mark, false, "rifle")
+	if pose.origin.distance_to(shoulder) <= reach:
+		return pose
+	# 枪的 +Z 指向枪托，所以沿它滑就是往机匣/弹匣井方向收。
+	var toward_body: Vector3 = (gun.transform.basis * Vector3.BACK).normalized()
+	var lo := 0.0
+	var hi := 0.19
+	for _i in 12:
+		var mid: float = (lo + hi) * 0.5
+		var probe := Transform3D(mark.basis, mark.origin + toward_body * mid)
+		if FpHandsScript.grip_pose(probe, false, "rifle").origin.distance_to(shoulder) <= reach:
+			hi = mid
+		else:
+			lo = mid
+	var slid := Transform3D(mark.basis, mark.origin + toward_body * hi)
+	return FpHandsScript.grip_pose(slid, false, "rifle")
+
+
+## 枪托底板中心（枪根局部坐标）：取整把枪 +Z 最靠后的那一层几何的重心。
+## 光学瞄具不会伸到枪托后面，所以 z 最大处就是枪托面——按它定位，
+## 换武器/换长度后枪托仍然压在肩上。
+func _gun_stock_plate(gun: Node3D) -> Vector3:
+	var pts := PackedVector3Array()
+	var zmax := -1.0e9
+	for child in gun.find_children("*", "MeshInstance3D", true, false):
+		var inst := child as MeshInstance3D
+		if inst == null or inst.mesh == null:
+			continue
+		var rel := _xform_in(gun, inst)
+		for s in inst.mesh.get_surface_count():
+			var arrays: Array = inst.mesh.surface_get_arrays(s)
+			if arrays.size() <= Mesh.ARRAY_VERTEX:
+				continue
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			for v in verts:
+				var w: Vector3 = rel * v
+				pts.append(w)
+				zmax = maxf(zmax, w.z)
+	if pts.is_empty():
+		return Vector3(0.0, 0.0, 0.38)
+	var sum := Vector3.ZERO
+	var count := 0
+	for w in pts:
+		if w.z >= zmax - 0.05:
+			sum += w
+			count += 1
+	if count == 0:
+		return Vector3(0.0, 0.0, zmax)
+	return sum / float(count)
+
+
+## node 相对 root 的变换（中间可能隔着几层容器）。
+func _xform_in(root: Node3D, node: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var cur: Node3D = node
+	while cur != null and cur != root:
+		xf = cur.transform * xf
+		cur = cur.get_parent() as Node3D
+	return xf
 
 
 func _build_armor_model(root: Node3D, upper: Node3D, head_node: Node3D,
@@ -4235,8 +4786,10 @@ func _build_boss_gun(upper: Node3D, length: float, gear_mat: Material,
 	var guard_hand: Vector3 = gun.transform * Vector3(0, -0.07, -L * 0.14)
 	var right_shoulder := HM_SHOULDER
 	var left_shoulder := Vector3(-HM_SHOULDER.x, HM_SHOULDER.y, HM_SHOULDER.z)
-	var right_elbow := _solve_elbow(right_shoulder, grip_hand, HM_UPPER_ARM, HM_FOREARM, 1.0)
-	var left_elbow := _solve_elbow(left_shoulder, guard_hand, HM_UPPER_ARM, HM_FOREARM, -1.0)
+	var right_elbow := _elbow_point(right_shoulder, grip_hand,
+		Vector3(0.38, -0.84, 0.30), HM_UPPER_ARM)
+	var left_elbow := _elbow_point(left_shoulder, guard_hand,
+		Vector3(-0.38, -0.84, 0.26), HM_UPPER_ARM)
 
 	# 手臂比普通敌人粗：撑起这把重枪的份量。
 	# 有 Boss 专用雕刻网格就用它，没有才退回圆柱。
@@ -4487,16 +5040,27 @@ func _make_leg(root: Node3D, x: float, mat: Material, boot_mat: Material) -> Nod
 	return pivot
 
 
+## 姿态动画总入口：把本帧输入喂给动画层，再由它一次性写骨骼。
+## 步频、相位、摆幅、前倾、受击晃动都在 HumanoidMotion 内部积分，
+## 外部不能再自己累加相位（旧版 _walk_phase 就是干这个的，现在归动画层管）。
 func _update_walk_animation(delta: float) -> void:
 	if rig == null:
 		return
-	# 摆腿改由骨架驱动：大腿骨前后摆 + 骨盆起伏，两条腿的枢轴节点不再自己转。
+	if motion == null:
+		# 兜底：动画层没建起来（异常路径）时退回原来的直接摆腿，至少腿还在动。
+		var fallback_speed := Vector2(velocity.x, velocity.z).length()
+		rig.animate_locomotion(delta, fallback_speed, 0.0)
+		return
 	var speed := Vector2(velocity.x, velocity.z).length()
-	if speed > 0.4:
-		_walk_phase += delta * (3.0 + speed * 1.6)
-	# 站定也必须调用：骨架内部会把摆幅平滑收回。以前只在 speed>0.4 时调用，
-	# 敌人一停就定格在迈步中间，腿像被按了暂停。
-	rig.animate_locomotion(delta, speed, _walk_phase)
+	# 敌人没有「冲刺键」：跑得比追击速度还快才算冲刺（脱困侧移、被逼退会有短时超速）。
+	var sprinting: bool = speed > combat_speed * 1.05
+	# 换弹进度做成 0 → 1 → 0 的钟形：装到一半躯干压得最低，装完回正。
+	var reload_w := 0.0
+	if reloading and _reload_duration > 0.01:
+		reload_w = 1.0 - absf(_reload_timer / _reload_duration * 2.0 - 1.0)
+	motion.update(delta, velocity, -global_basis.z, _crouch,
+		-_enemy_lean * LEAN_TORSO_ROLL, sprinting, reload_w, false)
+	motion.apply_to(rig)
 
 
 ## ---- 部件工厂 ----
@@ -4618,7 +5182,7 @@ func _limb(parent: Node3D, from: Vector3, to: Vector3, diameter: float, mat: Mat
 ## 手臂用它替代等粗胶囊——上臂靠肩粗、靠肘细，前臂靠肘粗、靠腕细，
 ## 加上肘关节球，折线才读得出"这是一条胳膊"而不是"两根棍子"。
 func _limb_taper(parent: Node3D, from: Vector3, to: Vector3, r_from: float,
-		r_to: float, mat: Material, detail: bool = false) -> MeshInstance3D:
+		r_to: float, mat: Material, detail: bool = false, segments: int = 10) -> MeshInstance3D:
 	var dir := to - from
 	var seg_len := dir.length()
 	if seg_len < 0.001:
@@ -4630,7 +5194,7 @@ func _limb_taper(parent: Node3D, from: Vector3, to: Vector3, r_from: float,
 	# 这样 top_radius 就落在 to 端。
 	var basis := Basis.looking_at(dir, up) * Basis(Vector3.RIGHT, -PI * 0.5)
 	var inst := MeshInstance3D.new()
-	inst.mesh = _cached_taper(r_to, r_from, seg_len, 10)
+	inst.mesh = _cached_taper(r_to, r_from, seg_len, segments)
 	inst.material_override = mat
 	inst.transform = Transform3D(basis, (from + to) * 0.5)
 	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -4641,8 +5205,9 @@ func _limb_taper(parent: Node3D, from: Vector3, to: Vector3, r_from: float,
 
 
 ## 使用 Blender 导出的单位长度（Y ∈ [-0.5, +0.5]，+Y 为近端 from、-Y 为远端 to）雕刻手臂网格。
+## flip：网格的 +Y 其实朝远端时（第一人称袖子就是这种约定）传 true，绕自身 X 轴转 180°。
 func _arm_mesh_seg(parent: Node3D, from: Vector3, to: Vector3, mesh: Mesh,
-		mat: Material) -> MeshInstance3D:
+		mat: Material, girth := 1.0, flip := false) -> MeshInstance3D:
 	var dir := to - from
 	var seg_len := dir.length()
 	if seg_len < 0.001 or mesh == null:
@@ -4651,7 +5216,9 @@ func _arm_mesh_seg(parent: Node3D, from: Vector3, to: Vector3, mesh: Mesh,
 	if absf(dir.normalized().dot(up)) > 0.98:
 		up = Vector3.RIGHT
 	var basis := (Basis.looking_at(dir, up) * Basis(Vector3.RIGHT, PI * 0.5)).scaled_local(
-		Vector3(1.0, seg_len, 1.0))
+		Vector3(girth, seg_len, girth))
+	if flip:
+		basis = basis * Basis(Vector3.RIGHT, PI)
 	var inst := MeshInstance3D.new()
 	inst.mesh = mesh
 	inst.material_override = mat
@@ -5238,6 +5805,178 @@ func limb_speed_mult() -> float:
 	return lerpf(1.0, LIMB_LEG_SPEED_MULT, limb_severity(limb_leg))
 
 
+# ---- 伤情：失血 / 自行包扎 / 医疗兵救治 ----
+
+
+## 中弹后开始流血。伤害越高流得越快，但夹在 1.5~3 HP/秒之间：
+## 不会像玩家那样一枪把血甩空，也不会轻到可以无视。同一处伤口被连打几枪按最重的算。
+func _start_bleeding(amount: float) -> void:
+	var dps := clampf(amount * BLEED_DPS_PER_DAMAGE, BLEED_DPS_MIN, BLEED_DPS_MAX)
+	bleeding = true
+	_bleed_dps = maxf(_bleed_dps, dps)
+	# 正在包扎的伤口又挨了一枪：这次读条作废，等下一次静默窗口。
+	_bandage_timer = 0.0
+	_bandage_playing = false
+
+
+## 失血推进：每帧按 _bleed_dps 掉血，掉到 0 就地阵亡（调用方随后判 DEAD 早退）。
+func _tick_bleeding(delta: float) -> void:
+	if not bleeding or state == State.DEAD or delta <= 0.0:
+		return
+	health -= _bleed_dps * delta
+	if health <= 0.0:
+		health = 0.0
+		bleeding = false
+		_die()
+
+
+## 止血：自行包扎完成或医疗兵救治后调用。
+func stop_bleeding() -> void:
+	bleeding = false
+	_bleed_dps = 0.0
+
+
+## 自行包扎：脱离交火 BANDAGE_QUIET_TIME 秒后开始，站桩 BANDAGE_TIME 秒，
+## 中途再挨一枪就归零重来。返回 true 表示本帧被包扎占用（不移动、不开火、不跑战术）。
+func _tick_bandage(delta: float) -> bool:
+	if not bleeding or state == State.DEAD:
+		return false
+	if _now() - _last_combat_time < BANDAGE_QUIET_TIME:
+		return false
+	if _bandage_timer <= 0.0:
+		# 撕开急救包：复用换弹音效，近距离能听出"有人在处理伤口"。
+		_bandage_timer = BANDAGE_TIME
+		Sfx.play_at("reload_in", global_position, -4.0, randf_range(0.92, 1.06))
+	_bandage_timer = maxf(0.0, _bandage_timer - delta)
+	_bandage_playing = _bandage_timer > 0.0
+	_stand_still(delta)
+	if _bandage_timer <= 0.0:
+		stop_bleeding()
+	return true
+
+
+## 医疗兵：8 米内找"血掉到 60% 以下或正在流血"的友军，跑过去贴脸读条 4 秒，
+## 读完给对方回 35% 最大血并止血；读条期间不开火、不移动。只有医疗兵会救人。
+## 返回 true 表示这一帧被医疗行为接管。
+func _tick_medic(delta: float) -> bool:
+	if kind != "medic" or state == State.DEAD:
+		return false
+	# 目标死了/治好了/跑太远就放弃，重新找人。
+	if _medic_target != null:
+		var lost := not is_instance_valid(_medic_target) or _medic_target.is_dead() \
+			or not _needs_heal(_medic_target) \
+			or global_position.distance_to(_medic_target.global_position) > MEDIC_SCAN_RADIUS * 1.75
+		if lost:
+			_medic_target = null
+			_medic_cast = 0.0
+	if _medic_target == null:
+		_medic_scan = maxf(0.0, _medic_scan - delta)
+		if _medic_scan > 0.0:
+			return false
+		# 找人不必每帧：0.5 秒一次，8 人小队的开销可以忽略。
+		_medic_scan = 0.5
+		_medic_target = _find_patient()
+		_medic_cast = 0.0
+		if _medic_target == null:
+			return false
+	var patient: EnemyAgent = _medic_target
+	var target_pos := patient.global_position
+	var dist := global_position.distance_to(target_pos)
+	# 读条中：站桩、面向伤员，读完结算。
+	if _medic_cast > 0.0:
+		if dist > MEDIC_HEAL_RANGE * 1.5:
+			# 伤员被打退/跑开了：读条作废，追上去重来。
+			_medic_cast = 0.0
+		else:
+			_stand_still(delta)
+			_face_toward(target_pos, delta)
+			_medic_cast = maxf(0.0, _medic_cast - delta)
+			if _medic_cast <= 0.0:
+				_finish_medic_heal(patient)
+			return true
+	# 还没贴上去：跑过去。医疗兵背着急救包，不会边跑边打。
+	if dist > MEDIC_HEAL_RANGE:
+		_move_to(target_pos, combat_speed, delta)
+		return true
+	# 到点了：两个人都得在掩体后（或至少不在玩家视野里）才开工。
+	if _medic_safe_spot() and patient._medic_safe_spot():
+		_medic_cast = MEDIC_HEAL_TIME
+		_stand_still(delta)
+		_face_toward(target_pos, delta)
+		Sfx.play_at("reload_in", global_position, -4.0, randf_range(0.95, 1.08))
+		return true
+	# 暴露在枪口下：先贴着伤员蹲住，等掩体/视野条件满足再读条。
+	_stand_still(delta)
+	_face_toward(target_pos, delta)
+	return true
+
+
+## 找最近的伤员：8 米内、血低于 60% 或正在流血的友军。没有就返回 null。
+func _find_patient() -> EnemyAgent:
+	var best: EnemyAgent = null
+	var best_dist := MEDIC_SCAN_RADIUS
+	var mates: Array = []
+	if squad != null:
+		mates = squad.enemies
+	else:
+		for node in get_tree().get_nodes_in_group("enemies"):
+			mates.append(node)
+	for node in mates:
+		if node == null or not is_instance_valid(node):
+			continue
+		var other := node as EnemyAgent
+		if other == null or other == self or other.is_dead():
+			continue
+		if not _needs_heal(other):
+			continue
+		if other.state != State.COMBAT and other.state != State.SEARCH \
+				and other.state != State.INVESTIGATE and other.state != State.PATROL:
+			continue
+		var d := global_position.distance_to(other.global_position)
+		if d > best_dist:
+			continue
+		best = other
+		best_dist = d
+	return best
+
+
+## 医疗兵眼里"需要救治"的人：血掉到 60% 以下，或者正在流血。
+func _needs_heal(other: EnemyAgent) -> bool:
+	if other.state == State.DEAD:
+		return false
+	if other.bleeding:
+		return true
+	return other.health < other.max_health * MEDIC_INJURY_RATIO
+
+
+## 医疗兵眼里"能开工的位置"：贴着掩体，或者至少还没进玩家视野。
+## 两个人都满足才开始读条——蹲在开阔地救人是给对面送双杀。
+func _medic_safe_spot() -> bool:
+	if _at_cover_physical or (has_cover and global_position.distance_to(cover_target) < 1.8):
+		return true
+	return not can_see_player
+
+
+## 读条完成：给伤员回 35% 最大血并止血。伤员这一瞬间已经死了就作废。
+func _finish_medic_heal(patient: EnemyAgent) -> void:
+	_medic_cast = 0.0
+	_medic_target = null
+	if patient == null or not is_instance_valid(patient) or patient.is_dead():
+		return
+	patient.apply_medic_heal(patient.max_health * MEDIC_HEAL_RATIO)
+	Sfx.play_at("reload_in", global_position, -6.0, randf_range(1.05, 1.15))
+
+
+## 被医疗兵救治：回血并止血。只有医疗兵会调到这里，别的兵种只能自救。
+func apply_medic_heal(amount: float) -> void:
+	if state == State.DEAD:
+		return
+	health = minf(max_health, health + maxf(amount, 0.0))
+	stop_bleeding()
+	_bandage_timer = 0.0
+	_bandage_playing = false
+
+
 func take_hit(amount: float, part: String, hit_dir: Vector3 = Vector3.ZERO) -> void:
 	# 客户端只负责开枪判定：伤害交给主机，避免两边各算一次血量。
 	if Net.online() and Net.is_client():
@@ -5268,7 +6007,20 @@ func take_damage(amount: float, hit_dir: Vector3 = Vector3.ZERO) -> void:
 	# 记录最后一击，_die() 据此决定碎块飞散方向和力度。
 	_last_hit_damage = amount
 	_last_hit_dir = hit_dir
+	# 受击冲量：动画层给躯干一个初速度，再靠阻尼弹簧晃回原位。
+	# 只影响姿态，不动弹道/伤害/寻路——手臂和枪不在骨架里，这里碰不到它们。
+	if motion != null and amount > 0.0:
+		var dir_local := Vector3(0.0, 0.0, 1.0)
+		if hit_dir.length_squared() > 0.0001:
+			# 子弹飞的方向换成角色局部方向：+Z 是被从背后打，+X 是被从右侧打。
+			dir_local = global_transform.basis.inverse() * hit_dir.normalized()
+		motion.add_hit(dir_local, clampf(amount * 0.004, 0.15, 1.0))
 	health -= amount
+	# 交火戳：挨打就算交火，自行包扎的 6 秒静默窗口从这里重新计时。
+	_last_combat_time = _now()
+	if amount > 0.0 and health > 0.0:
+		# 中弹立刻流血，同时把正在进行的包扎打断——伤口重新裂开，计时归零。
+		_start_bleeding(amount)
 	# 召唤读条期间的伤害累计：挨够就打断这次召唤（迫击炮/导弹 AoE 也走这里）。
 	if _summon_cast > 0.0 and health > 0.0:
 		_summon_cast_damage += amount
@@ -5374,26 +6126,26 @@ func _die() -> void:
 		rpc("_net_die")
 	state = State.DEAD
 	health = 0.0
+	# 死了就不再流血，也别留着救治目标/读条状态挂在别人身上。
+	bleeding = false
+	_bleed_dps = 0.0
+	_bandage_timer = 0.0
+	_bandage_playing = false
+	_medic_target = null
+	_medic_cast = 0.0
 	collision_layer = 0
 	collision_mask = 0
 	_drop_loot()
-	# 模型没有骨骼，做不了骨骼布娃娃：把各部件按死亡瞬间的世界变换拆成刚体碎块。
-	# 碎块在 Ragdoll 内部直接读 body_root 各部件的 global_transform，
-	# 所以身体的趴下/侧倒朝向会原样保留。
-	var fly_dir: Vector3 = -global_basis.z
-	if _last_hit_dir.length_squared() > 0.0001:
-		fly_dir = _last_hit_dir.normalized()
-	# 冲量按"被子弹推一下"的量级给：AW50(100 伤害) → 1.2 m/s，普通步枪(34) → 0.4 m/s。
-	# 原来的 2~8 m/s 相当于被炮弹炸飞，8 秒存活的碎块能滑出二十多米。
-	var strength: float = clampf(_last_hit_damage * 0.012, 0.3, 1.2)
-	var ragdoll: Ragdoll = Ragdoll.spawn(body_root, fly_dir, strength, get_parent())
-	if ragdoll == null:
-		# 极端情况下（模型不在场景树里、或没有可用的碎块）退回旧的整体倒地。
-		body_root.rotation_degrees.z = 90.0
-		body_root.position.y = 0.25
+	# 死亡演出分两段：先用 0.45 秒把骨架塌下去（跪倒 + 躯干前垂），再拆碎块。
+	# Ragdoll 读的是各部件「当下」的世界变换，所以碎块是从倒地姿态散开的，
+	# 不会像旧版那样站着瞬间炸成一堆方块。
+	_death_anim_t = 0.0
+	_death_anim_on = rig != null and motion != null
+	if _death_anim_on:
+		rig.set_death_collapse(0.0)
 	else:
-		# 碎块接管视觉，隐藏原模型；EnemyAgent 节点保留，squad 的阵亡统计不受影响。
-		body_root.visible = false
+		# 没有骨架（极端情况）：保持旧行为，立刻拆碎块。
+		_spawn_death_ragdoll()
 	if squad:
 		squad.on_enemy_died(self)
 	# 只有主机结算：客户端的 _die() 是收到广播后本地播放死亡，重复计数会双倍给钱。
@@ -5403,6 +6155,91 @@ func _die() -> void:
 		if has_meta("support_of"):
 			GameState.daily.report("boss_adds", 1, GameState._daily_ctx())
 		GameState.on_enemy_killed(kind, global_position, int(get_instance_id()))
+
+
+## 死亡倒地过渡：0→1 用 DEATH_COLLAPSE_TIME 秒走完，走完才把模型拆成碎块。
+## 每帧只写骨姿态，不分配节点、不碰物理。
+func _tick_death_pose(delta: float) -> void:
+	if not _death_anim_on:
+		return
+	_death_anim_t = minf(1.0, _death_anim_t + delta / DEATH_COLLAPSE_TIME)
+	if rig != null:
+		rig.set_death_collapse(_death_anim_t)
+	if _death_anim_t >= 1.0:
+		_death_anim_on = false
+		_spawn_death_ragdoll()
+
+
+## 把模型按「当前（已倒地）姿态」拆成刚体碎块。
+## 模型没有骨骼，做不了骨骼布娃娃；碎块读的是各部件的 global_transform，
+## 所以倒地的朝向、下垂的头会原样带进碎块里。
+func _spawn_death_ragdoll() -> void:
+	if body_root == null:
+		return
+	var fly_dir: Vector3 = -global_basis.z
+	if _last_hit_dir.length_squared() > 0.0001:
+		fly_dir = _last_hit_dir.normalized()
+	# 冲量按"被子弹推一下"的量级给：AW50(100 伤害) → 1.2 m/s，普通步枪(34) → 0.4 m/s。
+	# 大到 2~8 m/s 相当于被炮弹炸飞，8 秒存活的碎块能滑出二十多米。
+	var strength: float = clampf(_last_hit_damage * 0.012, 0.3, 1.2)
+	# 蒙皮人形不能拆碎块：Ragdoll 复制 MeshInstance3D 时既不带 Skeleton3D，
+	# 也不带 surface override 材质（蒙皮 soldier_body.glb 的阵营色全靠它），
+	# 抓到的就是"一整块绑定姿势的白模"在天上飞 —— 玩家看到的人一死就变白是这个。
+	# 和 PlayerVisual.spawn_whole_body_ragdoll 同策略：蒙皮角色降级成整身刚体。
+	if _has_skinned_body():
+		_spawn_whole_body_corpse(fly_dir, strength)
+		return
+	var ragdoll: Ragdoll = Ragdoll.spawn(body_root, fly_dir, strength, get_parent())
+	if ragdoll != null:
+		# 碎块接管视觉，隐藏原模型；EnemyAgent 节点保留，squad 的阵亡统计不受影响。
+		body_root.visible = false
+	# 没有可用碎块（模型不在树里、全是空网格）时不做任何事：
+	# 骨架已经停在倒地姿态上，不再像旧版那样转 90° 再往下怼 0.25 米（那一下会穿进地板）。
+
+
+## 这具身体是不是蒙皮网格（有 Skeleton3D）。蒙皮只能走整身刚体，不能拆碎块。
+func _has_skinned_body() -> bool:
+	if rig == null:
+		return false
+	var skel: Skeleton3D = rig.skeleton
+	return skel != null and is_instance_valid(skel) and skel.is_inside_tree()
+
+
+## 蒙皮尸体的整身刚体：胶囊碰撞带着整具（已塌陷的）骨架翻滚，材质和蒙皮全部保留。
+## 碎块版只复制网格，蒙皮角色用它就会丢骨架和 surface 材质，所以这里直接搬整棵树。
+func _spawn_whole_body_corpse(fly_dir: Vector3, strength: float) -> void:
+	var host: Node = get_parent()
+	if host == null:
+		return
+	var body := RigidBody3D.new()
+	body.name = "Corpse"
+	# 碎块/尸体同层：彼此不碰撞，只和地面墙体（第 1 层）撞。
+	body.collision_layer = 8
+	body.collision_mask = 1
+	body.mass = 78.0
+	var shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.34
+	capsule.height = 1.6
+	shape.shape = capsule
+	shape.position = Vector3(0.0, 0.86, 0.0)
+	body.add_child(shape)
+	host.add_child(body)
+	body.global_transform = Transform3D(Basis(), global_position)
+	var keep: Transform3D = body_root.global_transform
+	body_root.reparent(body, false)
+	body_root.global_transform = keep
+	var push: Vector3 = fly_dir.normalized() if fly_dir.length_squared() > 0.0001 else -global_basis.z
+	body.apply_central_impulse(push * strength * body.mass)
+	body.angular_velocity = Vector3(randf_range(-0.4, 0.4), randf_range(-0.3, 0.3), randf_range(-0.9, 0.9))
+	var timer := Timer.new()
+	timer.wait_time = CORPSE_LIFETIME
+	timer.one_shot = true
+	body.add_child(timer)
+	timer.timeout.connect(func() -> void:
+		if is_instance_valid(body):
+			body.queue_free())
+	timer.start()
 
 
 func _exit_tree() -> void:

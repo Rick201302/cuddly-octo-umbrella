@@ -321,6 +321,11 @@ func _pick_magazines(slot_key: String, count_text: String) -> void:
 
 
 func _pick_gear(setter: String, id: String) -> void:
+	# 未解锁 / 未买断的件不许直接穿：旧界面绕开门禁的那条路在这里堵死。
+	if setter in ["carrier", "helmet", "mask", "headset", "rig"]:
+		if id != "" and not GameState.gear_available(id):
+			_set_status("未解锁或未购买：%s" % GameState.gear_label(id))
+			return
 	match setter:
 		"carrier": GameState.set_carrier(id)
 		"material": GameState.set_plate_material(id)

@@ -72,31 +72,36 @@ const MORTAR_SHELLS := 3
 const MORTAR_INTERVAL := 0.85
 const MORTAR_SPREAD := 12.0
 ## 烟雾弹迫击炮：不再打杀伤弹，3 发烟雾弹只封视野。
-const MORTAR_SMOKE_RADIUS := 14.0
-const MORTAR_SMOKE_LIFETIME := 60.0
+## 平衡复核：14 米 / 60 秒等于白送一条永久掩体，收到 11 米 / 36 秒——
+## 仍能封住一条街，但要算准时机，不能一路推进。
+const MORTAR_SMOKE_RADIUS := 11.0
+const MORTAR_SMOKE_LIFETIME := 36.0
 
-## 导弹前摇 3 秒（原来是 7 秒，玩家等得太久；落点是活的，前置短一点才跟得上战况）。
-const MISSILE_DELAY := 3.0
-const MISSILE_DAMAGE := 170.0
-const MISSILE_RADIUS := 24.0
+## 导弹前摇 4.2 秒，落点是活的。
+## 平衡复核：170 伤 / 24 米半径一发清场，收到 150 伤 / 18 米半径——
+## 仍是全场最强的一发，但不能靠它隔着两栋楼把整波敌人抹掉。
+const MISSILE_DELAY := 4.2
+const MISSILE_DAMAGE := 150.0
+const MISSILE_RADIUS := 18.0
 
 const SUPPLY_DELAY := 5.5
 
 const HELI_DELAY := 3.5
 const HELI_ALTITUDE := 26.0
-## 两名舱门炮手共用同一条 100 发弹链（谁先开火谁先吃弹），打光就离场。
-const HELI_ROUNDS := 100
+## 两名舱门炮手共用同一条 70 发弹链（谁先开火谁先吃弹），打光就离场。
+## 平衡复核：100 发在 16 秒里把整片阵地犁一遍，收到 70 发，仍是压倒性的火力。
+const HELI_ROUNDS := 70
 ## 每名炮手各自的射击节拍：0.16 秒一发 ≈ 375 rpm，比原来的 1000 rpm 慢一档。
 ## 两人同时有目标时合计约 750 rpm，仍然比单炮手密集，但单侧听感是"重机枪点射"。
 const HELI_INTERVAL := 0.16
 ## 炮手散布：0.075 rad ≈ 4.3°。舱门机枪是架在安全带上的，本来就打不准；
 ## 80 米处落点散布半径 ≈ 6 米，对 0.8 米宽的人形要好几发才蹭到一发。
-const HELI_SPREAD_RAD := 0.075
-## 盘旋半径 15 米、持续上限 20 秒。
+const HELI_SPREAD_RAD := 0.09
+## 盘旋半径 15 米、持续上限 16 秒。
 ## 射速降下来之后 100 发共享弹链要十五六秒，8 秒会把弹链剩一半就赶人；
 ## 留到 20 秒是给"换弹链停顿 + 目标绕到另一侧"留余量，打完会提前走。
 const HELI_ORBIT := 15.0
-const HELI_MAX_TIME := 20.0
+const HELI_MAX_TIME := 16.0
 ## 盘旋的切线速度（米/秒）。15 米半径配 9 m/s，协调转弯需要的坡度约 29°，
 ## 一圈 10.5 秒：既能看清侧飞姿态，又不至于机头掰得人晕。进场/离场都是从这个速度接续的。
 const HELI_ORBIT_SPEED := 9.0
@@ -126,12 +131,12 @@ const HELI_DAMAGE := 115.8
 const HELI_AIM_INTERVAL := 0.3
 const HELI_PREDICT := 0.15
 ## 视距 80 米：超出不索敌；还要在炮手射界内、且枪口到目标有视线才开火。
-const HELI_RANGE := 80.0
+const HELI_RANGE := 70.0
 ## 弹头速度 850 m/s（5.56 出膛量级）。曳光飞行时间 = 枪口到弹着点距离 / 它。
 const HELI_BULLET_SPEED := 850.0
 ## 换弹链：100 发分两条弹链打，打完一条停 0.8 秒，总时长仍压在 8 秒内。
-const HELI_MAG := 50
-const HELI_RELOAD_PAUSE := 0.8
+const HELI_MAG := 35
+const HELI_RELOAD_PAUSE := 0.9
 ## 弹着判定半径：无爆炸范围，只结算弹着点本身（0.9 米内最近的一个目标）。
 const HELI_HIT_RADIUS := 0.9
 
@@ -158,10 +163,10 @@ const HELI_SHOW_PYLON_WEAPONS := true
 
 const DRONE_DELAY := 2.0
 ## 频闪器窗口 10 秒、半径 18 米（原来是 45 米，等于半个图白给情报）。
-const DRONE_DURATION := 10.0
+const DRONE_DURATION := 8.0
 ## 频闪器窗口 10 秒、半径 28 米（原来是 18 米；用户要求侦察范围再放大一些，
 ## 小地图上那个圈画的就是这个半径）。
-const DRONE_RADIUS := 28.0
+const DRONE_RADIUS := 22.0
 ## 侦察视线的高度：跟天上盘旋的那架无人机对齐，楼顶才挡得住人。
 const DRONE_EYE_HEIGHT := 70.0
 ## 盘旋半径。
@@ -197,20 +202,20 @@ const JAMMER_FALL_TIME := 3.4
 const CHAFF_DELAY := 4.0
 ## 烟团半径 18 米、持续 55 秒；粒子故意不进 "smoke_clouds" 组，
 ## 所以热成像也压不淡它 —— 这就是"热像跟肉眼一样看不透"。
-const CHAFF_RADIUS := 18.0
-const CHAFF_LIFETIME := 55.0
+const CHAFF_RADIUS := 14.0
+const CHAFF_LIFETIME := 36.0
 
 ## 玩家连呼冷却，避免对着门口连点两发把整张图平掉。Boss 侧由阶段一次性触发，不受限。
 ## 越贵的支援等得越久：导弹/物资 60 秒，直升机 90 秒。
 const PLAYER_COOLDOWN := 45.0
 const COOLDOWNS := {
-	"mortar": 45.0,
-	"missile": 60.0,
-	"supply": 60.0,
-	"heli": 90.0,
-	"drone": 45.0,
-	"jammer": 90.0,
-	"chaff": 60.0,
+	"mortar": 60.0,
+	"missile": 90.0,
+	"supply": 75.0,
+	"heli": 120.0,
+	"drone": 60.0,
+	"jammer": 100.0,
+	"chaff": 75.0,
 }
 
 ## 每小局每种支援的可用次数（用户 m02849 指定）。
@@ -474,6 +479,11 @@ func label_of(kind: String) -> String:
 
 ## 返回 false 表示这次呼叫没被受理（未知种类 / 玩家冷却中 / 场景里没有 3D 世界）。
 func request_support(kind: String, pos: Vector3, from_player: bool) -> bool:
+	# 玩家侧：落点被信号干扰器压住时这一发直接不受理。
+	# 放在冷却/次数判定之前，免得白扣一次呼叫；敌人（Boss）的支援不受干扰区影响。
+	if from_player and JammerFieldScript.is_jammed(pos):
+		_hint_suppressed()
+		return false
 	if not LABELS.has(kind):
 		return false
 	if _scene_root() == null:
@@ -503,6 +513,19 @@ func request_support(kind: String, pos: Vector3, from_player: bool) -> bool:
 	if Net.online() and multiplayer.is_server():
 		Net.broadcast_support_call(kind, pos, from_player)
 	return true
+
+
+## 「这一发没接通」的提示：HUD 在就弹一句横幅，不在（dev 场景）只留一条警告。
+## 不新增依赖：HUD 走 get_node_or_null("HUD") + has_method 的鸭子判定，
+## 和 _apply_shockwave 里取 HUD 的写法一致。
+func _hint_suppressed() -> void:
+	var tree := get_tree()
+	var scene: Node = tree.current_scene if tree != null else null
+	var hud: Node = scene.get_node_or_null("HUD") if scene != null else null
+	if hud != null and hud.has_method("show_banner"):
+		hud.show_banner("信号被压制", 2.0)
+		return
+	push_warning("SupportDirector: 玩家支援被干扰区压制，未受理")
 
 
 ## visual_only = 联机客户端的纯视觉复刻：模型、曳光、无人机照放，
@@ -2371,18 +2394,6 @@ func _marked_indices() -> PackedInt32Array:
 	for i in nodes.size():
 		var body := nodes[i] as Node3D
 		if body != null and _recon_marks.has(body):
-			out.append(i)
-	return out
-
-
-func _recon_indices(center: Vector3) -> PackedInt32Array:
-	var out := PackedInt32Array()
-	var nodes := _ordered_enemies()
-	for i in nodes.size():
-		var body := nodes[i] as Node3D
-		if body == null:
-			continue
-		if body.global_position.distance_to(center) <= DRONE_RADIUS:
 			out.append(i)
 	return out
 

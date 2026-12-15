@@ -12,7 +12,12 @@ extends RefCounted
 ## ready=false 的模板还没有 report() 事件源，当天不进池——玩家永远做不完的任务比没有更糟。
 ## 词条倍率文档只给了夜间 1.5 / 半血 1.6，其余 12 条未定，同样不进池，等设计给数。
 
-const SAVE_PATH := "user://daily.cfg"
+const ProgressStoreScript := preload("res://scripts/game/progress_store.gd")
+
+## 按存档槽分开存：换槽就是另一套进度。
+func _path() -> String:
+	return ProgressStoreScript.path_for("daily")
+
 const SLOT_COUNT := 4
 const TIER_NAMES := ["小", "中", "大", "极限"]
 
@@ -35,7 +40,7 @@ const KINDS := [
 		"tip": "打空弹夹后换弹，切枪不算", "fail": "切枪换弹夹不计数", "requires": {}},
 	{"id": "heals", "name": "使用医疗品", "titles": ["止血", "缝合", "血包亏空", "不死处方"], "unit": "次",
 		"steps": [5, 10, 18, 28], "credits": 45, "xp": 35, "mode": "清剿", "ready": true,
-		"tip": "绷带或急救包回血，满血不计数", "fail": "满血时用医疗品不计数", "requires": {}},
+		"tip": "止血、固定、止痛或输血读完条各算 1 次", "fail": "读条被打断不计数", "requires": {}},
 	{"id": "distance", "name": "行进距离", "titles": ["脚踏实地", "长线穿插", "铁脚板", "百里奔袭"], "unit": "米",
 		"steps": [800, 1500, 2500, 4000], "credits": 0.25, "xp": 0.2, "mode": "清剿", "ready": true,
 		"tip": "走路 + 冲刺累计，载具不计", "fail": "载具上移动的距离不算", "requires": {}},
@@ -220,7 +225,7 @@ func load_or_roll() -> void:
 		roll(date_key)
 		return
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) == OK:
+	if cfg.load(_path()) == OK:
 		# 历史完成类型跨天保留，跟日期无关，先读回来再决定要不要重抽。
 		var ck := String(cfg.get_value("daily", "completed_kinds", ""))
 		if ck != "":
@@ -304,7 +309,7 @@ func _draw_entries(kind_def: Dictionary, rng: RandomNumberGenerator, used: Dicti
 
 
 ## 任务字典：只存"能现算"的原料（模板/档位/词条/目标），名字与奖励每次取用时重算。
-func _make_task(kind_def: Dictionary, tier: int, entries: Array, target: int, progress: int, done: bool) -> Dictionary:
+func _make_task(kind_def: Dictionary, tier: int, entries: Array, target: int, progress: int, done: bool, delivered: bool = false) -> Dictionary:
 	var title := _compose_title(kind_def, tier, entries)
 	return {
 		"kind": String(kind_def["id"]),
@@ -318,6 +323,8 @@ func _make_task(kind_def: Dictionary, tier: int, entries: Array, target: int, pr
 		"target": target,
 		"progress": progress,
 		"done": done,
+		# 局完后把行动记录抵押给买家算「已交付」，只影响 GIG 界面，不再给第二份钱。
+		"delivered": delivered,
 		# 老界面（lobby._task_row）会在奖励前拼 modifier_name；标题里已经带词条前缀，
 		# 这里留空，避免「夜枭 · 点名 · 夜间」这种重复。
 		"modifier": String(entries[0]) if not entries.is_empty() else "",
@@ -366,7 +373,8 @@ func _normalize_task(raw: Dictionary) -> Dictionary:
 			if not entries.has("low_hp"):
 				entries.append("low_hp")
 	return _make_task(kind_def, tier, entries, target,
-		clampi(int(raw.get("progress", 0)), 0, target), bool(raw.get("done", false)))
+		clampi(int(raw.get("progress", 0)), 0, target), bool(raw.get("done", false)),
+		bool(raw.get("delivered", false)))
 
 
 func _tier_of_target(kind_def: Dictionary, target: int) -> int:
@@ -421,11 +429,11 @@ func save() -> void:
 	if GameState.skip_save_load:
 		return
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH)
+	cfg.load(_path())
 	cfg.set_value("daily", "date", date_key)
 	cfg.set_value("daily", "tasks", JSON.stringify(tasks))
 	cfg.set_value("daily", "completed_kinds", ",".join(completed_kinds))
-	cfg.save(SAVE_PATH)
+	cfg.save(_path())
 
 
 ## 推进所有同类型任务。ctx 可选 night / low_hp，带词条的任务要在这些条件下才计数。
@@ -521,6 +529,32 @@ func _settle(task: Dictionary) -> void:
 		save()
 
 
+## 买家人设：同一天同一条任务固定，换个日子就换人。
+const BUYERS := ["香港收藏家 罗先生", "战地文物商 鲁迪", "私人博物馆 梅女士", "匿名买家"]
+
+
+func buyer_of(task: Dictionary) -> String:
+	var key := "%s/%s/%d" % [date_key, String(task.get("kind", "")), int(task.get("tier", 0))]
+	return String(BUYERS[hash(key) % BUYERS.size()])
+
+
+func delivered_count() -> int:
+	var n := 0
+	for task: Dictionary in tasks:
+		if bool(task.get("delivered", false)):
+			n += 1
+	return n
+
+
+## 把已完成的行动记录交给买家。只认一次，重复调用返回 false。
+func deliver(task: Dictionary) -> bool:
+	if not bool(task.get("done", false)) or bool(task.get("delivered", false)):
+		return false
+	task["delivered"] = true
+	save()
+	return true
+
+
 func done_count() -> int:
 	var n := 0
 	for task: Dictionary in tasks:
@@ -533,14 +567,14 @@ func all_done() -> bool:
 	return not tasks.is_empty() and done_count() == tasks.size()
 
 
-## 给界面用的一行文字，例如 "残血 · 碎颅 3/14 次 · 半血以下 · ¥N · N 经验"。
+## 给界面用的一行文字，例如 "残血 · 碎颅 3/14 次 · 半血以下 · $N · N 经验"。
 func describe(task: Dictionary) -> String:
 	var head := "%s %d/%d %s" % [
 		String(task["name"]), int(task["progress"]), int(task["target"]), String(task["unit"])]
 	var mod := String(task["modifier_name"])
 	if mod != "":
 		head += " · " + mod
-	return "%s · ¥%d · %d 经验" % [head, reward_credits(task), reward_xp(task)]
+	return "%s · $%d · %d 经验" % [head, reward_credits(task), reward_xp(task)]
 
 
 # —— 以下为悬停面板（设计稿第三节八行）预留的取数接口，全部从存档现算。——
@@ -548,20 +582,6 @@ func describe(task: Dictionary) -> String:
 ## 面板第 1 行「标题」右侧的模式标签：清剿 / 任务行动 / Boss 战 / 死亡竞赛 / 训练场 / 夜战。
 func mode_text(task: Dictionary) -> String:
 	return String(_kind_def(String(task["kind"])).get("mode", ""))
-
-
-## 面板第 2 行「干啥」：残血 · 夜枭 · 爆头 14 次
-func what_text(task: Dictionary) -> String:
-	var k := _kind_def(String(task["kind"]))
-	if k.is_empty():
-		return ""
-	var desc := ""
-	for entry_id in task.get("entries", []):
-		var entry := _entry_def(String(entry_id))
-		if not entry.is_empty():
-			desc += String(entry.get("prefix", ""))
-	desc += String(k["name"])
-	return "%s %d %s" % [desc, int(task["target"]), String(k["unit"])]
 
 
 ## 面板第 3 行「咋干」+ 第 8 行「失败提示」。
@@ -590,18 +610,7 @@ func progress_text(task: Dictionary) -> String:
 	return "%d / %d（%d%%）" % [int(task["progress"]), int(task["target"]), pct]
 
 
-## 面板第 5 行「词条」：半血以下 ×1.6 · 夜间 ×1.5
-func entries_text(task: Dictionary) -> String:
-	var parts: Array = []
-	for entry_id in task.get("entries", []):
-		var entry := _entry_def(String(entry_id))
-		if entry.is_empty():
-			continue
-		parts.append("%s ×%.1f" % [String(entry["name"]), float(entry.get("credits", 1.0))])
-	return " · ".join(parts)
-
-
-## 面板第 6 行「报酬」：目标 × 单价 × 修正倍率 = 出勤费 ¥ · 经验。
+## 面板第 6 行「报酬」：目标 × 单价 × 修正倍率 = 出勤费 $ · 经验。
 ## 写成算式而不是直接给结果，玩家能自己核对倍率有没有生效。
 func reward_text(task: Dictionary) -> String:
 	var k := _kind_def(String(task["kind"]))
@@ -614,29 +623,8 @@ func reward_text(task: Dictionary) -> String:
 		var entry := _entry_def(String(entry_id))
 		if not entry.is_empty():
 			factors.append(_trim_num(float(entry.get("credits", 1.0))))
-	return "%s = %d ¥ · %d 经验" % [
+	return "%s = $%d · %d 经验" % [
 		" × ".join(factors), reward_credits(task), reward_xp(task)]
-
-
-## 面板第 7 行「前提」：角色等级 ≥ 3 · 带起搏器
-func prereq_text(task: Dictionary) -> String:
-	var k := _kind_def(String(task["kind"]))
-	var req: Dictionary = k.get("requires", {})
-	var parts: Array = []
-	var min_level := int(req.get("min_level", 0))
-	if min_level > 0:
-		parts.append("角色等级 ≥ %d" % min_level)
-	if req.has("note"):
-		parts.append(String(req["note"]))
-	if req.has("objective"):
-		parts.append("任务含 %s 目标" % String(req["objective"]))
-	if req.has("boss_phase"):
-		parts.append("Boss 血量阶段 %d" % int(req["boss_phase"]))
-	if req.has("mode"):
-		parts.append("需在%s" % String(req["mode"]))
-	if parts.is_empty():
-		return "无"
-	return " · ".join(parts)
 
 
 func _trim_num(value: float) -> String:

@@ -18,6 +18,8 @@ const BreakableGlassScript := preload("res://scripts/game/breakable_glass.gd")
 
 const DOOR_H := 2.6
 const FLOOR_H := 3.4
+## 工厂外观套件（12 件 GLB，tools/blender/gen_factory_kit.py 生成）的目录。
+const FACTORY_MODEL_DIR := "res://assets/maps/models/factory/"
 
 var _cell := 2.5
 var _origin := Vector3.ZERO
@@ -26,6 +28,8 @@ var _mats: Dictionary = {}
 var _kit
 var _covers: Array = []
 var _build_meta: Array = []
+var _model_meshes: Dictionary = {}
+var _model_counts: Dictionary = {}
 
 
 ## 入口：由 GridMapBuilder 在放完瓦片后调用。模块必须在 _bake() 之前进场，
@@ -51,6 +55,18 @@ func build_all(grid: Node3D, modules: Array, cell: float, origin: Vector3) -> vo
 		grid.cover_points.append(c)
 	for b in _build_meta:
 		grid.buildings.append(b)
+
+	# 外观模型的实例总数与分布：每类只加载一次网格，实例只挂一个 MeshInstance3D。
+	if not _model_counts.is_empty():
+		var ids: Array = _model_counts.keys()
+		ids.sort()
+		var total := 0
+		var parts := PackedStringArray()
+		for id: String in ids:
+			var n := int(_model_counts[id])
+			total += n
+			parts.append("%s×%d" % [id, n])
+		print("FACTORY_MODELS: %d 个，类型分布 %s" % [total, "、".join(parts)])
 
 
 func _build_module(m: Dictionary) -> void:
@@ -216,6 +232,169 @@ func _cover(pos: Vector3, block: Vector3, height := 1.2) -> void:
 	_covers.append({"pos": pos, "block_center": block, "height": height, "src": "module"})
 
 
+# ---------------------------------------------------------------- 工厂模型（GLB）
+
+## 外观套件的运行时装配，和 tile_kit.add_model 同构：
+## 整棵 GLB 场景按材质烘成一个 ArrayMesh 后缓存，每个实例只留一个 MeshInstance3D
+## （GridMapBuilder 随后按 surface 材质合批，模型自带材质原样保留，不并进 _mats）。
+## 纯装饰：不加碰撞、不进导航、不动掩体点/出生点/房间边界。
+## 模型约定：正面朝 +Z，原点即安装基准点（贴墙件在墙面，整体建筑在占地中心地面）。
+
+## 放一件模型。id 是 GLB 文件名（不含扩展名）；资源缺失时静默回落 false。
+func _model(id: String, pos: Vector3, rot_y := 0.0, scl := Vector3.ONE) -> bool:
+	var mesh: ArrayMesh = null
+	if _model_meshes.has(id):
+		mesh = _model_meshes[id]
+	else:
+		mesh = _load_model(id)
+		_model_meshes[id] = mesh
+	if mesh == null:
+		return false
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation.y = rot_y
+	mi.scale = scl
+	add_child(mi)
+	_model_counts[id] = int(_model_counts.get(id, 0)) + 1
+	return true
+
+
+## 贴墙件落位：along 是沿墙坐标，wall 是墙外表面的常数坐标，
+## rot_y 让模型的 +Z（正面）朝建筑外侧。
+func _place_on_wall(id: String, along_x: bool, wall: float, rot_y: float,
+		along: float, y: float, sx: float, sy: float) -> void:
+	var pos: Vector3 = Vector3(along, y, wall) if along_x else Vector3(wall, y, along)
+	_model(id, pos, rot_y, Vector3(sx, sy, 1.0))
+
+
+func _load_model(id: String) -> ArrayMesh:
+	var path := FACTORY_MODEL_DIR + id + ".glb"
+	if ResourceLoader.exists(path):
+		var scene: PackedScene = load(path)
+		if scene != null:
+			var node: Node = scene.instantiate()
+			if node != null:
+				var baked := _bake_model(node)
+				node.free()
+				return baked
+	if not FileAccess.file_exists(path):
+		return null
+	# 没导入 .import 时退回直接读 GLB（预览/新克隆仓库的场景）。
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	if doc.append_from_file(path, state) != OK:
+		return null
+	var root: Node = doc.generate_scene(state)
+	if root == null:
+		return null
+	var mesh := _bake_model(root)
+	root.free()
+	return mesh
+
+
+## 把模型场景的所有 MeshInstance3D 按材质合成一个 ArrayMesh（材质挂在 surface 上）。
+func _bake_model(root: Node) -> ArrayMesh:
+	var tools_by_mat: Dictionary = {}
+	var order: Array = []
+	var fallback: StandardMaterial3D = null
+	var stack: Array = [[root, Transform3D.IDENTITY]]
+	while not stack.is_empty():
+		var item: Array = stack.pop_back()
+		var n: Node = item[0]
+		var xf: Transform3D = item[1]
+		for c in n.get_children():
+			var cxf := xf
+			if c is Node3D:
+				cxf = xf * (c as Node3D).transform
+			stack.append([c, cxf])
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for s in mi.mesh.get_surface_count():
+			var mat: Material = mi.mesh.surface_get_material(s)
+			if mat == null:
+				if fallback == null:
+					fallback = StandardMaterial3D.new()
+					fallback.albedo_color = Color(0.55, 0.54, 0.51)
+					fallback.roughness = 0.85
+				mat = fallback
+			if not tools_by_mat.has(mat):
+				var st := SurfaceTool.new()
+				st.begin(Mesh.PRIMITIVE_TRIANGLES)
+				tools_by_mat[mat] = st
+				order.append(mat)
+			var st2: SurfaceTool = tools_by_mat[mat]
+			# xf 已经是「父链 × 本节点」的变换，别再乘一次 mi.transform。
+			st2.append_from(mi.mesh, s, xf)
+	if order.is_empty():
+		return null
+	var out := ArrayMesh.new()
+	for mat: Material in order:
+		var st3: SurfaceTool = tools_by_mat[mat]
+		st3.commit(out)
+		out.surface_set_material(out.get_surface_count() - 1, mat)
+	return out
+
+
+## 沿外墙贴模块：贴板只落在完全不含门窗洞的整跨上；窗按洞位单独放一次，
+## 洞口跨两个板跨时也只放一扇（否则同一扇窗会叠两层几何）。
+## panel_size / win_size 是模型原始尺寸：按跨宽横向缩放、按层高纵向缩放。
+func _facade_run(openings: Array, a0: float, a1: float, along_x: bool, wall: float,
+		rot_y: float, base_y: float, panel_id: String, panel_size: Vector2,
+		win_id: String, win_size: Vector2, bay: float, gap: float,
+		target_h: float, blocks: Array) -> void:
+	# 1) 空闲段 = 整段墙减去所有门窗洞，再减去预留区（厂牌）。openings 已按 a 排序。
+	var segs: Array = []
+	var cursor := a0
+	for raw in openings:
+		var op: Dictionary = raw
+		var oa := maxf(a0, float(op["a"]))
+		var ob := minf(a1, float(op["b"]))
+		if ob <= oa:
+			continue
+		if oa > cursor:
+			segs.append(Vector2(cursor, oa))
+		cursor = maxf(cursor, ob)
+	if cursor < a1:
+		segs.append(Vector2(cursor, a1))
+	for br: Vector2 in blocks:
+		var keep: Array = []
+		for seg: Vector2 in segs:
+			if br.y <= seg.x or br.x >= seg.y:
+				keep.append(seg)
+				continue
+			if br.x > seg.x:
+				keep.append(Vector2(seg.x, br.x))
+			if br.y < seg.y:
+				keep.append(Vector2(br.y, seg.y))
+		segs = keep
+	# 2) 每段按 bay 均分贴板，段内不留竖缝，段太窄就干脆空着。
+	for seg: Vector2 in segs:
+		var span := seg.y - seg.x
+		var n := maxi(1, int(round(span / bay)))
+		var pw := span / float(n)
+		if pw < 2.0:
+			continue
+		for k in n:
+			_place_on_wall(panel_id, along_x, wall, rot_y,
+				seg.x + pw * (float(k) + 0.5), base_y,
+				(pw - gap) / panel_size.x, target_h / panel_size.y)
+	# 3) 窗：每个洞只放一扇，正对洞心，按洞宽/洞高缩放。
+	for raw in openings:
+		var op: Dictionary = raw
+		if String(op["kind"]) != "window":
+			continue
+		var ww := float(op["b"]) - float(op["a"])
+		var sill := float(op.get("sill", 1.0))
+		var wh := float(op.get("h", 1.6))
+		_place_on_wall(win_id, along_x, wall, rot_y,
+			(float(op["a"]) + float(op["b"])) * 0.5, base_y + sill,
+			ww / win_size.x, wh / win_size.y)
+
+
 # ---------------------------------------------------------------- 墙体与开口
 
 func _rect(m: Dictionary) -> Dictionary:
@@ -366,6 +545,56 @@ func _wall_seg_z(z1: float, z2: float, x: float, height: float, mat: String,
 
 # ---------------------------------------------------------------- 厂房外壳
 
+## 厂房外墙外观：贴板、换窗、卷帘门、厂牌、角楼，全部落在墙外表面。
+## 只装视觉，不参与碰撞/导航/掩体点。
+func _factory_facade(r: Dictionary, h: float, t: float, doors: Array, wins: Array) -> void:
+	var entries: Array = doors + wins
+	# 主入口：南墙最宽的那扇门（大图 4.6 m），厂牌装在门洞正上方。
+	var south_ops := _side_openings(entries, "south", float(r.x0), float(r.w))
+	var sign_x := float(r.cx)
+	var widest := 0.0
+	for op: Dictionary in south_ops:
+		var dw := float(op["b"]) - float(op["a"])
+		if String(op["kind"]) == "door" and dw > widest:
+			widest = dw
+			sign_x = (float(op["a"]) + float(op["b"])) * 0.5
+	# 每侧：[侧名, 是否沿 X, 墙外表面, 朝外 rot_y, 起, 止]
+	var sides: Array = [
+		["north", true, float(r.z0) - t * 0.5, PI, float(r.x0), float(r.x1)],
+		["south", true, float(r.z1) + t * 0.5, 0.0, float(r.x0), float(r.x1)],
+		["west", false, float(r.x0) - t * 0.5, -PI * 0.5, float(r.z0), float(r.z1)],
+		["east", false, float(r.x1) + t * 0.5, PI * 0.5, float(r.z0), float(r.z1)],
+	]
+	for raw: Array in sides:
+		var side := String(raw[0])
+		var along_x := bool(raw[1])
+		var wall := float(raw[2])
+		var rot := float(raw[3])
+		var a0 := float(raw[4])
+		var a1 := float(raw[5])
+		var ops := _side_openings(entries, side, a0, a1 - a0)
+		# 厂牌横跨 6 m，正下方那一跨不贴板，免得板从牌子后面穿出来。
+		var blocks: Array = []
+		if side == "south":
+			blocks.append(Vector2(sign_x - 3.2, sign_x + 3.2))
+		_facade_run(ops, a0, a1, along_x, wall, rot, 0.0,
+			"hall_wall_panel", Vector2(5.0, 7.0), "hall_window", Vector2(3.0, 1.6),
+			5.0, 0.12, h, blocks)
+		# 卷帘门：门洞 3.4~4.6 m 宽、2.6 m 高，模型 4.0×2.6 按洞宽横拉。
+		for op: Dictionary in ops:
+			if String(op["kind"]) != "door":
+				continue
+			var dw := float(op["b"]) - float(op["a"])
+			_place_on_wall("hall_roller_door", along_x, wall, rot,
+				(float(op["a"]) + float(op["b"])) * 0.5, 0.0, dw / 4.0, 1.0)
+	# 厂牌：面板底边 4.3 m，压在门洞与窗带之间的实墙上。
+	_place_on_wall("factory_sign", true, float(r.z1) + t * 0.5, 0.0, sign_x,
+		4.3, 1.0, 1.0)
+	# 角楼：只放西侧两个外角，塔身完全落在厂房外，不钻室内。
+	for zc: float in [float(r.z0) - 2.5, float(r.z1) + 2.5]:
+		_model("corner_tower", Vector3(float(r.x0) - 2.5, 0.0, zc))
+
+
 func _factory_shell(m: Dictionary) -> void:
 	var r := _rect(m)
 	var h := float(m.get("height", 7.0))
@@ -406,6 +635,8 @@ func _factory_shell(m: Dictionary) -> void:
 				_box(Vector3(wx, h * 0.5, wz), Vector3(0.42, h, 0.36), "concrete_dark")
 		gz += 2
 
+	# 外观套件：外墙贴板 / 换窗 / 卷帘门 / 厂牌 / 角楼。纯装饰，不进碰撞与导航。
+	_factory_facade(r, h, t, doors, wins)
 	_roof_factory(r, h)
 	# 厂房本体进 buildings：小地图靠这份数据画楼块，否则工厂图上只剩一条维修走廊。
 	_build_meta.append({
@@ -488,6 +719,15 @@ func _roof_factory(r: Dictionary, h: float) -> void:
 			h + 1.4, float(r.z0) + float(r.d) * 0.82), 0.18, 2.6, "steel", Vector3.UP, false)
 	_box(Vector3(float(r.x0) + float(r.w) * 0.45, h + 0.22,
 		float(r.z0) + float(r.d) * 0.55), Vector3(1.1, 0.24, 1.1), "rust", false)
+	# 屋面通风罩：三处、朝向各不相同，别排成一条线。
+	var vents: Array = [
+		[float(r.x0) + float(r.w) * 0.10, float(r.z0) + float(r.d) * 0.10, 0.0],
+		[float(r.x0) + float(r.w) * 0.54, float(r.z0) + float(r.d) * 0.42, PI * 0.5],
+		[float(r.x0) + float(r.w) * 0.28, float(r.z0) + float(r.d) * 0.84, PI],
+	]
+	for raw: Array in vents:
+		_model("hall_roof_unit", Vector3(float(raw[0]), h + 0.22, float(raw[1])),
+			float(raw[2]))
 
 
 # ---------------------------------------------------------------- 隔墙
@@ -684,6 +924,12 @@ func _fit_hall(m: Dictionary) -> void:
 		stain.rotation.y = 0.4
 	_box(Vector3(px + press_w * 0.75, 0.12, pz),
 		Vector3(0.1, 0.02, press_d * 1.4), "yellow", false)
+
+	# 贴东侧隔墙内表面的工业管架：挂在 5.2 m 高处，三根管自带在模型里，不挡人。
+	# r.x1 是墙内侧退 1 m 的线，+0.88 正好落在 0.24 m 厚墙的西侧表面。
+	for i in 2:
+		_model("hall_pipe_rack", Vector3(float(r.x1) + 0.88, 5.2,
+			z0 + d * (0.35 + float(i) * 0.3)), -PI * 0.5)
 
 	# 高棚灯：按面积布 3×2 / 3×3 / 4×3 网格。
 	var lx := maxi(2, int(round(w / 9.0)))
@@ -1164,6 +1410,42 @@ func _nav_link(bottom: Vector3, top: Vector3) -> void:
 
 # ---------------------------------------------------------------- 办公楼
 
+## 办公楼外墙外观：两层各贴一层办公板（窗洞换窗、门口装门），只装视觉。
+func _office_facade(r: Dictionary, h: float, t: float, doors: Array, wins: Array) -> void:
+	var top_h := maxf(3.0, h - FLOOR_H)
+	var sides: Array = [
+		["north", true, float(r.z0) - t * 0.5, PI, float(r.x0), float(r.x1)],
+		["south", true, float(r.z1) + t * 0.5, 0.0, float(r.x0), float(r.x1)],
+		["west", false, float(r.x0) - t * 0.5, -PI * 0.5, float(r.z0), float(r.z1)],
+		["east", false, float(r.x1) + t * 0.5, PI * 0.5, float(r.z0), float(r.z1)],
+	]
+	for raw: Array in sides:
+		var side := String(raw[0])
+		var along_x := bool(raw[1])
+		var wall := float(raw[2])
+		var rot := float(raw[3])
+		var a0 := float(raw[4])
+		var a1 := float(raw[5])
+		for floor_i in 2:
+			var base_y := 0.0 if floor_i == 0 else FLOOR_H
+			var layer_h := FLOOR_H if floor_i == 0 else top_h
+			var entries: Array = wins if floor_i != 0 else doors + wins
+			var ops := _side_openings(entries, side, a0, a1 - a0)
+			_facade_run(ops, a0, a1, along_x, wall, rot, base_y,
+				"office_wall_panel", Vector2(5.0, 3.4), "office_window",
+				Vector2(1.8, 1.5), 5.0, 0.1, layer_h, [])
+			if floor_i != 0:
+				continue
+			# 门洞 2.6~2.8 m 宽、2.6 m 高，模型 1.8×2.4 按洞宽与洞高缩放。
+			for op: Dictionary in ops:
+				if String(op["kind"]) != "door":
+					continue
+				var dw := float(op["b"]) - float(op["a"])
+				_place_on_wall("office_door", along_x, wall, rot,
+					(float(op["a"]) + float(op["b"])) * 0.5, 0.0,
+					dw / 1.8, DOOR_H / 2.4)
+
+
 func _office_shell(m: Dictionary) -> void:
 	var r := _rect(m)
 	var h := float(m.get("height", 7.0))
@@ -1182,6 +1464,9 @@ func _office_shell(m: Dictionary) -> void:
 			_side_openings(d_here + wins, "west", r.z0, r.d), wh, "concrete", t, base)
 		_wall_z(r.z0, r.z1, r.x1,
 			_side_openings(d_here + wins, "east", r.z0, r.d), wh, "concrete", t, base)
+
+	# 外观套件：两层各贴一层办公板，窗洞换窗、门口装门。纯装饰。
+	_office_facade(r, h, t, doors, wins)
 
 	# 一层地坪、二层楼板、屋顶。楼梯口留在东南角。
 	_box(Vector3(r.cx, 0.05, r.cz), Vector3(r.w - 0.2, 0.1, r.d - 0.2), "concrete")
@@ -1329,6 +1614,11 @@ func _yard_platform(m: Dictionary) -> void:
 	# 木箱北侧：旧版的点面前是空的（依托点落在平台上）。
 	_cover(Vector3(r.cx, ph + 0.6, float(r.z1) - 5.1),
 		Vector3(r.cx, ph + 0.9, float(r.z1) - 4.2), 1.2)
+	# 装卸雨棚：挂在厂房东墙的贴板外面（墙外表面 0.15 + 板厚 0.36），
+	# 每段 5 m，沿平台长度错开三段；顶板外缘 4.15 m，落在既有 4.8 m 雨棚下方。
+	for frac: float in [0.2, 0.5, 0.8]:
+		_model("dock_canopy", Vector3(float(r.x0) + 0.51, 3.2,
+			float(r.z0) + d * frac), PI * 0.5)
 	# 雨棚下两盏灯，接入建筑灯组。
 	for i in 2:
 		_light(Vector3(r.cx, canopy_y - 0.4,
@@ -1462,6 +1752,9 @@ func _gatehouse(m: Dictionary) -> void:
 	_box(Vector3(r.cx, 0.05, r.cz), Vector3(r.w - 0.1, 0.1, r.d - 0.1), "concrete")
 	_box(Vector3(r.cx, h + 0.08, r.cz), Vector3(r.w + 0.3, 0.16, r.d + 0.3),
 		"concrete_dark")
+	# 门卫室外壳：占地正好 10×7.5（4×3 格），均匀放大 4% 套在砖墙外面，
+	# 既盖住原盒体又不和 0.24 m 厚的墙 Z 打架。
+	_model("guard_booth", Vector3(r.cx, 0.0, r.cz), 0.0, Vector3.ONE * 1.04)
 	# 桌、椅、登记本、暖瓶。
 	_box(Vector3(float(r.x1) - 1.0, 0.75, r.cz), Vector3(1.4, 0.1, 0.8), "wood")
 	_box(Vector3(float(r.x1) - 1.0, 0.4, r.cz), Vector3(1.1, 0.7, 0.2), "dark")

@@ -121,6 +121,9 @@ func _ready() -> void:
 		show_weapon(queued)
 
 
+## 在预览转盘里换一把枪：清掉旧模型，按当前配件与选中的瞄具重建 WeaponModel 并摆好机位。
+## 转盘还没就绪时只记进 _pending 等之后再放；同一把枪已建好则直接跳过。
+## 视角按枪记忆：换新枪回默认角度，切回同一把恢复上次拖动后的 yaw/roll/zoom。
 func show_weapon(weapon_id: String) -> void:
 	if _holder == null:
 		_pending = weapon_id
@@ -284,17 +287,3 @@ func _process(_delta: float) -> void:
 		_last_roll = _roll
 		_place_camera()
 
-
-## 探针用：当前摆件数量与包围盒尺寸。
-func debug_info() -> Dictionary:
-	var box := AABB()
-	var has := false
-	for node in _roll_node.find_children("*", "MeshInstance3D", true, false):
-		var mi := node as MeshInstance3D
-		if mi == null or mi.mesh == null:
-			continue
-		var b: AABB = mi.global_transform * mi.mesh.get_aabb()
-		box = b if not has else box.merge(b)
-		has = true
-	return {"id": _current, "meshes": _roll_node.find_children("*", "MeshInstance3D", true, false).size(),
-		"size": box.size if has else Vector3.ZERO}

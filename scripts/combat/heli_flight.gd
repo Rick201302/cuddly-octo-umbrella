@@ -32,12 +32,6 @@ static func bank_deg(speed: float, radius: float) -> float:
 		MIN_BANK_DEG, MAX_BANK_DEG)
 
 
-## 当前坡度下的转弯半径：R = v²/(g·tanφ)。给探针与文档换算用。
-static func turn_radius(speed: float, bank: float) -> float:
-	var phi := clampf(absf(bank), deg_to_rad(1.0), deg_to_rad(60.0))
-	return maxf(speed * speed / (GRAVITY * tan(phi)), 1.0)
-
-
 ## 撤离转向：每帧积分航向、坡度、速度、高度，直到飞出场地或超时。
 ##
 ## 调用前提：heli 已经 reparent 到场景根（脱离盘旋转轴），否则写 global_position 会和父节点打架。

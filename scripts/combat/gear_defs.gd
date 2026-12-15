@@ -79,8 +79,8 @@ const DEPLOYABLES := [
 		"arm_time": 1.6,
 		# 触发半径（贴地检测）与爆炸半径/伤害。
 		"trigger_radius": 2.2,
-		"blast_radius": 7.0,
-		"damage": 120.0,
+		"blast_radius": 6.0,
+		"damage": 100.0,
 		# 被子弹打爆需要的伤害；触发爆炸不需要这个值归零。
 		"max_hp": 30.0,
 		# 只对敌方阵营触发；同队踩上去不炸（表格要求"队友协同"）。

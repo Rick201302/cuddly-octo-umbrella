@@ -11,18 +11,47 @@ const AirdropManagerScript := preload("res://scripts/game/airdrop_manager.gd")
 const DroppedItemScript := preload("res://scripts/items/dropped_item.gd")
 const MissionDirectorScript := preload("res://scripts/game/mission_director.gd")
 const EncounterDirectorScript := preload("res://scripts/game/encounter_director.gd")
+const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
+const MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
+const JammerFieldScript := preload("res://scripts/combat/jammer_field.gd")
+const ChoicePanelScript := preload("res://scripts/ui/choice_panel.gd")
+## 终局干扰半径（米）：整个战场，玩家没有任何位置能叫到支援。
+const FINAL_JAM_RADIUS := 100000.0
+## 合同 kind → 局内目标类型（MissionDefs.OBJECTIVE_TYPES 的键）。
+## 没有映射的（training/extract）走别的分支，不在这里列。
+const CAREER_MISSION_KINDS := {
+	"clear": "clear_area",
+	"intel": "intel",
+	"assassinate": "assassinate",
+	"sabotage": "sabotage",
+	"rescue": "rescue",
+	"recover": "recover",
+	"recon": "recon",
+	"defend": "defend",
+	"boss": "assassinate",
+}
 const GridMapBuilderScript := preload("res://scripts/game/grid_map_builder.gd")
 const MapStoreScript := preload("res://scripts/game/map_store.gd")
-const TerminalOverlayScript := preload("res://scripts/ui/terminal_overlay.gd")
+const DoorSystemScript := preload("res://scripts/game/door_system.gd")
+
 const EnterOverlayScript := preload("res://scripts/ui/enter_overlay.gd")
 ## 远郊长街的预设名（assets/maps/presets/远郊长街.json，tools/gen_presets.py 生成）。
 const LONGSTREET_PRESET := "远郊长街"
 const Ind04GenScript := preload("res://scripts/maps/ind04_gen.gd")
-const TerminalPropScript := preload("res://scripts/game/terminal_prop.gd")
+
 const CampaignTutorialScript := preload("res://scripts/game/campaign_tutorial.gd")
+const CareerTutorialScript := preload("res://scripts/game/career_tutorial.gd")
 const CampaignAllyScript := preload("res://scripts/game/campaign_ally.gd")
 const MatchFlowScript := preload("res://scripts/game/match_flow.gd")
 const RoundResultScript := preload("res://scripts/ui/round_result.gd")
+const CareerResultScript := preload("res://scripts/ui/career_result.gd")
+const StoryItemsScript := preload("res://scripts/game/story_items.gd")
+const MusicDirectorScript := preload("res://scripts/audio/music_director.gd")
+const AudioDirectorScript := preload("res://scripts/audio/audio_director.gd")
+const CinematicScript := preload("res://scripts/ui/cinematic.gd")
+const StoryCaseScript := preload("res://scripts/items/story_case.gd")
+const CharacterBoothScript := preload("res://scripts/ui/character_booth.gd")
+
 
 var level: LevelBuilder
 var player: Player
@@ -32,6 +61,11 @@ var hud: Hud
 var mission_director: Node
 ## 遭遇战导演；只订阅任务导演信号，不反向调用。
 var encounter_director: Node
+## 音乐分层（探索/交火/濒死/结算）与空间混响；headless 也建，只是听不见。
+var music_director: Node
+var audio_director: Node
+## 开场推轨/撤离拉远的过场相机；headless 下不播放。
+var cinematic: CanvasLayer
 # 昼夜切换要改这些节点的属性，_setup_environment 里保存引用。
 ## 进图过渡遮罩：建图、摆敌人、烘导航、首帧编译全在它后面完成。
 var _enter_overlay: CanvasLayer
@@ -87,6 +121,10 @@ var _round_panel: Control = null
 var _ready_token := 0
 ## 战役章节教学提示；只在战役关卡里创建，结算时停掉。
 var _campaign_tutorial: Node = null
+## 生涯训练第 1 张的操控教学；只在训练合同里创建。
+var _career_tutorial: Node = null
+## 训练场人物展示台面板：只有非生涯训练场才建。
+var _character_booth: Node = null
 
 # 已计奖的敌人 instance id，保证同一名敌人只结算一次击杀奖励。
 var _counted_kills: Dictionary = {}
@@ -97,6 +135,25 @@ var _boss_survive_sent := -1
 var _boss_interrupt_seen := -1
 # 一局只能结算一次：阵亡后即使小队随后清空也不再重复结算。
 var _settled := false
+## 本局是生涯合同：结算后按 R 回基地房间，而不是原地重开。
+var _career_run := false
+## 终局（第 60 张 Boss 战）：死守 3 分钟后弹三选一，禁用支援，击毙 Boss 即结算。
+var _final_battle := false
+var _final_choice_open := false
+var _final_jammer: Node3D = null
+## 训练关打靶教学：slot 1 / 4 要先打完全部靶才开放撤离。
+var _training_targets_total := 0
+var _training_hit_ids: Dictionary = {}
+var _training_targets_cleared := false
+## 训练关放行条件：slot 2 拾取、slot 3 部署三件；提示只在文字变化时弹一次。
+var _training_gate_hint := ""
+var _training_deploy_base := 0
+## 这一局要求放几件（3 件或身上带的全部）：一件没带就跳过这一步，别卡死。
+var _training_deploy_needed := 0
+## 剧情物品只往当前 level 里摆一次：重建地图会换新的 level 实例，按实例 id 判重。
+var _story_placed_level := 0
+## 撤离区已经开放（训练关只开一次，避免每帧重复 set_extraction_only）。
+var _training_opened := false
 ## 关卡/小队是否已就绪：headless 首次部署发生在 _ready 的 await 之前。
 var _world_ready := false
 ## 任务行动启动请求曾因世界未就绪被推迟，等 _world_ready 后补发。
@@ -139,7 +196,8 @@ func _ready() -> void:
 		GameState.enemy_count_override = 0
 	elif _deathmatch and GameState.enemy_count_override < 0:
 		GameState.enemy_count_override = 4
-	_has_enemies = GameState.enemy_count_override != 0 and not _training
+	_has_enemies = GameState.enemy_count_override != 0 and not _training \
+		and not GameState.career_training_safe()
 	# PVP/死亡竞赛/训练场资金无限；联机设置由主机广播，单机恢复普通经济。
 	GameState.infinite_funds = _player_vs_player or _training
 	Net.scores_changed.connect(_check_win_condition)
@@ -181,13 +239,20 @@ func _ready() -> void:
 			Net.world_time_mode = GameState.time_mode
 			Net.world_night = GameState.night_mode
 	# 主机下发的敌人数可能覆盖本地默认值，建图前重新算一次是否生成敌人。
-	_has_enemies = GameState.enemy_count_override != 0 and not _training
+	_has_enemies = GameState.enemy_count_override != 0 and not _training \
+		and not GameState.career_training_safe()
 	# 冒烟/自动测试跑在 headless 下，不读本地存档，避免测试状态被玩家进度覆盖。
 	# 联机对局同样不读档：队友的存档不能覆盖本机的单机进度。
 	if not online and DisplayServer.get_name() != "headless" and not GameState.skip_save_load:
-		# 先对齐到最近写过的槽再读，否则玩家存在 2/3 号槽的进度会被 1 号槽覆盖。
-		SaveSystem.ensure_slot()
-		SaveSystem.load()
+		# 主菜单可能让玩家手选槽位；选过就按它读，否则对齐到最近写过的槽。
+		var chosen := SaveSystem.take_pending_slot()
+		if chosen > 0:
+			SaveSystem.select_slot(chosen)
+			SaveSystem.load(chosen)
+		else:
+			var slot_now := SaveSystem.ensure_slot()
+			SaveSystem.select_slot(slot_now)
+			SaveSystem.load()
 	GameState.begin_mission()
 	# 新一局开始先把上一局的部署物清干净：地雷/铁丝网/摄像头都不跨局保留，
 	# 否则重开任务会带着上一张图的雷和新图重叠。
@@ -205,6 +270,8 @@ func _ready() -> void:
 	else:
 		_on_build_step(0.45, "正在建造战场")
 		level.build()
+	_place_story_items()
+	_attach_doors(level)
 	_built_map_size = _district_fingerprint()
 	_built_enemy_count = GameState.enemy_count_override
 
@@ -212,10 +279,12 @@ func _ready() -> void:
 	player.name = "Player"
 	add_child(player)
 	player.global_position = level.player_spawn
+	# 带伤回基地再带进下一局：撤离时没处理的黑肢/骨折从出生就带着。
+	GameState.career_apply_injuries(player)
 	# 生涯：本局地图计数；上一局攒够 100 杀并掷中的特殊武器，开局在地图上刷一把。
 	call_deferred("_career_round_start")
-	# 训练场需要玩家实例来接开火统计，建好后回调一次。
-	if _training and level.has_method("attach_player"):
+	# 训练场（含生涯训练单）需要玩家实例来接开火统计，建好后回调一次。
+	if (_training or GameState.career_training_safe()) and level.has_method("attach_player"):
 		level.attach_player(player)
 	if online and not _player_vs_player:
 		# 主机分配的固定 0..3 槽位，避免随机 peer id 取模后两人叠在同一点。
@@ -241,13 +310,6 @@ func _ready() -> void:
 	add_child(hud)
 	hud.bind(player, squad)
 
-	# 终端层（Darkport）：全屏假画中画，走近机柜按 F 打开、ESC 退出。
-	var terminal := TerminalOverlayScript.new()
-	terminal.name = "TerminalOverlay"
-	add_child(terminal)
-	terminal.setup(player, hud)
-	_place_dev_terminal(terminal)
-
 	# 越界守卫要在部署台之前挂好：部署完成那一刻边界规则就该生效。
 	var boundary_guard := BoundaryGuardScript.new()
 	boundary_guard.name = "BoundaryGuard"
@@ -269,6 +331,24 @@ func _ready() -> void:
 	add_child(encounter_director)
 	encounter_director.setup(level, player, squad, mission_director)
 
+	# 音频：音乐分层 + 空间混响。HUD 每 0.25 秒通过 music_director 组推一次战斗状态。
+	music_director = MusicDirectorScript.new()
+	music_director.name = "MusicDirector"
+	add_child(music_director)
+	music_director.add_to_group("music_director")
+	audio_director = AudioDirectorScript.new()
+	audio_director.name = "AudioDirector"
+	add_child(audio_director)
+	audio_director.add_to_group("audio_director")
+	audio_director.call("bind_player", player)
+	audio_director.call("bind_level", level)
+
+	# 演出：过场相机。挂在这里是因为部署完成后的开场推轨要用它。
+	cinematic = CinematicScript.new()
+	cinematic.name = "Cinematic"
+	add_child(cinematic)
+	cinematic.call("bind_player", player)
+
 	# 联机 PVP：必须在 DeployScreen.setup() 之前建好，headless 下部署是同步完成的。
 	if _pvp:
 		match_flow = MatchFlowScript.new()
@@ -288,6 +368,8 @@ func _ready() -> void:
 	# headless 下 setup() 会立刻部署并发出信号，必须先接再调用。
 	deploy.deployed.connect(_on_deployed)
 	deploy.setup(player)
+	# 训练场的人物展示台：生涯训练不摆人偶，这里也不建面板。
+	_setup_character_booth()
 
 	var console := DebugConsole.new()
 	console.name = "DebugConsole"
@@ -296,6 +378,13 @@ func _ready() -> void:
 
 	# 导航烘焙完成后 AI 才能寻路，这里等一帧再启动。
 	await get_tree().process_frame
+	# 生涯局随机出生：等导航面同步后再挪人，随后激活的小队按新位置筛出生点，
+	# 敌人不会刷在玩家脸上。部署台已经建好，这一步不影响它出现的时机。
+	if (GameState.career_active() or GameState.career_pending) and not Net.online() \
+			and not _deathmatch and not _training and not GameState.career_training_safe():
+		await _wait_nav_ready()
+		if is_instance_valid(player):
+			player.global_position = _career_spawn_point()
 	# 纯 PVP 不生成敌人；合作与死亡竞赛都要激活小队。
 	if _has_enemies:
 		# 敌人逐个生成（实测十几个要两秒），分帧后遮罩能继续推进度。
@@ -336,19 +425,213 @@ func _finish_enter_overlay() -> void:
 		await RenderingServer.frame_post_draw
 		await RenderingServer.frame_post_draw
 	overlay.finish()
+	# 开场推轨排在进入遮罩淡出之后：遮罩还在时拉镜头等于白演。
+	_play_intro_shot()
 
 
-## 开发用终端：贴着出生点摆一台机柜，先验证「走近 → F → 敲命令 → ESC」这条链路。
-## P2 会改成随任务目标点生成，并且只在单人模式下出现。
-func _place_dev_terminal(terminal: Node) -> void:
+## 开场推轨：从玩家背后高处斜降到他肩后。3.5 秒足够看清地形，也不会让玩家在空地上站太久。
+## 训练合约不演——教程第一步就要玩家动鼠标，镜头抢控制权会打断它。
+func _play_intro_shot() -> void:
+	if cinematic == null or not is_instance_valid(cinematic) or player == null:
+		return
+	if DisplayServer.get_name() == "headless" or _pvp:
+		return
+	if GameState.career_training_safe():
+		return
+	var eye := player.global_position + Vector3.UP * 1.55
+	var dir := -player.global_transform.basis.z
+	dir.y = 0.0
+	if dir.length() < 0.1:
+		dir = Vector3(0.0, 0.0, -1.0)
+	dir = dir.normalized()
+	var side := Vector3(-dir.z, 0.0, dir.x)
+	var focus := eye + dir * 9.0
+	var started: bool = bool(cinematic.call("play_intro", [
+		{"pos": eye + dir * -18.0 + Vector3.UP * 13.0 + side * 7.0, "look": focus},
+		{"pos": eye + dir * -7.0 + Vector3.UP * 5.0 + side * 2.5, "look": focus},
+		{"pos": eye + dir * -1.6 + Vector3.UP * 0.9, "look": focus},
+	], 3.5))
+	if not started:
+		return
+	# 运镜收尾后显式把鼠标交回给玩家：运镜期间若有别的流程改过鼠标状态，
+	# 只靠演出自己还原会留下「视角能转、开火和瞄准没反应」的半残状态。
+	await cinematic.finished
+	if get_tree().paused or _settled or player == null or not is_instance_valid(player):
+		return
+	if not player.call("is_alive"):
+		return
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## 训练闸门要放几件部署物：只有第 3 张是 3 件，其余不打闸门。
+func _career_training_deploy_needed() -> int:
+	if not GameState.career_training_safe():
+		return 0
+	return 3 if int(GameState.career_contract.get("slot", 0)) == 3 else 0
+
+
+## 训练第 1 张的操控教学：WASD/鼠标/冲刺/瞄准/射击/换弹/交互，做到一步才进下一步。
+## 只教「怎么动、怎么打」，不讲剧情；没有这层，第一次玩的人过了教程还是不会走路。
+func _start_career_tutorial() -> void:
+	if hud == null or player == null or not GameState.career_training_safe():
+		return
+	if _career_tutorial != null and is_instance_valid(_career_tutorial):
+		return
+	_career_tutorial = CareerTutorialScript.new()
+	_career_tutorial.name = "CareerTutorial"
+	add_child(_career_tutorial)
+	_career_tutorial.setup(hud, player, int(GameState.career_contract.get("slot", 0)))
+
+
+## 生涯训练合同（1–4）：靶场建图时已经按合同号摆好靶位、立好提示牌，
+## 这里只把命中信号接到教学闸门上，并按张数放拾取物。
+func _setup_career_training() -> void:
+	if level == null or not GameState.career_training_safe():
+		return
+	if level.has_method("career_target_count"):
+		if not level.is_connected("career_target_hit", _on_training_target_hit):
+			level.connect("career_target_hit", _on_training_target_hit)
+		_training_targets_total = int(level.career_target_count())
+	_place_career_training_loot()
+
+
+## 训练第 2 张要求「先拾取一件物资」，靶场零敌人，固定放两个拾取点：
+## 一个在 25 米靶排、一个在 50 米靶排，顺路捡、不用回头找。
+func _place_career_training_loot() -> void:
 	if level == null or player == null:
 		return
-	var prop = TerminalPropScript.new()
-	prop.name = "DevTerminal"
-	prop.setup("中继终端 relay-01")
-	level.add_child(prop)
-	prop.global_position = level.player_spawn + Vector3(2.4, 0.0, 1.8)
-	prop.bind(player, terminal)
+	if level.get_node_or_null("CareerTrainingLoot0") != null:
+		return
+	if Net.online() or not GameState.career_training_safe():
+		return
+	if int(GameState.career_contract.get("slot", 0)) != 2:
+		return
+	var spots := [Vector3(-3.0, 0.02, 53.0), Vector3(3.0, 0.02, 28.0)]
+	for i in spots.size():
+		var drop: Node = DroppedItemScript.new()
+		drop.name = "CareerTrainingLoot%d" % i
+		drop.call("setup", "bandage", String(Items.item("bandage").get("name", "压缩绷带")), 2)
+		level.add_child(drop)
+		if drop is Node3D:
+			(drop as Node3D).global_position = spots[i]
+
+
+## 剧情物品：按合同号取这一张该刷的几件，随机挑几栋有室内的房（住宅 / 商铺 / 公寓），
+## 在室内 1.1 米边距内随机落点。同一档同一张图落点固定，重打不会换位置。
+func _place_story_items() -> void:
+	if level == null or not GameState.career_active():
+		return
+	if _story_placed_level == level.get_instance_id():
+		return
+	_story_placed_level = level.get_instance_id()
+	var slot := int(GameState.career_contract.get("slot", 0))
+	if slot < StoryItemsScript.FIRST_REAL_SLOT:
+		return
+	var wanted := StoryItemsScript.items_for_slot(int(GameState.career.seed_value), slot)
+	if wanted.is_empty():
+		return
+	var houses: Array = []
+	for raw_building in level.buildings:
+		var building: Dictionary = raw_building
+		var kind := String(building.get("kind", ""))
+		if kind.begins_with("house") or kind.begins_with("shop") 				or kind.begins_with("apartment") or kind == "apartment":
+			var size: Vector2 = building.get("size", Vector2.ZERO)
+			if size.x >= 3.0 and size.y >= 3.0:
+				houses.append(building)
+	if houses.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("%d:%d:story" % [int(GameState.career.seed_value), slot])
+	# 洗一遍再取，几件物品尽量落在不同楼里。
+	for i in range(houses.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var swap: Variant = houses[i]
+		houses[i] = houses[j]
+		houses[j] = swap
+	var placed := 0
+	for entry in wanted:
+		var item_id := String(entry.get("id", ""))
+		if GameState.career.story_found.has(item_id):
+			continue
+		var building: Dictionary = houses[placed % houses.size()]
+		var size: Vector2 = building.get("size", Vector2.ZERO)
+		var margin := maxf(0.6, minf(size.x, size.y) * 0.5 - 1.1)
+		var local := Vector2(rng.randf_range(-margin, margin), rng.randf_range(-margin, margin))
+		var rot := float(building.get("rot", 0.0))
+		var center: Vector3 = building.get("center", Vector3.ZERO)
+		var case_node: Node = StoryCaseScript.new()
+		case_node.name = "StoryCase_%s" % item_id
+		case_node.call("setup", item_id, String(entry.get("name", "剧情物品")), 1)
+		level.add_child(case_node)
+		if case_node is Node3D:
+			(case_node as Node3D).global_position = Vector3(
+				center.x + local.x * cos(rot) + local.y * sin(rot),
+				0.06,
+				center.z - local.x * sin(rot) + local.y * cos(rot))
+		placed += 1
+
+
+## 训练关的分步教学：每张合同先做完一件事，撤离区才开放。
+## 1 / 4 张打完全部靶，2 张先捡一件物资，3 张先放三件部署物。
+func _training_gate_ready() -> bool:
+	if not GameState.career_training_safe():
+		return true
+	var slot := int(GameState.career_contract.get("slot", 0))
+	match slot:
+		1, 4:
+			return _training_targets_total > 0 and _training_targets_cleared
+		2:
+			return GameState.career_run_loot > 0
+		3:
+			return _training_deploy_needed <= 0 \
+				or GameState.career_stat_int("deployables") - _training_deploy_base >= _training_deploy_needed
+	return true
+
+
+## 还没做完时的提示；返回空串表示该放行了。
+func _training_gate_text() -> String:
+	var slot := int(GameState.career_contract.get("slot", 0))
+	match slot:
+		1, 4:
+			if _training_targets_total <= 0 or _training_targets_cleared:
+				return ""
+			return "击倒全部训练靶（%d/%d）" % [_training_hit_ids.size(), _training_targets_total]
+		2:
+			if GameState.career_run_loot > 0:
+				return ""
+			return "先拾取一件物资"
+		3:
+			if _training_deploy_needed <= 0:
+				return ""
+			var placed := GameState.career_stat_int("deployables") - _training_deploy_base
+			if placed >= _training_deploy_needed:
+				return ""
+			return "布置部署物（%d/%d）" % [placed, _training_deploy_needed]
+	return ""
+
+
+func _training_show_gate_hint() -> void:
+	var text := _training_gate_text()
+	if text == "" or text == _training_gate_hint:
+		return
+	_training_gate_hint = text
+	if hud != null:
+		hud.show_banner(text, 3.0)
+
+
+func _on_training_target_hit(_head: bool, target: Node) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	var id := target.get_instance_id()
+	if _training_hit_ids.has(id):
+		return
+	_training_hit_ids[id] = true
+	var n := _training_hit_ids.size()
+	if hud != null and n < _training_targets_total:
+		hud.show_banner("训练靶 %d/%d" % [n, _training_targets_total], 2.0)
+	if n >= _training_targets_total and _training_targets_total > 0:
+		_training_targets_cleared = true
+		_request_mission_begin()
 
 
 ## 联机装配：给敌人编下标、冻结客户端 AI、挂状态同步。
@@ -595,6 +878,14 @@ func _process(delta: float) -> void:
 	if optic_day != _optic_day_applied:
 		_optic_day_applied = optic_day
 		apply_time_of_day()
+		# 摘掉夜视/热像的同一帧补上夜间压暗：LightControl 只每秒轮询一次，
+		# 不补这一下会先停在 apply_time_of_day 的夜间基准（环境光 0.75）上，
+		# 黑天闪亮一拍才被压回 0.045。
+		LightControl.apply_now()
+	# 训练关的教学闸门：拾取/部署这类条件没有信号，靠每帧比对一次；放行后就只开一次撤离区。
+	if not _settled and not _training_opened and _world_ready and GameState.career_training_safe():
+		if _training_gate_ready():
+			_request_mission_begin()
 	# 结算后不再计奖：残留的手雷击杀不应该在本局结束后继续加钱。
 	# 纯 PVP 没有敌人，不结算清剿奖励；死亡竞赛仍统计敌人击杀。
 	if not _settled and _has_enemies:
@@ -748,9 +1039,82 @@ func _start_campaign_tutorial() -> void:
 	_campaign_tutorial.setup(hud, GameState.campaign.tips())
 
 
+## 训练场人物展示台：builder 只抛信号，建面板和开关都归这里管。
+func _setup_character_booth() -> void:
+	if not _training or GameState.career_training_safe():
+		return
+	if level == null or not level.has_method("character_stand"):
+		return
+	var stand: Node3D = level.call("character_stand")
+	if stand == null:
+		return
+	_character_booth = CharacterBoothScript.new()
+	_character_booth.name = "CharacterBooth"
+	add_child(_character_booth)
+	_character_booth.setup(player, stand)
+	_character_booth.closed.connect(_on_character_booth_closed)
+	if level.has_signal("stand_requested"):
+		level.connect("stand_requested", _on_stand_requested)
+
+
+## 玩家在人偶前按 F：开面板，并让 builder 停止抛请求、也不再处理挑战台的 F。
+func _on_stand_requested() -> void:
+	if _character_booth == null or not is_instance_valid(_character_booth):
+		return
+	if _character_booth.is_open():
+		return
+	_character_booth.open()
+	if level != null:
+		level.call("set_stand_open", true)
+
+
+func _on_character_booth_closed() -> void:
+	if level != null:
+		level.call("set_stand_open", false)
+
+
+## 换图/换尺寸会在原地重建关卡：面板还开着就先关，再绑到新的人偶上。
+func _rebind_character_booth() -> void:
+	if _character_booth == null or not is_instance_valid(_character_booth):
+		return
+	if _character_booth.is_open():
+		_character_booth.close()
+	if level != null and level.has_method("character_stand"):
+		_character_booth.bind_stand(level.call("character_stand"))
+	else:
+		_character_booth.bind_stand(null)
+	if level != null and level.has_signal("stand_requested") \
+			and not level.is_connected("stand_requested", _on_stand_requested):
+		level.connect("stand_requested", _on_stand_requested)
+
+
 ## 配置台关闭后收费。钱不够时不扣款，只提示，避免部署流程被旧界面卡住。
 func _on_deployed() -> void:
 	_deploy_done = true
+	# 生涯合同在这一刻生效：配装已经定下来，整备费按真实携带估价，押金和佣金才算得准。
+	# 不是生涯局（普通单人 / 联机 / 训练场）就把大厅可能残留的合同清掉，免得别的模式结算时误算。
+	if GameState.career_pending:
+		# 传真实整备费：押金与佣金都按这一趟实际扣的钱算，不再用估价。
+		GameState.career_begin(GameState.deployment_cost())
+		_career_run = true
+		# 训练合同 1–4 零敌人：靶场按合同号摆好靶，这里接命中信号并放拾取物。
+		_setup_career_training()
+		# 第 3 张要放三件部署物：由公司配发，不带就永远放不满，闸门绝不能放行。
+		GameState.career_training_grant_kit()
+		# 部署计数是全生涯累计的，记下本局起点才能算「这一局放了几件」。
+		_training_deploy_base = GameState.career_stat_int("deployables")
+		_training_deploy_needed = _career_training_deploy_needed()
+	elif GameState.career_active():
+		# 「继续游戏」恢复的那一单：钱和押金上次已经扣过，这里只把任务参数重新钉一遍。
+		GameState.career_resume()
+		_career_run = true
+		_setup_career_training()
+		GameState.career_training_grant_kit()
+		_training_deploy_base = GameState.career_stat_int("deployables")
+		_training_deploy_needed = _career_training_deploy_needed()
+	else:
+		GameState.career_abort()
+	_start_career_tutorial()
 	var console := get_node_or_null("DebugConsole")
 	if console != null:
 		console.reset_round()
@@ -774,7 +1138,8 @@ func _on_deployed() -> void:
 	if Support.has_method("reset_round_uses"):
 		Support.reset_round_uses()
 	# 地图大小/敌人数是建图参数：单机和联机主机改了都要重建；联机客户端跟主机广播。
-	var new_has_enemies := GameState.enemy_count_override != 0 and not _training
+	var new_has_enemies := GameState.enemy_count_override != 0 and not _training \
+		and not GameState.career_training_safe()
 	# 训练场的地图是固定的，部署台改地图大小/敌人数也不重建。
 	# 联机时地图种类由主机定；客户端在部署确认这里跟上，别再用大厅里写死的 ruined。
 	# 顺序不能反：指纹要用最终的地图种类算，否则客户端永远按 ruined 判重建。
@@ -852,16 +1217,38 @@ func _on_deployed() -> void:
 		_start_campaign_tutorial()
 		_request_mission_begin()
 		return
-	var cost := GameState.deployment_cost()
-	if GameState.charge_deployment():
-		if hud:
-			if cost > 0:
-				hud.show_banner("部署花费 ¥%d ｜ 余额 ¥%d ｜ 离开房间开始任务" % [cost, GameState.credits], 3.5)
+	# 整备费 + 已选保单的保费：显示与 charge_deployment() 的实扣必须是同一个数。
+	var cost := GameState.deploy_total_cost()
+	# 生涯局另收押金：成功全退，失败没收。余额检查要把押金算进去。
+	var deposit := GameState.career_deposit if GameState.career_active() else 0
+	var resumed := GameState.career_resuming
+	GameState.career_resuming = false
+	var paid := false
+	if resumed:
+		# 这一单的整备费与押金在上一局出击时已经扣了，继续打不能二次收费。
+		paid = true
+	elif GameState.infinite_funds or GameState.can_afford(cost + deposit):
+		if GameState.charge_deployment() and GameState.career_charge_deposit():
+			paid = true
+	if paid:
+		if hud and resumed:
+			hud.show_banner("任务继续 — 离开房间开始任务", 3.5)
+		elif hud:
+			if deposit > 0:
+				hud.show_banner("部署花费 $%d ｜ 押金 $%d ｜ 余额 $%d ｜ 离开房间开始任务" % [cost, deposit, GameState.credits], 3.5)
+			elif cost > 0:
+				hud.show_banner("部署花费 $%d ｜ 余额 $%d ｜ 离开房间开始任务" % [cost, GameState.credits], 3.5)
 			else:
 				hud.show_banner("装备就绪 — 离开房间开始任务", 3.5)
 	else:
 		if hud:
-			hud.show_banner("资金不足 — 本次部署未扣款", 3.0)
+			if GameState.career_active():
+				hud.show_banner("资金不足 — 部署与押金共需 $%d" % (cost + deposit), 3.0)
+			else:
+				hud.show_banner("资金不足 — 本次部署未扣款", 3.0)
+		# 生涯局没钱不能出击：否则任务照开、佣金照发，等于白嫖一单。
+		if GameState.career_active():
+			return
 	_request_mission_begin()
 
 
@@ -884,6 +1271,10 @@ func _exit_tree() -> void:
 
 ## 切回大厅前统一清掉暂停、鼠标和联机状态。
 func _return_to_lobby() -> void:
+	# 生涯局中途回大厅不中止那一单：快照留着，「继续游戏」会回到这张图接着打。
+	# 真换模式（清剿/训练）时由 _on_deployed() 的 career_abort() 收尾。
+	GameState.career_pending = false
+	GameState.career_auto_deploy = false
 	get_tree().paused = false
 	GameState.deploying = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -894,9 +1285,23 @@ func _return_to_lobby() -> void:
 
 ## 单机部署时改了地图大小/敌人数：重建关卡、小队和导航，玩家保持在当前状态。
 ## 按当前模式与 GameState.map_id 创建关卡。联机不认自定义图：布局还没有网络同步。
+## 临城街区：建完图给房屋门洞挂上能开合的门扇（scripts/game/door_system.gd）。
+func _attach_doors(root: Node3D) -> void:
+	if root == null or GameState.map_id != "district":
+		return
+	var doors := DoorSystemScript.new()
+	doors.name = "DoorSystem"
+	root.add_child(doors)
+
+
 func _make_level() -> LevelBuilder:
 	if _training:
 		return TrainingRangeBuilderScript.new()
+	# 生涯训练合同（1–4）走同一块靶场：靶位按合同号排，不再往城区图里插混凝土围栏。
+	if GameState.career_training_safe() and not Net.online():
+		var range_level: LevelBuilder = TrainingRangeBuilderScript.new()
+		range_level.call("configure_career", int(GameState.career_contract.get("slot", 1)))
+		return range_level
 	if GameState.map_id == "custom" and not Net.online():
 		var grid = GridMapBuilderScript.new()
 		grid.configure(MapStoreScript.load_named(GameState.custom_map_name))
@@ -939,6 +1344,9 @@ func _make_level() -> LevelBuilder:
 
 ## 重建判定用的地图指纹：临城街区按尺寸出图记实际尺寸，自定义记 custom，其余（废墟）统一 ruined。
 func _district_fingerprint() -> String:
+	# 生涯训练单固定用靶场：按合同号记指纹，避免和上一张的城区图比出一次整树重建。
+	if GameState.career_training_safe():
+		return "career_training:%d" % int(GameState.career_contract.get("slot", 1))
 	if GameState.map_id == "custom" and not Net.online():
 		return "custom"
 	if GameState.map_id == "district":
@@ -961,6 +1369,8 @@ func _rebuild_world() -> void:
 	level.name = "Level"
 	add_child(level)
 	level.build()
+	_place_story_items()
+	_attach_doors(level)
 	_built_map_size = _district_fingerprint()
 	_built_enemy_count = GameState.enemy_count_override
 
@@ -982,6 +1392,7 @@ func _rebuild_world() -> void:
 	var boundary := get_node_or_null("BoundaryGuard")
 	if boundary != null:
 		boundary.setup(player, level, hud)
+	_rebind_character_booth()
 	var console := get_node_or_null("DebugConsole")
 	if console != null:
 		console.squad = squad
@@ -996,6 +1407,10 @@ func _rebuild_world() -> void:
 		mission_director.setup(level, player, squad, hud)
 	if encounter_director != null and is_instance_valid(encounter_director):
 		encounter_director.setup(level, player, squad, mission_director)
+	# 混响按新关卡的建筑重新判定空间。
+	if audio_director != null and is_instance_valid(audio_director):
+		audio_director.call("bind_player", player)
+		audio_director.call("bind_level", level)
 	if GameState.mission_op:
 		_mark_world_ready_deferred()
 	else:
@@ -1014,14 +1429,16 @@ func _begin_enter_overlay_now(hint: String) -> void:
 
 ## 任务行动只在单机、非 PVP/死亡竞赛、非训练场成立。
 func _mission_op_allowed() -> bool:
-	if not GameState.mission_op:
+	# 训练合同没有敌人，但要走一条「开局即撤离」的任务链，不能被 mission_op 挡住。
+	var training := GameState.career_training_safe()
+	if not GameState.mission_op and not training:
 		return false
 	# 联机合作/PVP/死亡竞赛一律排除：目标与刷兵尚未做网络同步。
 	if Net.online() or _player_vs_player:
 		return false
 	if _training or GameState.training_range:
 		return false
-	if not _has_enemies:
+	if not _has_enemies and not training:
 		return false
 	if level == null or player == null or squad == null:
 		return false
@@ -1037,6 +1454,54 @@ func _request_mission_begin() -> void:
 		_mission_begin_pending = true
 		return
 	_mission_begin_pending = false
+	# 训练合同：不摆目标、不刷敌人，做完这一张的教学动作就去撤离区结束本单。
+	if GameState.career_training_safe():
+		if not _training_gate_ready():
+			_training_show_gate_hint()
+			return
+		if _training_opened:
+			return
+		_training_opened = true
+		_training_gate_hint = ""
+		# 撤离点钉在靶场尽头：打完靶往前走，走到才算离场。
+		if level != null and level.has_method("career_extraction_point"):
+			mission_director.set_extraction_override(level.career_extraction_point())
+		mission_director.set_extraction_only(String(GameState.career_contract.get("title", "训练")))
+		mission_director.start()
+		return
+	# 生涯合同：目标也按合同 kind 钉死，不能再用随机洗牌——否则「破坏设施」的活
+	# 可能派成清剿，简报和目标对不上。extract 类没有对应目标类型，走到撤离区即算完成。
+	if GameState.career_active():
+		var ckind := String(GameState.career_contract.get("kind", ""))
+		var ctitle := String(GameState.career_contract.get("title", "合同"))
+		var forced := String(CAREER_MISSION_KINDS.get(ckind, ""))
+		# 终局：第 60 张 Boss 战。它不走普通 boss 的「斩首」映射，单独一套流程。
+		_final_battle = ckind == "boss" 				and int(GameState.career_contract.get("slot", 0)) >= CareerContractsScript.CONTRACT_TOTAL
+		# set_forced_plan 形参是 Array[String]，普通 [x] 字面量是无类型数组会炸。
+		var plan_kinds: Array[String] = []
+		if _final_battle:
+			# 只钉「死守据点」：击毙 Boss 由 _on_boss_killed 单独收场，
+			# 摆两条必做目标会让撤离分支永远差一条，变成打不赢的局。
+			plan_kinds.append(MissionDefsScript.OBJECTIVE_HOLDOUT)
+			mission_director.manual_extraction = true
+		elif forced != "":
+			plan_kinds.append(forced)
+		# 带情报的合同（斩首、固定 48/59、情报保底位上的任意类型）都要多一个情报目标：
+		# 情报不是每种 kind 的默认目标，不补这一条，标记就永远拿不到。
+		# 补进来的情报目标算「可选」：不打也能撤离，免得清场时顺路白送，
+		# 结局 C 要的 15 份情报得自己绕过去拿。合同本身就是情报活（kind=intel）时除外，
+		# 那种情况情报就是这一单的主目标，设成可选会让开局就能直接撤离。
+		var optional_kinds: Array[String] = []
+		if not _final_battle and bool(GameState.career_contract.get("intel", false)) and forced != "intel":
+			plan_kinds.append("intel")
+			optional_kinds.append("intel")
+		if plan_kinds.is_empty():
+			# 纯撤离合同：没目标，开局直接去撤离区。
+			mission_director.set_extraction_only(ctitle)
+		else:
+			mission_director.set_forced_plan(plan_kinds, ctitle, true, optional_kinds)
+		if _final_battle:
+			_setup_final_battle()
 	# 战役目标与撤离规则由章节表钉死，不走随机刷新。
 	if GameState.campaign_active():
 		var ch: Dictionary = GameState.campaign_chapter()
@@ -1056,6 +1521,92 @@ func _mark_world_ready_deferred() -> void:
 	await get_tree().process_frame
 	_world_ready = true
 	_maybe_begin_mission()
+
+
+## 导航服务器把烘焙好的面同步上来之前，map_get_closest_point 会把任何点都算到原点。
+## 先确认固定出生点能贴上导航面，再开始采样，否则每次都只能回退。
+## 按墙钟等最多 60 秒：无头环境和慢机器上同步可能晚好几百帧，数帧数会提前放弃，
+## 结果就是随机出生悄悄退回固定点（玩家看到的现象是「每局都在同一个地方」）。
+## 连续起两个无头进程（lint 后紧接着自检）时烘焙会明显变慢，8 秒实测不够。
+func _wait_nav_ready() -> void:
+	if level == null:
+		return
+	var nav := get_world_3d().navigation_map
+	var started := Time.get_ticks_msec()
+	var deadline := started + 60000
+	var rebaked := 0
+	while Time.get_ticks_msec() < deadline:
+		# 把排队的导航改动强制同步一次，不用等服务器自己的节奏。
+		NavigationServer3D.map_force_update(nav)
+		if NavigationServer3D.map_get_iteration_id(nav) > 0:
+			var snapped := NavigationServer3D.map_get_closest_point(nav, level.player_spawn)
+			if snapped.distance_to(level.player_spawn) < 3.0:
+				return
+		# 烤出来的面不含出生点：隔一秒补烤一次，最多三次。空壳导航面同步得再好也没用，
+		# 只在等待里干等，玩家看到的永远是固定出生点。
+		if rebaked < 3 and Time.get_ticks_msec() - started > (rebaked + 1) * 1000:
+			if level.has_method("force_rebake"):
+				level.call("force_rebake")
+				rebaked += 1
+		await get_tree().physics_frame
+	print("NAV: 等待导航面超时 iter=%d anchor=%s" % [
+		NavigationServer3D.map_get_iteration_id(nav), str(level.player_spawn)])
+
+
+## 生涯局开局随机出生：在地图可走区域里抽一个点，要求
+## ①与固定出生点在导航图上连通（不会落进四面封死的院子）；
+## ②离所有敌人出生点足够远（配合 Squad 的 45 m 过滤，进图眼前没有人）；
+## ③距固定出生点至少 12 m 的路径长度，保证这局确实换了进图方向。
+func _career_spawn_point() -> Vector3:
+	if level == null:
+		return Vector3.ZERO
+	var anchor: Vector3 = level.player_spawn
+	if not (GameState.career_active() or GameState.career_pending) or Net.online() \
+			or _deathmatch or _training or GameState.career_training_safe():
+		return anchor
+	var nav := get_world_3d().navigation_map
+	if NavigationServer3D.map_get_iteration_id(nav) <= 0:
+		return anchor
+	var raw_bounds: Variant = level.get("play_bounds")
+	var bounds: Rect2 = raw_bounds if raw_bounds is Rect2 \
+		else Rect2(anchor.x - 48.0, anchor.z - 48.0, 96.0, 96.0)
+	var enemy_points: Array = []
+	var raw_spawns: Variant = level.get("enemy_spawns")
+	if raw_spawns is Array:
+		enemy_points = raw_spawns
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var safe := 30.0
+	for attempt in 120:
+		# 抽不到就每 40 次放宽一档对敌人的距离要求，最后仍回退固定出生点。
+		if attempt > 0 and attempt % 40 == 0:
+			safe = maxf(14.0, safe - 8.0)
+		var probe := Vector2(
+			rng.randf_range(bounds.position.x + 6.0, bounds.end.x - 6.0),
+			rng.randf_range(bounds.position.y + 6.0, bounds.end.y - 6.0))
+		var snapped := NavigationServer3D.map_get_closest_point(nav, Vector3(probe.x, anchor.y, probe.y))
+		if Vector2(snapped.x, snapped.z).distance_to(probe) > 2.0:
+			continue
+		var separated := true
+		for e in enemy_points:
+			var ep: Vector3 = e
+			if Vector2(ep.x - snapped.x, ep.z - snapped.z).length() < safe:
+				separated = false
+				break
+		if not separated:
+			continue
+		var path := NavigationServer3D.map_get_path(nav, anchor, snapped, true)
+		if path.is_empty():
+			continue
+		if path[path.size() - 1].distance_to(snapped) > 2.5:
+			continue
+		var walked := 0.0
+		for i in range(1, path.size()):
+			walked += path[i - 1].distance_to(path[i])
+		if walked < 12.0:
+			continue
+		return Vector3(snapped.x, snapped.y + 0.15, snapped.z)
+	return anchor
 
 
 ## PVP 出生点：优先用新地图的 level.pvp_spawns（6 个两端点位）；
@@ -1264,6 +1815,10 @@ func _on_squad_cleared() -> void:
 	# 任务行动里杀光敌人不等于完成任务：胜负由目标与撤离决定。
 	if _mission_running():
 		return
+	# 生涯合同一律按「目标 + 撤离」判胜负：清空敌人不得直接结算，
+	# 否则任务机制（布点、情报、撤离）整局都被跳过。
+	if GameState.career_active():
+		return
 	_settle(true)
 
 
@@ -1275,6 +1830,16 @@ func _on_boss_killed() -> void:
 	if not GameState.boss_wars or _player_vs_player or _training:
 		return
 	if _mission_running():
+		return
+	# 生涯斩首合同：击毙只算完成目标，仍要走撤离结算，不能一枪结束整局。
+	if GameState.career_active():
+		# 终局例外：Boss 一倒这局就直接收场，不必再往回跑（第 60 张没有撤离前置）。
+		if _final_battle:
+			GameState.career_final_resolution = "kill"
+			GameState.grant_special_weapon("ash12")
+			GameState.career_bump("boss_kills", 1)
+			GameState.profile.report_quest("boss", 1)
+			_settle(true, 0.0, "暗影指挥官已击毙")
 		return
 	# 每日任务 Boss 两项：只在这一局真结算时计。无伤要看结算前的标记，
 	# _settle 之后场景会重开，读不到本局的受伤记录。
@@ -1288,6 +1853,117 @@ func _on_boss_killed() -> void:
 	_settle(true, 0.0, "Boss 已击毙")
 
 
+## 终局布置：全场支援压制 + 监听死守目标完成。
+## 干扰器是个隐藏 Node3D，只借用 JammerField 的半径判定，不给它血量：
+## 这一关的设计就是「叫不到支援」，玩家打不掉它。
+func _setup_final_battle() -> void:
+	if mission_director == null:
+		return
+	if not mission_director.objective_completed.is_connected(_on_final_objective_completed):
+		mission_director.objective_completed.connect(_on_final_objective_completed)
+	# 重建地图会换 level 实例，旧干扰器跟着旧场景一起没了，这里重摆一台。
+	if _final_jammer != null and is_instance_valid(_final_jammer):
+		return
+	var anchor: Node = level if level != null else self
+	var jammer := Node3D.new()
+	jammer.name = "FinalSupportJammer"
+	jammer.visible = false
+	anchor.add_child(jammer)
+	_final_jammer = jammer
+	JammerFieldScript.register(Vector3.ZERO, FINAL_JAM_RADIUS, jammer)
+
+
+## 死守 3 分钟到点：弹三选一。选完之前树是暂停的，敌人不会趁机推。
+func _on_final_objective_completed(index: int) -> void:
+	if not _final_battle or _settled or _final_choice_open:
+		return
+	if mission_director == null or index < 0 or index >= mission_director.objectives.size():
+		return
+	var obj: Dictionary = mission_director.objectives[index]
+	if String(obj.get("kind", "")) != MissionDefsScript.OBJECTIVE_HOLDOUT:
+		return
+	_open_final_choice()
+
+
+func _open_final_choice() -> void:
+	if _final_choice_open or _settled:
+		return
+	_final_choice_open = true
+	var cost := CareerContractsScript.ESCAPE_COST
+	var can_escape: bool = GameState.credits >= cost
+	var can_intel: bool = int(GameState.career.intel_found) >= CareerContractsScript.INTEL_TOTAL 			and (GameState.career.story_found as Array).size() >= CareerContractsScript.STORY_REQUIRED
+	var items: Array[Dictionary] = [
+		{
+			"id": "escape",
+			"label": "叫船撤离 · $%d" % cost,
+			"detail": "付钱走人，这单到此为止。" if can_escape else "钱不够，船不会来。",
+			"enabled": can_escape,
+		},
+		{
+			"id": "intel",
+			"label": "摊开情报，让他收手",
+			"detail": "档案齐了才有谈判的资格。" if can_intel else "手里的东西还不够换一条命。",
+			"enabled": can_intel,
+		},
+		{
+			"id": "fight",
+			"label": "继续打，击毙暗影指挥官",
+			"detail": "他死了，这一单才算真正结清。",
+			"enabled": true,
+		},
+	]
+	var panel := ChoicePanelScript.new()
+	add_child(panel)
+	panel.show_choices("接应已到", "船长只等最后三分钟。", items, _on_final_choice)
+
+
+func _on_final_choice(id: String) -> void:
+	_final_choice_open = false
+	match id:
+		"escape":
+			if not GameState.spend(CareerContractsScript.ESCAPE_COST):
+				# 按钮在钱不够时是禁用的，走到这里只可能是钱在面板开着时被扣掉了。
+				_open_final_choice()
+				return
+			GameState.career_final_resolution = "escape"
+			mission_director.force_extraction()
+		"intel":
+			GameState.career_final_resolution = "intel"
+			_play_final_intel_scene()
+		_:
+			# 继续打：关掉面板就回到战斗，死守目标不再触发第二次。
+			pass
+
+
+## 情报谈判过场：指挥官接到上级电话，丢下一句狠话撤走，玩家趁空档上船。
+## 走 cinematic 的对白演出；无头/演出被占用时直接切撤离，不能把玩家卡在原地。
+func _play_final_intel_scene() -> void:
+	var played := false
+	if cinematic != null and is_instance_valid(cinematic) and player != null 			and DisplayServer.get_name() != "headless":
+		var eye := player.global_position + Vector3.UP * 1.65
+		var dir := -player.global_transform.basis.z
+		dir.y = 0.0
+		if dir.length() < 0.1:
+			dir = Vector3(0.0, 0.0, -1.0)
+		dir = dir.normalized()
+		var focus := eye + dir * 6.0
+		var lines: Array[String] = [
+			"频道里换了一个人：灰隼，你手上那叠纸，我烧了三年。",
+			"他停了两秒：董事会已经知道我在哪儿了。这单，我不接了。",
+			"远处传来引擎声，暗影小队开始登机。",
+			"「下次见面，我不会再带命令来。」",
+		]
+		played = bool(cinematic.call("play_dialogue", [
+			{"pos": eye + dir * -4.0 + Vector3.UP * 2.2, "look": focus},
+			{"pos": eye + dir * -1.5 + Vector3.UP * 2.4, "look": focus},
+			{"pos": eye + Vector3.UP * 1.8, "look": focus},
+		], lines, 9.0))
+	if played:
+		await cinematic.finished
+	if mission_director != null and is_instance_valid(mission_director):
+		mission_director.force_extraction()
+
+
 ## 任务行动结束。只有撤离成功才结算；失败与重建中止都由阵亡/重建链路自己处理。
 func _on_mission_ended(success: bool) -> void:
 	if not success:
@@ -1295,6 +1971,9 @@ func _on_mission_ended(success: bool) -> void:
 	var bonus := 0.0
 	if mission_director != null and is_instance_valid(mission_director):
 		bonus = float(mission_director.call("time_bonus"))
+	# 撤离拉远：镜头从玩家当前位置后撤升高，再弹结算面板。
+	if cinematic != null and is_instance_valid(cinematic):
+		cinematic.call("play_outro", player)
 	_settle(true, bonus, "撤离成功")
 
 
@@ -1753,6 +2432,9 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 	if _settled:
 		return
 	_settled = true
+	# 结算音先切：音乐层走胜利/失败主题，别让战斗层压着结算面板。
+	if music_director != null and is_instance_valid(music_director):
+		music_director.call("play_result", cleared)
 
 	# 章节名要在 complete_campaign_chapter() 清掉 active_chapter 之前抓下来。
 	var camp_ch: Dictionary = GameState.campaign_chapter() if GameState.campaign_active() else {}
@@ -1761,14 +2443,18 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 	var save_note := ""
 	var summary := GameState.settle_mission(cleared, time_bonus)
 	SaveSystem.record_mission(cleared)
-	# headless 冒烟测试里的阵亡/清剿不落盘，避免测试状态覆盖玩家真实进度。
-	# 联机结算同样不落盘：只影响本地奖励，不应该写回单机存档。
-	if not Net.online() and DisplayServer.get_name() != "headless" and not GameState.skip_save_load:
-		# 写回"当前活动槽"：ensure_slot 只会对齐到最近一次读/写的槽，
-		# 不会把 2 号存档的进度写进 1 号，别改成固定槽位。
-		var saved_slot := SaveSystem.ensure_slot()
-		if SaveSystem.save():
-			save_note = " ｜ 已自动保存（存档 %d）" % saved_slot
+
+	# 生涯合同：赢拿佣金、输没收押金并记一笔责任扣款，摘要写进 last_summary 给大厅看。
+	var career_note := ""
+	if GameState.career_active():
+		# 先记战伤再结算：结算面板要显示这次带回来的伤，医疗险也按这一局新添的伤赔。
+		if cleared:
+			GameState.career_capture_injuries(player)
+		var csum := GameState.career_settle(cleared)
+		if not csum.is_empty():
+			var panel := CareerResultScript.new()
+			add_child(panel)
+			panel.show_summary(csum)
 
 	# 战役进度：通关记录 + 四章全通的一次性奖励；阵亡/中途退出不结算。
 	var camp_note := ""
@@ -1777,8 +2463,7 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 		if cleared:
 			var result := GameState.complete_campaign_chapter()
 			if int(result.get("credits", 0)) > 0:
-				camp_note = " ｜ 战役全通 +%d 技能点 / ¥%d" % [
-					int(result.get("points", 0)), int(result.get("credits", 0))]
+				camp_note = " ｜ 战役全通 +$%d" % int(result.get("credits", 0))
 			elif bool(result.get("first_clear", false)):
 				camp_note = " ｜ %s 完成 · 战役进度 %d/4" % [
 					camp_label, (result.get("completed", []) as Array).size()]
@@ -1787,20 +2472,42 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 		else:
 			GameState.abort_campaign_chapter()
 			camp_note = " ｜ %s 失败 · 本章未结算" % camp_label
+
+	# 存档放在生涯/战役结算之后：佣金、经验、战利品折现与战役通关奖励都是上面两段才入账的。
+	# 早存只会把这一局的收益写成内存里的中间值，退出游戏就回滚。
+	# headless 冒烟测试里的阵亡/清剿不落盘，避免测试状态覆盖玩家真实进度；
+	# 联机结算同样不落盘：只影响本地奖励，不应该写回单机存档。
+	if not Net.online() and DisplayServer.get_name() != "headless" and not GameState.skip_save_load:
+		# 写回"当前活动槽"：ensure_slot 只会对齐到最近一次读/写的槽，
+		# 不会把 2 号存档的进度写进 1 号，别改成固定槽位。
+		var saved_slot := SaveSystem.ensure_slot()
+		if SaveSystem.save():
+			save_note = " ｜ 已自动保存（存档 %d）" % saved_slot
+
 	if _campaign_tutorial != null and is_instance_valid(_campaign_tutorial):
 		_campaign_tutorial.stop()
 
 	if hud:
 		var killed := int(summary.get("kills", 0))
 		var total := int(summary.get("total", 0))
+		# 生涯局按 R 是回基地（见 _restart_or_base），横幅不能写「重新开始」。
+		var retry_hint := "按 R 返回基地" if _career_run else "按 R 重新开始"
 		if cleared:
 			var head := success_text if success_text != "" else "区域清剿完成"
-			hud.show_banner("%s — 击杀 %d · 结算 ¥%d%s%s — 按 R 重新开始" % [
-				head, killed, total, camp_note, save_note])
+			hud.show_banner("%s — 击杀 %d · 结算 $%d%s%s%s — %s" % [
+				head, killed, total, career_note, camp_note, save_note, retry_hint])
 		else:
-			hud.show_banner("阵亡 — 击杀 %d · 结算 ¥%d%s%s — 按 R 重新开始" % [
-				killed, total, camp_note, save_note])
+			hud.show_banner("阵亡 — 击杀 %d · 结算 $%d%s%s%s — %s" % [
+				killed, total, career_note, camp_note, save_note, retry_hint])
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+## 生涯局收尾后按 R 回基地（基地里换装、看账单、接下一单）；其它模式照旧原地重开。
+func _restart_or_base() -> void:
+	if _career_run:
+		get_tree().change_scene_to_file("res://scenes/base_room.tscn")
+		return
+	get_tree().reload_current_scene()
 
 
 func _input(event: InputEvent) -> void:
@@ -1808,8 +2515,12 @@ func _input(event: InputEvent) -> void:
 	# 阵亡后按 R 什么都没发生就是这么来的。
 	if not event.is_action_pressed("reload"):
 		return
+	# 生涯局结算后敌人可能还活着（撤离成功时），也要能按 R 回基地。
+	if _settled and _career_run:
+		_restart_or_base()
+		return
 	# PVP/死亡竞赛死亡后走复活计时，按 R 不能把整局重置；只有清剿模式允许重开。
 	if not _player_vs_player and not player.is_alive():
-		get_tree().reload_current_scene()
+		_restart_or_base()
 	elif not _player_vs_player and _has_enemies and squad.all_dead():
-		get_tree().reload_current_scene()
+		_restart_or_base()

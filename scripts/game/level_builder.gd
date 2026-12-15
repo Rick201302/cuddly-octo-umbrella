@@ -3014,8 +3014,13 @@ func _first_player() -> Node3D:
 func _bake() -> void:
 	# 窗扇先落地：MultiMesh 建好以后 _physics_process 才有东西可推。
 	_build_window_sashes()
+	_bake_once()
+	_schedule_validation()
+
+
+## 烤一次导航面。0.25 是 Godot 默认地图格子，改大会和引擎设置打架并刷警告。
+func _bake_once() -> void:
 	var nav := NavigationMesh.new()
-	# 0.25 是 Godot 默认地图格子，改大会和引擎设置打架并刷警告。
 	nav.cell_size = 0.25
 	nav.cell_height = 0.25
 	nav.agent_radius = 0.5
@@ -3028,7 +3033,15 @@ func _bake() -> void:
 	bake_navigation_mesh(false)
 	print("LEVEL: bake %d ms polys=%d verts=%d" % [
 		Time.get_ticks_msec() - t0, nav.get_polygon_count(), nav.vertices.size()])
-	_schedule_validation()
+
+
+## 补烤：同步烘焙偶尔赶在静态碰撞体进物理空间之前，烤出不含出生点的空壳导航面
+## （无头连续跑自检时实测复现：导航面离出生点 46 米，随机出生直接退回原点）。
+## 建图时先按正常流程烤一次，谁发现出生点贴不上导航面，就调这个再烤一次。
+func force_rebake() -> void:
+	if not is_inside_tree():
+		return
+	_bake_once()
 
 
 ## 建图后自检：静态体要等下一个物理帧才进物理空间，导航面也要等服务器同步，

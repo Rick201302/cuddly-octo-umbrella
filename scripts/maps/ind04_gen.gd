@@ -54,6 +54,9 @@ var _occupied: Array = []
 var _layout: Dictionary = {}
 
 
+## 生成 IND-04 废弃工厂的整张布局字典：先定格网尺寸与各功能区矩形，
+## 再依次搭厂房、办公楼、院子、道路、围栏与远景，最后把刷怪点收进 enemy_spawn_points。
+## 返回的字典直接交给 grid_map_builder.build；内部收集数组每次调用都重建。
 func build(map_size: String) -> Dictionary:
 	_key = map_size if SIZES.has(map_size) else "medium"
 	var s: Dictionary = SIZES[_key]

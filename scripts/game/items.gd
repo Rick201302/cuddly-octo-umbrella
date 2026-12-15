@@ -1,5 +1,8 @@
 class_name Items
 
+## DLC 覆盖层：const 表只读，改不了，只能在查询函数返回前把包里的补丁合进来。
+const DlcManagerScript := preload("res://scripts/game/dlc_manager.gd")
+
 ## 静态物品表：配件 / 装备 / 消耗品 / 弹药。
 ##
 ## 全部用数组而不是以 id 为键的字典：枪口与握把都有名为 none 的原厂条目，
@@ -106,18 +109,18 @@ const ATTACHMENTS := [
 	{"id": "standard", "name": "标准弹匣", "slot": "mag", "price": 0,
 		"mag_mult": 1.0,
 		"desc": "原厂弹匣，容量按枪械出厂规格。"},
-	{"id": "quick", "name": "Magpul PMAG 20 快拔弹匣", "slot": "mag", "price": 460,
+	{"id": "quick", "name": "Magpul 快拔弹匣", "slot": "mag", "price": 460,
 		"mag_mult": 0.67, "reload_mult": 0.75, "ergo_penalty": 0.02,
-		"desc": "20 发短弹匣，换弹时间缩短 25%。"},
-	{"id": "extended", "name": "SureFire MAG5 35 发扩容弹匣", "slot": "mag", "price": 520,
+		"desc": "短弹匣，换弹时间缩短 25%。"},
+	{"id": "extended", "name": "SureFire 扩容弹匣", "slot": "mag", "price": 520,
 		"mag_mult": 1.17, "reload_mult": 1.08, "ergo_penalty": 0.06,
-		"desc": "35 发扩容弹匣，比标准匣更长，换弹略慢。"},
-	{"id": "drum_45", "name": "X-Products X-15 小型弹鼓", "slot": "mag", "price": 760,
+		"desc": "扩容弹匣，比标准匣更长，换弹略慢。"},
+	{"id": "drum_45", "name": "X-Products 小型弹鼓", "slot": "mag", "price": 760,
 		"mag_mult": 1.5, "reload_mult": 1.15, "ergo_penalty": 0.09,
-		"desc": "45 发小型弹鼓，容量更大，换弹明显变慢。"},
-	{"id": "drum_60", "name": "Magpul D-60 弹鼓", "slot": "mag", "price": 980,
+		"desc": "小型弹鼓，容量更大，换弹明显变慢。"},
+	{"id": "drum_60", "name": "Magpul 弹鼓", "slot": "mag", "price": 980,
 		"mag_mult": 2.0, "reload_mult": 1.25, "ergo_penalty": 0.12,
-		"desc": "60 发弹鼓，容量翻倍，重量与换弹速度代价最大。"},
+		"desc": "弹鼓，容量翻倍，重量与换弹速度代价最大。"},
 
 	# ---- 枪托（stamina_mult 影响每发子弹的体力消耗） ----
 	{"id": "standard", "name": "标准枪托", "slot": "stock", "price": 0,
@@ -255,7 +258,8 @@ static func attachment_allowed(aid: String, weapon_id: String, slot := "") -> bo
 				return false
 			# 栓动/精确步枪的弹匣井放不下加长扩容匣与弹鼓；dmr（MK14）可以。
 			var long_mag := aid.begins_with("extended") or aid.begins_with("drum")
-			if long_mag and (def.id == "m24" or def.id == "svd"):
+			# ASH-12 的弹匣井只吃原厂十发匣：扩容与弹鼓一律装不上。
+			if long_mag and (def.id == "m24" or def.id == "svd" or def.id == "ash12"):
 				return false
 			return true
 		"muzzle":
@@ -965,48 +969,65 @@ static func helmet_legacy_level(id: String) -> int:
 
 const CONSUMABLES := [
 	{"id": "medkit", "name": "IFAK 单兵急救包", "price": 350, "stack_max": 10, "carry_size": 3, "weight": 0.28,
-		"heal": 50, "stop_bleed": true, "fix_fracture": true, "stop_pain": true,
-		"limb_heal": true,
+		"stop_bleed": true, "stop_tier": 3, "bleed_stop_ratio": 1.0,
+		"side_bpm": 6.0, "side_time": 40.0,
+		"side_text": "剧痛应激让心率短时偏快。",
 		"use_time": 4.0,
-		"desc": "回复 50 点生命，同时止血、止痛、固定骨折，手腿肢体血直接回满。"},
+		"desc": "止血敷料、压力绷带加胸封：一次止住包括动脉在内的出血。包里没有血浆，也接不了骨，补不回失掉的血。"},
 	{"id": "bandage", "name": "压缩绷带", "price": 120, "stack_max": 16, "carry_size": 1, "weight": 0.12,
-		"heal": 15, "stop_bleed": true, "bleed_stop_ratio": 0.35,
-		"limb_heal_amount": 20.0,
+		"stop_bleed": true, "stop_tier": 1, "bleed_stop_ratio": 0.35,
+		"side_text": "",
 		"use_time": 2.0,
-		"desc": "压住伤口、回复 15 点生命，手和腿的肢体血各回 20；一次只能压住少量失血。"},
+		"desc": "压住渗血，把喷血压弱，动脉出血压不住。包扎不补血，也不修复伤肢。"},
 	{"id": "hemostatic", "name": "止血粉", "price": 180, "stack_max": 10, "carry_size": 1, "weight": 0.10,
-		"stop_bleed": true, "bleed_stop_ratio": 1.0,
+		"stop_bleed": true, "stop_tier": 2, "bleed_stop_ratio": 1.0,
+		"side_text": "",
 		"use_time": 6.0,
-		"desc": "彻底止住流血，不回血；要一层层撒满整片伤口，读条 6 秒，比扎止血带慢得多。"},
+		"desc": "止住喷血及以下，不回血容量；动脉出血只能压弱，要一层层撒满整片伤口，读条 6 秒。"},
 	{"id": "tourniquet", "name": "止血带", "price": 140, "stack_max": 8, "carry_size": 1, "weight": 0.10,
-		"stop_bleed": true, "bleed_stop_ratio": 1.0,
+		"stop_bleed": true, "stop_tier": 3, "bleed_stop_ratio": 1.0,
 		"limb_lock": 4.0,
+		"side_text": "扎紧期间肢体被锁住，不能开火、不能冲刺。",
 		"use_time": 2.0,
-		"desc": "一拉就锁紧：2 秒彻底止血，比撒粉快得多；但扎上后肢体被勒住 4 秒，这段时间不能开火、不能冲刺，移速略降。"},
+		"desc": "一拉就锁紧：2 秒连动脉一起止住，比撒粉快得多；但扎上后肢体被勒住 4 秒，这段时间不能开火、不能冲刺，移速略降。"},
 	{"id": "morphine", "name": "吗啡", "price": 260, "stack_max": 6, "carry_size": 1, "weight": 0.12,
 		"pain_block": 7.0, "morphine": true,
+		"side_bp": -10.0, "side_bpm": -8.0, "side_rebound_pain": 18.0, "side_time": 40.0,
+		"side_text": "血压与心率一起往下掉，药劲过了疼痛会回弹。",
 		"use_time": 2.0,
 		"desc": "7 秒内完全不觉疼痛、不再吃疼痛抖动。40 分钟内打到第 3 支会心动过速，随后直接倒地。"},
 	{"id": "bloodbag", "name": "血袋", "price": 420, "stack_max": 4, "carry_size": 4, "weight": 0.80,
-		"blood": 1600,
+		"blood": 900,
+		"side_bp": 8.0, "side_time": 40.0,
+		"side_text": "血容量一下补上来，血压短时偏高。",
 		"use_time": 8.0,
-		"desc": "静脉回输 1600cc 血容量，不回 HP；输血要挂满 8 秒，中途移动或中弹会中断。"},
+		"desc": "静脉回输 2 单位血（约 900cc）；挂满 8 秒，中途移动或中弹会中断。"},
 	{"id": "painkiller", "name": "止痛药", "price": 90, "stack_max": 12, "carry_size": 1, "weight": 0.08,
-		"heal": 5, "stop_pain": true,
+		"stop_pain": true,
+		"side_bp": -4.0, "side_rebound_pain": 6.0, "side_time": 40.0,
+		"side_text": "血压略降，药效过后疼痛会小幅回弹。",
 		"use_time": 1.0,
-		"desc": "压住疼痛带来的抖动和喘息，不治伤。"},
+		"desc": "压住疼痛带来的抖动和喘息，不治伤，也不补血。"},
 	{"id": "splint", "name": "夹板", "price": 150, "stack_max": 8, "carry_size": 2, "weight": 0.22,
 		"fix_fracture": true, "splint_recovery": 7.0,
+		"side_rebound_pain": 4.0,
+		"side_text": "刚固定好仍有一阵钝痛。",
 		"use_time": 5.0,
 		"desc": "固定骨折的腿部，恢复正常的移动和脚步；刚绑好还有 7 秒腿发麻，移速略降且不能冲刺。"},
 	{"id": "adrenaline", "name": "肾上腺素", "price": 220, "stack_max": 6, "carry_size": 1, "weight": 0.10,
 		"adrenaline": true,
+		"side_bpm": 25.0, "side_bp": 18.0, "side_bleed": 0.3,
+		"side_time": 40.0, "side_bleed_time": 30.0,
+		"side_text": "心跳和血压一起飙升，伤口出血更快。",
 		"use_time": 1.5,
 		"desc": "15 秒内小幅提升移动速度且不消耗体力；药效结束后体力立刻清零。"},
 	{"id": "energy_drink", "name": "能量饮料", "price": 130, "stack_max": 10, "carry_size": 2, "weight": 0.30,
 		"stamina": 20, "use_move_mult": 0.55,
+		"side_bpm": 12.0, "side_bleed": 0.12,
+		"side_time": 40.0, "side_bleed_time": 25.0,
+		"side_text": "咖啡因让心跳偏快，伤口出血也略快。",
 		"use_time": 3.0,
-		"desc": "喝下回复 20 点体力，没有任何副作用；灌饮料这 3 秒里只能慢走（移速 55%）。"},
+		"desc": "喝下回复 20 点体力，灌饮料这 3 秒里只能慢走（移速 55%）；咖啡因会让心跳加快、伤口出血更快。"},
 	{"id": "grenade", "name": "M67 破片手雷", "price": 250, "stack_max": 4, "weight": 0.40,
 		"desc": "延时破片手雷。金属弹体压手，带满四颗明显变沉。"},
 	{"id": "smoke", "name": "M18 烟雾弹", "price": 180, "stack_max": 4, "weight": 0.50,
@@ -1017,7 +1038,11 @@ const CONSUMABLES := [
 		"desc": "撞地即炸，几乎没有反应时间；扔进掩体比延时雷更稳妥。"},
 	{"id": "defibrillator", "name": "心脏起搏器", "price": 900, "stack_max": 1, "carry_size": 3, "weight": 0.70,
 		"revive": true,
+		"side_bpm": 10.0, "side_time": 30.0,
+		"side_text": "电击后心肌短时受刺激，心率偏快。",
 		"desc": "只能在倒地时用：给心脏送一次电把自己拉回来。六十秒冷却，每局三次。"},
+	{"id": "vital_monitor", "name": "便携监护仪", "price": 900, "stack_max": 1, "carry_size": 3, "weight": 0.90,
+		"desc": "腕带式生命体征监护仪：戴着就能持续读出血氧、血压和心率，不用再停下来套袖带。"},
 ]
 
 
@@ -1025,7 +1050,7 @@ const CONSUMABLES := [
 ## 2026-11-22 整体上调约 1.6 倍：以前 6 个 30 发匣的 5.56 才 2.2 kg，
 ## 玩家可以无脑带满弹而不吃移速惩罚；现在同样配置接近 3.6 kg，要开始取舍。
 const ROUND_WEIGHT := {
-	"556": 0.019, "545": 0.018, "762x39": 0.026, "762x51": 0.038,
+	"556": 0.019, "545": 0.018, "58": 0.019, "762x39": 0.026, "762x51": 0.038,
 	"762x54r": 0.042, "9mm": 0.013, "45": 0.022, "46": 0.011,
 	"12ga": 0.088, "127x99": 0.184,
 }
@@ -1044,15 +1069,18 @@ static func ammo_weight(id: String) -> float:
 static func all_consumables() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for c: Dictionary in CONSUMABLES:
-		out.append(c)
+		out.append(_dlc_patch(String(c.get("id", "")), c))
+	for def: Dictionary in DlcManagerScript.new_items():
+		if String(def.get("kind", "")) == "consumable":
+			out.append(def)
 	return out
 
 
 static func consumable(id: String) -> Dictionary:
 	for c: Dictionary in CONSUMABLES:
 		if String(c.get("id", "")) == id:
-			return c
-	return {}
+			return _dlc_patch(id, c)
+	return _dlc_new_item(id, "consumable")
 
 
 static func is_consumable(id: String) -> bool:
@@ -1068,12 +1096,17 @@ static func is_consumable(id: String) -> bool:
 const CALIBERS := {
 	"556": 45.0,
 	"545": 42.0,
+	# 5.8×42mm DBP87：中国现役小口径，弹头更重、存能比 5.45 略高，按 44 给。
+	"58": 44.0,
 	"762x39": 60.0,
 	"762x51": 75.0,
 	"762x54r": 80.0,
 	# 12.99mm 反器材口径：基础 175 × AW50 的 1.0 倍率 = 单发 175。
 	# 220 血重装躯干两发、其余兵种（≤160 血）躯干一发。
 	"127x99": 175.0,
+	# 12.7×55mm：33 克重弹头、300 m/s，动能不高但截面与停止作用极大。
+	# 只有 ASH-12 用，基础 100：躯干一发带走普通兵种，重装要两发。
+	"127x55": 100.0,
 	"9mm": 35.0,
 	"45": 40.0,
 	# .50 AE：300 格令弹头、初速约 470 m/s，能量是 .45 ACP 的四倍。
@@ -1112,6 +1145,9 @@ const AMMO := [
 	{"id": "ammo_46", "name": "4.6×30mm FMJ", "caliber": "4.6x30mm", "caliber_id": "46",
 		"price": 70, "stack_max": 240,
 		"desc": "MP7A1 专用 PDW 高速弹。"},
+	{"id": "ammo_58_dbp87", "name": "5.8×42mm DBP87", "caliber": "5.8x42mm", "caliber_id": "58",
+		"price": 65, "stack_max": 240,
+		"desc": "QBZ95-1 / QJB95-1 / QBZ191 系列通用。"},
 	{"id": "ammo_45acp", "name": ".45 ACP FMJ", "caliber": ".45 ACP", "caliber_id": "45",
 		"price": 55, "stack_max": 180,
 		"desc": "UMP45 / M1911A1 通用重弹头。"},
@@ -1124,6 +1160,7 @@ const AMMO := [
 const CALIBER_LABELS := {
 	"556": "5.56×45mm",
 	"545": "5.45×39mm",
+	"58": "5.8×42mm",
 	"762x39": "7.62×39mm",
 	"762x51": "7.62×51mm",
 	"762x54r": "7.62×54R",
@@ -1173,6 +1210,14 @@ const AMMO_DEFS := [
 		"desc": "钢芯穿甲弹。"},
 	{"id": "ammo_545_7n39", "name": "7N39", "caliber_id": "545", "damage_mult": 0.85, "armor_pen": 0.50,
 		"desc": "Igolnik 硬质穿甲弹，可击穿陶瓷插板。"},
+
+	# ---- 5.8×42mm ----
+	{"id": "ammo_58_dbp87", "name": "DBP87", "caliber_id": "58", "damage_mult": 1.00, "armor_pen": 0.05,
+		"desc": "95 式班用标准弹，弹头重、存能好。"},
+	{"id": "ammo_58_dbp10", "name": "DBP10", "caliber_id": "58", "damage_mult": 0.94, "armor_pen": 0.20,
+		"desc": "改进型钢芯弹，穿甲更强、致伤略降。"},
+	{"id": "ammo_58_dvc12", "name": "DVC12", "caliber_id": "58", "damage_mult": 1.15, "armor_pen": -0.05,
+		"desc": "铜被甲软芯弹，软目标致伤最好。"},
 
 	# ---- 7.62×51mm ----
 	{"id": "ammo_762x51_m80", "name": "M80", "caliber_id": "762x51", "damage_mult": 1.00, "armor_pen": 0.05,
@@ -1236,6 +1281,12 @@ const AMMO_DEFS := [
 		"pellets": 1, "desc": "单颗重型弹丸，穿透与射程都比鹿弹强。"},
 	{"id": "ammo_12ga_bird", "name": "鸟弹", "caliber_id": "12ga", "damage_mult": 0.45, "armor_pen": -0.30,
 		"desc": "细碎弹丸，对人几乎无害，适合打小动物。"},
+
+	# ---- 12.7×55mm ----
+	# 现实里 ASH-12 有轻弹、重弹、双头弹三种；游戏里只保留一种，避免同一把枪靠换弹变出三种手感。
+	# 选穿甲重弹（VPS）：Boss 枪要有「能拆甲、但备弹少、后坐大」的定位。
+	{"id": "ammo_127x55_vps", "name": "12.7×55 VPS", "caliber_id": "127x55", "damage_mult": 0.92, "armor_pen": 0.45,
+		"desc": "钨芯穿甲重弹，专打插板；全城没有补给点，打空就没有了。"},
 ]
 
 ## 旧的按枪发放的弹药 → 新弹种 id。旧存档里的 ammo_m855 等物品、
@@ -1282,11 +1333,11 @@ static func all_ammo_defs() -> Array[Dictionary]:
 static func ammo(id: String) -> Dictionary:
 	for a: Dictionary in AMMO:
 		if String(a.get("id", "")) == id:
-			return a
+			return _dlc_patch(id, a)
 	for a: Dictionary in AMMO_DEFS:
 		if String(a.get("id", "")) == id:
-			return a
-	return {}
+			return _dlc_patch(id, a)
+	return _dlc_new_item(id, "ammo")
 
 
 ## 按 id 取弹种数值。旧弹药 id 会映射到同口径的对应弹种，兼容旧存档。
@@ -1294,7 +1345,7 @@ static func ammo(id: String) -> Dictionary:
 static func ammo_def(id: String) -> Dictionary:
 	for a: Dictionary in AMMO_DEFS:
 		if String(a.get("id", "")) == id:
-			return a
+			return _dlc_patch(id, a)
 	var mapped: String = String(AMMO_LEGACY_TO_DEF.get(id, ""))
 	if mapped != "":
 		for a: Dictionary in AMMO_DEFS:
@@ -1358,8 +1409,8 @@ static func mission_items() -> Array[Dictionary]:
 static func mission_item(id: String) -> Dictionary:
 	for m: Dictionary in MISSION_ITEMS:
 		if String(m.get("id", "")) == id:
-			return m
-	return {}
+			return _dlc_patch(id, m)
+	return _dlc_new_item(id, "mission_item")
 
 
 static func is_mission_item(id: String) -> bool:
@@ -1368,6 +1419,28 @@ static func is_mission_item(id: String) -> bool:
 
 static func mission_item_weight(id: String) -> float:
 	return float(mission_item(id).get("weight", 0.0))
+
+
+# ---------------------------------------------------------------- DLC 覆盖层
+
+## 把 DLC 对该 id 的补丁合到原始条目上（浅拷贝，不动 const 表）。
+static func _dlc_patch(id: String, raw: Dictionary) -> Dictionary:
+	if raw.is_empty():
+		return raw
+	var extra: Dictionary = DlcManagerScript.item_override(id)
+	if extra.is_empty():
+		return raw
+	var out := raw.duplicate()
+	out.merge(extra, true)
+	return out
+
+
+## DLC 新增条目；kind 不符就返回空（DLC 里把药品写成武器不会被静默塞进药品表）。
+static func _dlc_new_item(id: String, kind: String) -> Dictionary:
+	var def: Dictionary = DlcManagerScript.new_item(id)
+	if def.is_empty() or String(def.get("kind", "")) != kind:
+		return {}
+	return def
 
 
 # ---------------------------------------------------------------- 统一查询

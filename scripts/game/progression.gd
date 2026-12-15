@@ -5,7 +5,12 @@ extends RefCounted
 ## 存档单独放 user://profile.cfg，和 settings.cfg 分开——配置是"设置"，
 ## 这里是"进度"，某些玩家会想只删进度不删按键。
 
-const SAVE_PATH := "user://profile.cfg"
+const ProgressStoreScript := preload("res://scripts/game/progress_store.gd")
+
+## 按存档槽分开存：换槽就是另一套进度。
+func _path() -> String:
+	return ProgressStoreScript.path_for("profile")
+
 ## 升一级要的经验；等级越高越贵（level × 这个基数）。
 const XP_PER_LEVEL := 1000
 const MAX_LEVEL := 30
@@ -29,8 +34,31 @@ const NODES := [
 			"kind": "weapon", "target": "svd"},
 	{"id": "gun_m110", "name": "M110 SASS", "desc": "解锁 M110 精确射手步枪", "cost": 3, "needs": "gun_svd", "tier": 5,
 			"kind": "weapon", "target": "m110"},
+	{"id": "gun_m40a5", "name": "M40A5", "desc": "解锁 M40A5 栓动狙击步枪", "cost": 3, "needs": "gun_m110", "tier": 5,
+			"level": 14, "contract": 29, "kind": "weapon", "target": "m40a5"},
 	{"id": "gun_fal", "name": "FN FAL", "desc": "解锁 FN FAL", "cost": 3, "needs": "gun_dmr", "tier": 4,
 			"quest": "boss", "quest_text": "击毙一次 Boss", "kind": "weapon", "target": "fal"},
+	# ---------------------------------------------------------------- 武器：AK 家族 / 95·191 家族 / 新冲锋枪（2026-12-12）
+	{"id": "gun_ak47", "name": "AK-47", "desc": "解锁 AK-47", "cost": 1, "needs": "", "tier": 1,
+			"kind": "weapon", "target": "ak47"},
+	{"id": "gun_ak74m", "name": "AK-74M", "desc": "解锁 AK-74M", "cost": 2, "needs": "gun_ak47", "tier": 2,
+			"kind": "weapon", "target": "ak74m"},
+	{"id": "gun_ak12", "name": "AK-12", "desc": "解锁 AK-12", "cost": 3, "needs": "gun_ak74m", "tier": 4,
+			"level": 8, "kind": "weapon", "target": "ak12"},
+	{"id": "gun_qbz95", "name": "QBZ95-1", "desc": "解锁 QBZ95-1", "cost": 2, "needs": "", "tier": 2,
+			"kind": "weapon", "target": "qbz95"},
+	{"id": "gun_qjb95", "name": "QJB95-1", "desc": "解锁 QJB95-1 班用机枪", "cost": 3, "needs": "gun_qbz95", "tier": 3,
+			"kind": "weapon", "target": "qjb95"},
+	{"id": "gun_qbz191", "name": "QBZ191", "desc": "解锁 QBZ191", "cost": 2, "needs": "", "tier": 2,
+			"kind": "weapon", "target": "qbz191"},
+	{"id": "gun_qbz192", "name": "QBZ192", "desc": "解锁 QBZ192 短管卡宾", "cost": 2, "needs": "gun_qbz191", "tier": 3,
+			"kind": "weapon", "target": "qbz192"},
+	{"id": "gun_qbu191", "name": "QBU191", "desc": "解锁 QBU191 精确射手步枪", "cost": 3, "needs": "gun_qbz191", "tier": 4,
+			"level": 9, "kind": "weapon", "target": "qbu191"},
+	{"id": "gun_ump45", "name": "UMP45", "desc": "解锁 UMP45 量产型", "cost": 1, "needs": "", "tier": 1,
+			"kind": "weapon", "target": "ump45"},
+	{"id": "gun_vector", "name": "Vector", "desc": "解锁 Vector 冲锋枪", "cost": 3, "needs": "gun_ump45", "tier": 4,
+			"level": 7, "kind": "weapon", "target": "vector"},
 	# ---------------------------------------------------------------- 武器：先进步枪线
 	{"id": "gun_g36c", "name": "G36C", "desc": "解锁 G36C", "cost": 1, "needs": "", "tier": 1,
 			"kind": "weapon", "target": "g36c"},
@@ -38,13 +66,15 @@ const NODES := [
 			"kind": "weapon", "target": "scar_l"},
 	{"id": "gun_hk416", "name": "HK416", "desc": "解锁 HK416", "cost": 2, "needs": "gun_scar_l", "tier": 3,
 			"kind": "weapon", "target": "hk416"},
+	{"id": "gun_mcx", "name": "MCX", "desc": "解锁 MCX", "cost": 2, "needs": "gun_scar_l", "tier": 3,
+			"level": 6, "kind": "weapon", "target": "mcx"},
 	# ---------------------------------------------------------------- 武器：冲锋枪 → 霰弹
 	{"id": "gun_mp7", "name": "MP7A1", "desc": "解锁 MP7A1", "cost": 1, "needs": "", "tier": 1,
 			"kind": "weapon", "target": "mp7"},
-	{"id": "gun_ump45", "name": "UMP45", "desc": "解锁 UMP45", "cost": 2, "needs": "gun_mp7", "tier": 2,
-			"kind": "weapon", "target": "ump45"},
-	{"id": "gun_m4s90", "name": "Benelli M4", "desc": "解锁 Benelli M4 霰弹枪", "cost": 2, "needs": "gun_ump45", "tier": 3,
+	{"id": "gun_m4s90", "name": "Benelli M4", "desc": "解锁 Benelli M4 霰弹枪", "cost": 2, "needs": "gun_mp7", "tier": 3,
 			"kind": "weapon", "target": "m4s90"},
+	{"id": "gun_spas12", "name": "SPAS-12", "desc": "解锁 SPAS-12 半自动霰弹枪", "cost": 3, "needs": "gun_m4s90", "tier": 4,
+			"level": 12, "kind": "weapon", "target": "spas12"},
 	# ---------------------------------------------------------------- 武器：手枪线
 	{"id": "gun_m1911", "name": "M1911A1", "desc": "解锁 M1911A1", "cost": 1, "needs": "", "tier": 1,
 			"kind": "weapon", "target": "m1911"},
@@ -60,7 +90,7 @@ const NODES := [
 	{"id": "gun_m249", "name": "M249 SAW", "desc": "解锁 M249 班用机枪", "cost": 2, "needs": "gun_rpk", "tier": 3,
 			"kind": "weapon", "target": "m249"},
 	{"id": "gun_m24", "name": "AW50", "desc": "解锁 AW50 反器材步枪", "cost": 3, "needs": "gun_m110", "tier": 5,
-			"level": 8, "kind": "weapon", "target": "m24"},
+			"level": 8, "contract": 40, "kind": "weapon", "target": "m24"},
 	# ---------------------------------------------------------------- 瞄具：红点 → 筒式 → 全息/棱镜 → 4 倍 → 8 倍
 	{"id": "opt_reddot", "name": "红点", "desc": "解锁红点瞄准镜", "cost": 1, "needs": "", "tier": 1,
 			"kind": "attachment", "target": "reddot_micro"},
@@ -73,19 +103,19 @@ const NODES := [
 	{"id": "opt_scope4x", "name": "4 倍镜", "desc": "解锁 ACOG TA31 4 倍镜", "cost": 2, "needs": "opt_tube", "tier": 3,
 			"kind": "attachment", "target": "scope4x"},
 	{"id": "opt_thermal", "name": "热成像棱镜", "desc": "解锁 FLIR 热成像棱镜（白热画中画）", "cost": 3, "needs": "opt_prism", "tier": 4,
-			"kind": "attachment", "target": "prism_thermal"},
+			"contract": 40, "kind": "attachment", "target": "prism_thermal"},
 	{"id": "opt_scope6x", "name": "8 倍镜", "desc": "解锁 Vortex Razor 8 倍镜", "cost": 3, "needs": "opt_scope4x", "tier": 4,
 			"kind": "attachment", "target": "scope6x"},
 	{"id": "opt_flip", "name": "翻转瞄具", "desc": "解锁全息 + 3 倍翻转瞄具（开镜滚轮翻起放大镜）", "cost": 3, "needs": "opt_holo", "tier": 4,
 			"kind": "attachment", "target": "flip_1_3"},
 	{"id": "opt_stack", "name": "叠装瞄具", "desc": "解锁红点 + 4 倍上下叠装瞄具（开镜滚轮切光路）", "cost": 4, "needs": "opt_scope4x", "tier": 5,
-			"kind": "attachment", "target": "stack_1_6"},
+			"contract": 49, "kind": "attachment", "target": "stack_1_6"},
 	# ---------------------------------------------------------------- 配件：枪口 / 弹匣
 	{"id": "att_suppressor", "name": "消音器", "desc": "解锁 SureFire SOCOM 消音器", "cost": 1, "needs": "", "tier": 1,
 			"kind": "attachment", "target": "suppressor"},
-	{"id": "mag_extended", "name": "扩容弹匣", "desc": "解锁 35 发扩容弹匣", "cost": 1, "needs": "", "tier": 1,
+	{"id": "mag_extended", "name": "扩容弹匣", "desc": "解锁扩容弹匣", "cost": 1, "needs": "", "tier": 1,
 			"kind": "attachment", "target": "extended"},
-	{"id": "att_drum", "name": "弹鼓", "desc": "解锁 D-60 弹鼓", "cost": 2, "needs": "mag_extended", "tier": 2,
+	{"id": "att_drum", "name": "弹鼓", "desc": "解锁弹鼓", "cost": 2, "needs": "mag_extended", "tier": 2,
 			"kind": "attachment", "target": "drum_60"},
 	# ---------------------------------------------------------------- 医疗：止血 → 血袋 → 起搏器 / 夹板 → 镇痛
 	{"id": "med_hemostatic", "name": "止血剂", "desc": "解锁止血剂", "cost": 1, "needs": "", "tier": 1,
@@ -111,7 +141,7 @@ const NODES := [
 	{"id": "gear_carrier_assault", "name": "突击背心", "desc": "解锁突击背心（前后 + 两侧）", "cost": 2, "needs": "", "tier": 2,
 			"kind": "carrier", "target": "carrier_assault"},
 	{"id": "gear_carrier_heavy", "name": "重型板载背心", "desc": "解锁重型板载背心（六块插板全覆盖）", "cost": 3, "needs": "gear_carrier_assault", "tier": 3,
-			"kind": "carrier", "target": "carrier_heavy"},
+			"contract": 34, "kind": "carrier", "target": "carrier_heavy"},
 	{"id": "gear_plate_composite", "name": "复合插板", "desc": "解锁复合材质插板（全部等级）", "cost": 1, "needs": "", "tier": 1,
 			"kind": "plate", "target": "composite"},
 	{"id": "gear_plate_steel", "name": "钢制插板", "desc": "解锁钢制插板（全部等级）", "cost": 1, "needs": "gear_plate_composite", "tier": 2,
@@ -142,6 +172,10 @@ const NODES := [
 			"kind": "headset", "target": "headset_sordin"},
 	{"id": "gear_headset_amp", "name": "AMP 耳机", "desc": "解锁 Ops-Core AMP 通信耳机", "cost": 4, "needs": "gear_headset_sordin", "tier": 4,
 			"kind": "headset", "target": "headset_amp"},
+	{"id": "gear_rig_light", "name": "轻型胸挂", "desc": "解锁轻型胸挂（4 个弹匣位、32 格医疗位）", "cost": 1, "needs": "", "tier": 1,
+			"kind": "rig", "target": "rig_light"},
+	{"id": "gear_rig_heavy", "name": "重型胸挂", "desc": "解锁重型胸挂（8 个弹匣位、56 格医疗位）", "cost": 2, "needs": "gear_rig_light", "tier": 2,
+			"kind": "rig", "target": "rig_heavy"},
 	# ---------------------------------------------------------------- 夜视 / 支援
 	{"id": "dev_nvg_mono", "name": "单筒夜视仪", "desc": "解锁 AN/PVS-14 单筒夜视仪", "cost": 1, "needs": "", "tier": 1,
 			"kind": "device", "target": "nvg_mono"},
@@ -179,9 +213,11 @@ const NODES := [
 	{"id": "dep_camera", "name": "监控摄像头", "desc": "解锁监控摄像头：固定视角，画面只有部署方看得到", "cost": 2, "needs": "dep_wire", "tier": 4,
 			"level": 4, "kind": "deployable", "target": "security_camera"},
 ]
+## 节点定价单位：树里 cost 是「档」，一档 = 1500 美金。
+## 技能点这个字段已经从存档里删除，老档里的点数直接作废、不做任何折算（老板定的）。
+const NODE_PRICE_UNIT := 1500
 var level := 1
 var xp := 0
-var points := 0
 var unlocked: Array[String] = []
 ## 特殊任务计数：key 是任务标识（如 "boss"），值是完成次数。
 ## 升级树里带 quest 字段的节点靠它判断——不另开一套存档。
@@ -194,14 +230,17 @@ func xp_to_next() -> int:
 
 ## 加经验，返回这期间升了几级（0 表示没升）。
 func add_xp(amount: int) -> int:
-	if amount <= 0 or level >= MAX_LEVEL:
+	if amount <= 0:
+		return 0
+	# 满级后经验继续涨：只在生涯页展示，不再发点（点已改为美金口径）。
+	if level >= MAX_LEVEL:
+		xp += amount
 		return 0
 	xp += amount
 	var gained := 0
 	while level < MAX_LEVEL and xp >= xp_to_next():
 		xp -= xp_to_next()
 		level += 1
-		points += 1
 		gained += 1
 	if level >= MAX_LEVEL:
 		xp = 0
@@ -217,6 +256,23 @@ func node_def(node_id: String) -> Dictionary:
 
 func has(node_id: String) -> bool:
 	return unlocked.has(node_id)
+
+
+## 授权项的三态：unlocked（已买）/ ready（条件齐、买得起）/ blocked（还差点什么）。
+func node_state(node_id: String) -> String:
+	if has(node_id):
+		return "unlocked"
+	var n := node_def(node_id)
+	if n.is_empty():
+		return "blocked"
+	if level < int(n.get("level", 1)):
+		return "blocked"
+	var need := String(n.get("needs", ""))
+	if need != "" and not has(need):
+		return "blocked"
+	if not contract_gate_done(n) or not quest_done(n):
+		return "blocked"
+	return "ready" if GameState.credits >= node_price(node_id) else "blocked"
 
 
 ## 从支线根节点到这里的层数（根 = 0，它的直接后继 = 1）。
@@ -260,18 +316,45 @@ func quest_done(node: Dictionary) -> bool:
 	return quest_count(key) >= int(node.get("quest_n", 1))
 
 
+## 合同门槛：不是「某一张做完」，而是「主线推到第几张」——合同本身按种子生成，
+## 跨档判断只需要一个完成数，写死编号反而会被随机序列打乱。
+func contract_gate_done(node: Dictionary) -> bool:
+	var need := int(node.get("contract", 0))
+	if need <= 0:
+		return true
+	return career_done() >= need
+
+
+## 已完成的主线合同数（含失败？不含：失败不算推进）。
+func career_done() -> int:
+	var state: Object = GameState.career
+	if state == null:
+		return 0
+	return int(state.completed)
+
+
+## 节点的美金价：cost 档 × 一档价。
+func node_price(node_id: String) -> int:
+	var n := node_def(node_id)
+	if n.is_empty():
+		return 0
+	return int(n.get("cost", 1)) * NODE_PRICE_UNIT
+
+
 func can_unlock(node_id: String) -> bool:
 	if has(node_id):
 		return false
 	var n := node_def(node_id)
 	if n.is_empty():
 		return false
-	if points < int(n["cost"]):
+	if GameState.credits < node_price(node_id):
 		return false
 	if level < int(n.get("level", 1)):
 		return false
 	var need := String(n["needs"])
 	if need != "" and not has(need):
+		return false
+	if not contract_gate_done(n):
 		return false
 	return quest_done(n)
 
@@ -280,7 +363,8 @@ func unlock(node_id: String) -> bool:
 	if not can_unlock(node_id):
 		return false
 	unlocked.append(node_id)
-	points -= int(node_def(node_id)["cost"])
+	# 只扣美金：树里已经没有点数额度这一层了。
+	GameState.spend(node_price(node_id))
 	save()
 	return true
 
@@ -290,8 +374,8 @@ func unlock_requirement_text(node_id: String) -> String:
 	if n.is_empty() or has(node_id):
 		return ""
 	var parts: Array[String] = []
-	if points < int(n.get("cost", 0)):
-		parts.append("技能点 %d" % int(n.get("cost", 0)))
+	if GameState.credits < node_price(node_id):
+		parts.append("$%d" % node_price(node_id))
 	var need_level := int(n.get("level", 1))
 	if level < need_level:
 		parts.append("等级 %d" % need_level)
@@ -299,6 +383,8 @@ func unlock_requirement_text(node_id: String) -> String:
 	if need != "" and not has(need):
 		var need_def := node_def(need)
 		parts.append("前置 %s" % String(need_def.get("name", need)))
+	if not contract_gate_done(n):
+		parts.append("合同 %d 之后" % int(n.get("contract", 0)))
 	if not quest_done(n):
 		parts.append(String(n.get("quest_text", "完成前置任务")))
 	var text := ""
@@ -336,24 +422,28 @@ func save() -> void:
 	if GameState.skip_save_load:
 		return
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH)
+	cfg.load(_path())
 	cfg.set_value("profile", "level", level)
 	cfg.set_value("profile", "xp", xp)
-	cfg.set_value("profile", "points", points)
 	cfg.set_value("profile", "unlocked", PackedStringArray(unlocked))
 	cfg.set_value("profile", "quests", quests)
-	cfg.save(SAVE_PATH)
+	cfg.save(_path())
 
 
 func load_from_disk() -> void:
 	if GameState.skip_save_load:
 		return
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if cfg.load(_path()) != OK:
+		# 空槽按 1 级新档算，否则换到空槽会继承上一档的等级与解锁。
+		level = 1
+		xp = 0
+		unlocked.clear()
+		quests.clear()
 		return
 	level = clampi(int(cfg.get_value("profile", "level", 1)), 1, MAX_LEVEL)
 	xp = maxi(int(cfg.get_value("profile", "xp", 0)), 0)
-	points = maxi(int(cfg.get_value("profile", "points", 0)), 0)
+	# 旧存档里的 points 直接忽略：技能点字段已删除，且按老板要求不做折算。
 	unlocked.clear()
 	for id in cfg.get_value("profile", "unlocked", PackedStringArray()):
 		unlocked.append(String(id))

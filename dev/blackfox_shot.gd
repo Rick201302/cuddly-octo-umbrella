@@ -138,7 +138,7 @@ func _shoot_all() -> void:
 	cam.look_at(Vector3(0.0, 1.22, 0.0), Vector3.UP)
 	await _shot("blackfox_commander.png")
 
-	# 3) 重装兵：三层甲 + UMP45·寒鸦
+	# 3) 重装兵：三层甲 + UMP45·玄鸦
 	cam.position = Vector3(-2.40, 1.42, -1.75)
 	cam.look_at(Vector3(-1.15, 1.22, 0.0), Vector3.UP)
 	await _shot("blackfox_heavy.png")

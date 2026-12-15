@@ -165,15 +165,15 @@ func _build_layout() -> void:
 	side.custom_minimum_size = Vector2(320, 0)
 	body.add_child(side)
 
-	side.add_child(_field_label("预设 id（导入时靠它区分）"))
+	side.add_child(_field_label("预设 id"))
 	_id_edit = _line_edit(FALLBACK_ID)
 	side.add_child(_id_edit)
 
-	side.add_child(_field_label("名称（部署台上显示）"))
+	side.add_child(_field_label("名称"))
 	_name_edit = _line_edit("")
 	side.add_child(_name_edit)
 
-	side.add_child(_field_label("说明（部署台上显示的一行）"))
+	side.add_child(_field_label("说明"))
 	_desc_edit = _line_edit("")
 	side.add_child(_desc_edit)
 
@@ -449,7 +449,7 @@ func _on_export_path_selected(path: String) -> void:
 func export_to_path(path: String) -> bool:
 	var preset := build_preset()
 	if String(preset["id"]) == "":
-		_set_status("先填预设 id（导入时靠它区分）")
+		_set_status("先填预设 id")
 		return false
 	if String(preset["name"]) == "":
 		_set_status("先填预设名称")

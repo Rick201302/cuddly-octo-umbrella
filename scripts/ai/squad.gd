@@ -12,6 +12,8 @@ signal cleared
 signal boss_killed
 signal leader_killed
 
+const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
+
 ## 指挥官下达的职责。没有指挥官时所有 AI 都是 NONE，各自为战。
 ## 后半段是"指挥官存活"专属的协同战术，指挥链一断就全部退回 NONE。
 enum Order { NONE, SUPPRESS, FLANK, ADVANCE, HOLD, ENTRY, ROOM_CLEAR, BAIT, OVERWATCH }
@@ -33,6 +35,7 @@ const REINFORCE_INITIAL := 8      # 开局只放这么多（含指挥官；正�
 const REINFORCE_TRIGGER := 2      # 击杀几个触发一批
 const REINFORCE_BATCH := 2        # 每批补几个
 const REINFORCE_ALIVE_CAP := 8    # 同屏存活上限（含指挥官）
+const PLAYER_SAFE_RADIUS := 45.0  # 开局出生点离玩家至少这么远、且必须在视野外
 const REINFORCE_MIN_DIST := 45.0  # 刷点离玩家至少这么远
 const REINFORCE_MAX_DIST := 90.0  # 也不能刷到对面尽头看不见的地方
 ## 还能补刷多少人。为 0 时 all_dead() 才算真清剿完成。
@@ -60,7 +63,7 @@ var level: LevelBuilder
 var player: Player
 var enemies: Array = []
 var commander: EnemyAgent = null
-# 当前派系。activate() 从 GameState.faction_id 读取，读不到就用非正规军。
+# 当前派系。activate() 从 GameState.faction_id 读取，读不到就用亡命佣兵。
 var faction_id := "irregular"
 
 var shared_pos := Vector3.ZERO
@@ -206,7 +209,7 @@ func respawn() -> void:
 
 
 ## 从全局状态读取派系。game_state.gd 没加 faction_id 字段时 get() 返回 null，
-## 或值不在派系表里，都回退非正规军，保证开局一定有敌人。
+## 或值不在派系表里，都回退亡命佣兵，保证开局一定有敌人。
 func _resolve_faction_id() -> String:
 	var value: Variant = GameState.get("faction_id")
 	# 允许 String 或 StringName，避免其他界面用 StringName 存派系 id 时读不到。
@@ -242,6 +245,28 @@ func spawn_staged(on_step: Callable = Callable()) -> void:
 		await get_tree().process_frame
 
 
+## 生涯前期压制系数：第 1 张 0.55 → 第 60 张 1.0 线性。
+## 非生涯局（自由清剿/战役/多人）一律 1.0。
+func _career_threat() -> float:
+	if not (GameState.career_pending or GameState.career_active()):
+		return 1.0
+	var contract: Dictionary = GameState.career_contract
+	if contract.is_empty():
+		return 1.0
+	return CareerContractsScript.threat_for(int(contract.get("slot", 0)))
+
+
+## 按前期压制系数下调敌人的反应速度、射速与枪法，Boss 编成也吃这一份。
+func _apply_career_threat(type_def: Dictionary) -> void:
+	var threat := _career_threat()
+	if threat >= 0.999:
+		return
+	var soft := 1.0 / threat
+	type_def["reaction_time"] = float(type_def.get("reaction_time", 0.45)) * soft
+	type_def["fire_interval"] = float(type_def.get("fire_interval", 0.32)) * soft
+	type_def["spread_mult"] = float(type_def.get("spread_mult", 1.0)) * soft
+
+
 ## 决定这一局生成多少人、什么兵种、从哪些点出。
 ## 会写 _reinforce_budget 等状态，所以同步与分帧两条路都从这里进。
 func _spawn_plan() -> Dictionary:
@@ -268,22 +293,54 @@ func _spawn_plan() -> Dictionary:
 		target = clampi(GameState.enemy_count_override, 0, 32)
 	elif not exact:
 		target = mini(target, spawns.size())
+	# 生涯前期：总人数按幕系数打折，开局投放量与增援额度一起缩。
+	# 幕一约 8 人且没有增援，幕四才回到满编。
+	var threat := _career_threat()
+	if threat < 0.999 and not exact:
+		target = maxi(6, int(round(float(target) * threat)))
 	# 增援模式：开局只放 REINFORCE_INITIAL 个，剩下的留到击杀后补刷。
 	# 死亡竞赛这类 4 人的小规模局（override 就是 4）不受影响，预算为 0。
 	var total_budget := target
 	target = mini(target, REINFORCE_INITIAL)
 	_reinforce_budget = maxi(0, total_budget - target)
 	_reinforce_kills = 0
-	# 部署完成时玩家可能已经移动/换点：再按实际位置筛一次，30 米内不刷人。
-	# 不够 30 米点时退回完整列表，宁可挤一点也不让小队少人。
+	# 部署完成时玩家可能已经移动/换点：再按实际位置筛一次。
+	# 45 米内、以及玩家当前看得见的出生点一律不用——潜行玩法要求进图时
+	# 玩家眼前没有敌人，不能被"视野内的出生点"直接怼脸。
 	var spawn_pool: Array[Vector3] = []
 	for p in spawns:
-		if player == null or p.distance_to(player.global_position) >= 30.0:
+		if player == null or p.distance_to(player.global_position) >= PLAYER_SAFE_RADIUS:
 			spawn_pool.append(p)
+	if player != null:
+		var hidden: Array[Vector3] = []
+		for p in spawn_pool:
+			if not _player_can_see_pos(p):
+				hidden.append(p)
+		spawn_pool = hidden
 	if spawn_pool.size() < target:
-		spawn_pool.clear()
+		# 不再退回「全部出生点」：那样会把玩家出生点旁边、甚至基地门口的
+		# 出生点拉回来，进图第一眼就撞见人。按距离从远到近补齐，最近的
+		# 也至少留 25 米；补齐后仍然不够就让这一局少几个人。
+		var origin: Vector3 = player.global_position if player != null else Vector3.ZERO
+		var ranked: Array[Vector3] = []
 		for p in spawns:
+			ranked.append(p)
+		ranked.sort_custom(func(a: Vector3, b: Vector3) -> bool:
+			return a.distance_to(origin) > b.distance_to(origin))
+		for p in ranked:
+			if spawn_pool.size() >= target:
+				break
+			if spawn_pool.has(p):
+				continue
+			if player != null and p.distance_to(player.global_position) < 25.0:
+				continue
 			spawn_pool.append(p)
+	if spawn_pool.is_empty():
+		# 只有地图极小、出生点全在 25 米内这种情况才用原列表兜底，
+		# 否则宁可空着也不把敌人放到玩家脸上（空列表 = 这局不刷人）。
+		if spawns.size() <= 2:
+			for p in spawns:
+				spawn_pool.append(p)
 	var kinds: Array[String] = []
 	var pick := 0
 	while kinds.size() < target and pick < target * 3:
@@ -294,13 +351,70 @@ func _spawn_plan() -> Dictionary:
 			kind_pick = "rifleman"
 		kinds.append(kind_pick)
 		pick += 1
+	_apply_career_mix(kinds, exact)
+	_ensure_medics(kinds, exact)
 	return {"kinds": kinds, "pool": spawn_pool}
+
+
+## 编组里按比例塞医疗兵：每 6 人 1 个，人数不足 6 也给 1 个。
+## 只换兵种不换人数，所以 career 的 threat 曲线、增援额度、出生点分配全都不受影响。
+## exact（Boss 战 1 Boss + 3 护卫这类手写名单）原样放行，不往里塞卫生员。
+func _ensure_medics(kinds: Array[String], exact: bool) -> void:
+	if exact or kinds.is_empty() or kinds.has("medic"):
+		return
+	# 先把能改成医疗兵的槽位挑出来：杂兵优先，全是精锐时才退让到任何非首领槽位。
+	var slots: Array[int] = []
+	for i in kinds.size():
+		var kind: String = kinds[i]
+		if kind == "rifleman" or kind == "rusher":
+			slots.append(i)
+	if slots.is_empty():
+		for i in kinds.size():
+			var kind: String = kinds[i]
+			if kind != "commander" and kind != "boss":
+				slots.append(i)
+	if slots.is_empty():
+		return
+	var want := mini(maxi(1, int(kinds.size() / 6.0)), slots.size())
+	# 从队尾往前挑：第一个槽位留给普通杂兵，免得开局迎面就是一个卫生员。
+	for n in want:
+		kinds[slots[slots.size() - 1 - n]] = "medic"
+
+
+## 生涯合同的敌人构成（杂兵 / 精锐 / 混合）。只换兵种，不改人数、出生点与派系。
+## Boss 战是精确编制，原样放行，不能被这里洗掉 Boss。
+func _apply_career_mix(kinds: Array[String], exact: bool) -> void:
+	if exact or kinds.is_empty():
+		return
+	if not GameState.career_pending and not GameState.career_active():
+		return
+	var mix := String(GameState.career_contract.get("enemy_mix", "mixed"))
+	if mix == "" or mix == "mixed":
+		return
+	for i in kinds.size():
+		var kind: String = kinds[i]
+		if mix == "grunts":
+			# 杂兵：没有狙击手/重装，也没人指挥；冲锋兵与步枪兵混着上。
+			# Boss 不参与洗牌：它是剧情节点，被降级成步枪兵等于这局没有 Boss。
+			if kind in ["sniper", "heavy", "commander"]:
+				kinds[i] = "rusher" if i % 3 == 0 else "rifleman"
+		elif mix == "elite":
+			# 精锐：没有冲锋兵，狙击手与重装占比更高，指挥官保留。
+			if kind == "rusher":
+				kinds[i] = "sniper" if i % 2 == 0 else "heavy"
+
+
+## 终局派系（生涯第 60 张合同）才用强化版 Boss 数据（520 血 / 120 发弹链）。
+## 其它派系——包括普通 Boss 战和战役第 4 章——仍是 420 血的精英指挥官。
+func _boss_elite() -> bool:
+	return faction_id == "shadow_final"
 
 
 ## 建一个敌人。顺序不能换：派系要在 add_child 之前写（模型在 _ready 里按派系加标记），
 ## configure() 要在 add_child 之后（它依赖节点已入树）。
 func _spawn_one(index: int, kind: String, pool: Array) -> void:
-	var type_def := Factions.apply_modifiers(faction_id, EnemyTypes.by_kind(kind))
+	var type_def := Factions.apply_modifiers(faction_id, EnemyTypes.by_kind(kind, _boss_elite()))
+	_apply_career_threat(type_def)
 	var enemy := EnemyAgent.new()
 	# 派系必须在 add_child 之前写入：模型在 _ready 里按派系加黑色标记。
 	enemy.faction_id = faction_id
@@ -325,7 +439,8 @@ func _spawn_one(index: int, kind: String, pool: Array) -> void:
 func add_enemy(kind: String, pos: Vector3, support_of = null) -> EnemyAgent:
 	if level == null:
 		return null
-	var type_def := Factions.apply_modifiers(faction_id, EnemyTypes.by_kind(kind))
+	var type_def := Factions.apply_modifiers(faction_id, EnemyTypes.by_kind(kind, _boss_elite()))
+	_apply_career_threat(type_def)
 	var enemy := EnemyAgent.new()
 	enemy.faction_id = faction_id
 	enemy.name = "EnemySupport%d_%s" % [enemies.size(), kind]
@@ -343,18 +458,29 @@ func add_enemy(kind: String, pos: Vector3, support_of = null) -> EnemyAgent:
 	return enemy
 
 
-## Boss 二阶段：在 Boss 周围 15 米内撒 2 名支援（冲锋兵 + 掷弹兵），只刷这 2 个。
+## Boss 二阶段：在 Boss 周围 15 米内撒 2 名支援，只刷这 2 个。
+## 支援名单跟派系走：普通 Boss 战（boss_squad）仍是冲锋兵 + 掷弹兵；
+## 终局派系（shadow_final）改成重装兵 + 步枪兵——终局战压过来的是暗影小队的建制内单位，
+## 不带贴脸冲锋兵和掷弹兵，否则玩家在 Boss 二阶段会被一个手雷直接清空血量。
 ## 选点照抄空投：从 y=60 向下打射线，拒绕屋顶/楼板上的点（y > 2）。
 func request_summon_support(boss) -> void:
 	if level == null or boss == null or not is_instance_valid(boss):
 		return
 	var placed: Array[Vector3] = []
-	for kind in ["rusher", "grenadier"]:
+	for kind in _summon_kinds():
 		var spot := _summon_point(boss.global_position, placed)
 		if spot == Vector3.ZERO:
 			continue
 		placed.append(spot)
 		add_enemy(String(kind), spot, boss)
+
+
+## 二阶段支援名单：终局派系只叫暗影小队建制内的重装 + 步枪，
+## 其它派系（含普通 Boss 战）保持冲锋兵 + 掷弹兵。单独成函数是为了能被探针直接调用。
+func _summon_kinds() -> Array:
+	if faction_id == "shadow_final":
+		return ["heavy", "rifleman"]
+	return ["rusher", "grenadier"]
 
 
 ## 找一个能站人的地面点：离 Boss 15 米内、离已刷的支援至少 4 米。
@@ -407,7 +533,7 @@ func clear_supports_of(boss) -> void:
 	enemies = kept
 
 
-## 夜间装备：非正规军与塔利班在夜战里戴双筒夜视仪；土匪没有。
+## 夜间装备：亡命佣兵与曜石保安在夜战里戴双筒夜视仪；铁锈帮没有。
 ## 敌人模型在部署台确认前就建好了，所以由 main 在部署完成时补挂。
 func apply_night_gear(night: bool) -> void:
 	# 黑杰克小队用热成像，不需要夜视仪。
@@ -474,6 +600,9 @@ func get_order() -> Dictionary:
 	return {"pos": order_pos, "time": order_time}
 
 
+## 给全队重新下发这一轮战术：先按与玩家的距离排队活着的敌人，卫生员和重伤员固定待命，
+## 再按接敌状态与派系点数选围房/突入/诱饵，剩下的人走常规火力分配。
+## 距上次分配不足 TACTIC_MIN_SECONDS 时直接返回；_orders 由本函数整体重写。
 func assign_orders() -> void:
 	if not is_leader_alive() or player == null:
 		_orders.clear()
@@ -503,10 +632,11 @@ func assign_orders() -> void:
 		return a.global_position.distance_to(player.global_position) \
 			< b.global_position.distance_to(player.global_position))
 
-	# 血量 < 40% 强制 HOLD，优先级最高，任何协同战术都不再挑他们。
+	# 卫生员固定 HOLD（不参加突入/围房/包抄），血量 < 40% 的人也强制 HOLD：
+	# 两种人都不该被协同战术挑走，留在后方待命或包扎。
 	var pool: Array = []
 	for e in living:
-		if e.health < e.max_health * 0.4:
+		if e.kind == "medic" or e.health < e.max_health * 0.4:
 			_orders[e] = Order.HOLD
 		else:
 			pool.append(e)
@@ -517,7 +647,7 @@ func assign_orders() -> void:
 
 	# 优先级：ROOM_CLEAR > ENTRY > BAIT，各自条件不成立就回落到常规火力分配。
 	# 难度不再靠伤害，而是靠这个派系买得起哪些协同战术：
-	# 土匪 0 点（只会各自为战），非正规军 2 点（突入/诱饵），塔利班 5 点（全套）。
+	# 铁锈帮 0 点（只会各自为战），亡命佣兵 2 点（突入/诱饵），曜石保安 5 点（全套）。
 	var assigned := false
 	if contact and indoors and living.size() >= 4 \
 			and Factions.can_use_tactic(faction_id, "room_clear"):
@@ -598,19 +728,36 @@ func _assign_normal(pool: Array) -> void:
 	if pool.is_empty():
 		return
 
+	# 卫生员不参与推进：固定留在后方待命掩体，8 米内有伤员时由 _tick_medic 接管。
+	# 这样他不会跟着突击手一起冲进火线，也不会被挑成压制手挡在枪线上。
+	var combat: Array = []
+	for e in pool:
+		if e.kind == "medic":
+			_orders[e] = Order.HOLD
+		else:
+			combat.append(e)
+	if combat.is_empty():
+		return
+
 	# 有重装兵时优先让他担任第一压制手：指挥官在时会用机枪刮角封路，
 	# 这也是 SHRED 战术（玩家失联后扫射角落）唯一天然出场的入口。
-	# 第二名压制手仍按 60 度夹角规则挑选，不破坏原有交叉火力。
+	# 暗影 · 终局的重装突击兵（juggernaut）比机枪手更耐打，排在机枪手之前当第一压制；
+	# 没有 juggernaut 时行为与旧版完全一样。第二名压制手仍按 60 度夹角规则挑选。
 	var suppressors: Array = []
 	if is_leader_alive():
-		for e in pool:
+		for e in combat:
+			if e.kind == "juggernaut":
+				suppressors.append(e)
+				break
+	if suppressors.is_empty() and is_leader_alive():
+		for e in combat:
 			if e.kind == "heavy":
 				suppressors.append(e)
 				break
 
 	# 交叉火力：第一名压制手取最近；第二名必须与他在玩家两侧夹角超过 60 度，
 	# 这样玩家无论转身朝哪边都会暴露给另一侧。没有合格角度时退回次近。
-	for e in pool:
+	for e in combat:
 		if suppressors.is_empty():
 			suppressors.append(e)
 			continue
@@ -622,7 +769,7 @@ func _assign_normal(pool: Array) -> void:
 				suppressors.append(e)
 				break
 	if suppressors.size() == 1:
-		for e in pool:
+		for e in combat:
 			if e == suppressors[0]:
 				continue
 			suppressors.append(e)
@@ -635,10 +782,32 @@ func _assign_normal(pool: Array) -> void:
 	# 刚有人被玩家火力压住时也先不派包抄手：先全员稳住正面火力，
 	# 等人从掩体后缓过来再恢复绕后，避免被逐个点名。
 	var flank_slots := 0 if smoke_near or squad_under_fire(3.0) else 2
-	for e in pool:
+	# 侦察兵天生是包夹手：包抄名额先给他（再退到刺客），名额被占掉的槽不再重复分配。
+	# 这样「跑得最快、看得最远」的兵种总出现在侧翼，而不是跟着步枪兵走正面。
+	var flankers: Array = []
+	if flank_slots > 0:
+		for e in combat:
+			if flank_slots <= 0:
+				break
+			if e in suppressors or e.kind != "scout":
+				continue
+			flankers.append(e)
+			flank_slots -= 1
+	if flank_slots > 0:
+		# 刺客（暗影 · 终局）走突入/绕后，和侦察兵同一套包抄逻辑，优先级排在后面。
+		for e in combat:
+			if flank_slots <= 0:
+				break
+			if e in suppressors or e in flankers or e.kind != "assassin":
+				continue
+			flankers.append(e)
+			flank_slots -= 1
+	for e in combat:
 		var order := Order.ADVANCE
 		if e in suppressors:
 			order = Order.SUPPRESS
+		elif e in flankers:
+			order = Order.FLANK
 		elif flank_slots > 0:
 			# 剩下的人里仍按距离取两名包夹手，左右两翼由 flank_anchor 交替分配。
 			order = Order.FLANK
@@ -874,10 +1043,6 @@ func entry_point() -> Vector3:
 	return _entry_point
 
 
-func has_entry() -> bool:
-	return _has_entry
-
-
 ## 1 = 主攻手，2 = 掩护手，0 = 不是突入组。
 func entry_role(enemy) -> int:
 	if is_instance_valid(_entry_lead) and enemy == _entry_lead:
@@ -984,15 +1149,6 @@ func block_exit_point(enemy) -> Vector3:
 	if _block_points.is_empty():
 		return _entry_point
 	return _block_points[idx % _block_points.size()]
-
-
-## 1 = 诱饵，2 = 待命狙击手，0 = 不是诱饵组合成员。
-func bait_role(enemy) -> int:
-	if is_instance_valid(_bait_unit) and enemy == _bait_unit:
-		return 1
-	if is_instance_valid(_overwatch_unit) and enemy == _overwatch_unit:
-		return 2
-	return 0
 
 
 ## 诱饵站位：玩家侧前方 15 米，最近掩体外侧 1.2 米（故意露头）。
@@ -1333,10 +1489,6 @@ func get_order_for(enemy) -> int:
 	return int(_orders.get(enemy, Order.NONE))
 
 
-func has_order(enemy) -> bool:
-	return _orders.has(enemy)
-
-
 func on_enemy_died(enemy) -> void:
 	# 增援计数放最前面：非指挥官阵亡会在下面提前 return，漏掉这里就永远不补人。
 	_reinforce_kills += 1
@@ -1528,23 +1680,6 @@ func suppressors_engaging(exclude) -> bool:
 	return false
 
 
-## 同一时段只放一名 ADVANCE 队员越过掩体，避免全队一起冲锋。
-## max_movers > 1 时按轮换放出多人（交叉火力成型时用两人同时压上）。
-func is_advance_mover(enemy, max_movers := 1) -> bool:
-	var movers: Array = []
-	for e in enemies:
-		if not e.is_dead() and not e.is_commander and get_order_for(e) == Order.ADVANCE:
-			movers.append(e)
-	if movers.is_empty():
-		return true
-	var now := Time.get_ticks_msec() / 1000.0
-	var slot := int(now / 2.5)
-	for i in mini(max_movers, movers.size()):
-		if movers[(slot + i) % movers.size()] == enemy:
-			return true
-	return false
-
-
 ## 把本轮所有 ADVANCE 队员按"离玩家由近到远"两两配对。
 ## 近的和近的一组，避免一对里一个贴着掩体、一个还在五十米外。
 func _build_advance_pairs() -> void:
@@ -1603,22 +1738,6 @@ func _angle_between(a: float, b: float) -> float:
 	if diff > PI:
 		diff = TAU - diff
 	return diff
-
-
-## 当前两名 SUPPRESS 队员相对玩家的夹角（度）。小于 60 度说明火力挤在同一侧。
-func crossfire_angle() -> float:
-	if player == null:
-		return 0.0
-	var bearings: Array[float] = []
-	for e in enemies:
-		if not is_instance_valid(e) or e.is_dead():
-			continue
-		if get_order_for(e) != Order.SUPPRESS:
-			continue
-		bearings.append(_bearing_from_player(e.global_position))
-	if bearings.size() < 2:
-		return 0.0
-	return rad_to_deg(_angle_between(bearings[0], bearings[1]))
 
 
 ## 另一名 SUPPRESS 队员；没有则返回 null。掩体评分用它拉开夹击角度。

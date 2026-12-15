@@ -3,7 +3,7 @@ extends Control
 ## 主菜单：单机、创建局域网房间、加入房间。
 ## 加入必须等主机下发地图种子后再换场景，否则两边地图不同。
 ##
-## 布局：纯黑底；左侧竖排（标题 / 开始行动 / 行动模式 / 联机设置 / 状态）。
+## 布局：纯黑底；左侧竖排（标题 / 生涯合同 / 行动模式 / 联机设置 / 状态）。
 ## 全部用容器 + size_flags 排版，不写绝对坐标：1600×900 设计尺寸下由 canvas_items 拉伸适配
 ## 1280×720 ~ 3440×1440。
 ##
@@ -15,6 +15,12 @@ const LobbyLiveBackdropScript := preload("res://scripts/ui/lobby_live_backdrop.g
 ## 装备图鉴：整屏子页，武器/物品/医疗物资按分类查，见 field_manual.gd。
 const FieldManualScript := preload("res://scripts/ui/field_manual.gd")
 const ModsPageScript := preload("res://scripts/ui/mods_page.gd")
+const PermitTableScript := preload("res://scripts/ui/permit_table.gd")
+const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
+const StoryItemsScript := preload("res://scripts/game/story_items.gd")
+const CareerStateScript := preload("res://scripts/game/career_state.gd")
+const FactionsScript := preload("res://scripts/ai/factions.gd")
+const CareerIntroScript := preload("res://scripts/ui/career_intro.gd")
 
 ## 连接超时：ENet 对不可达 IP 的失败回调可能很慢，大厅先自己兜底。
 ## 两台机器走无线/跨网段时握手会被拉长；如果主机正好在进图（建图要几秒），
@@ -51,13 +57,16 @@ const PRESS_SCALE := 1.0
 const PULSE_SCALE := 1.0
 const PULSE_TIME := 0.0
 
+const DlcManagerScript := preload("res://scripts/game/dlc_manager.gd")
+
 ## 一级入口：点哪一项就整栏切到它自己的页面，返回键回主页。
 const MENU_ENTRIES := [
 	["solo", "单人游戏", "solo"],
 	["multi", "多人游戏", "multi"],
+	["story", "剧情", "story"],
 	["settings", "设置", "settings"],
-	# 图鉴放在设置和退出之间：查完资料接着回设置，或者直接退游戏。
-	["manual", "装备图鉴", "manual"],
+	# 图鉴按钮已按需求隐藏；代码与整屏子页保留，日后要恢复只需取消注释。
+	# ["manual", "装备图鉴", "manual"],
 	# 模组紧贴退出上面：装模组、导配装是"改游戏内容"的事，归在最后一档。
 	["mods", "模组", "mods"],
 	# target 用伪页面 id "quit"：_make_entry 里特判成直接关进程，不进 _pages。
@@ -67,6 +76,7 @@ const MENU_ENTRIES := [
 const PAGE_HOME := "home"
 const PAGE_SOLO := "solo"
 const PAGE_MULTI := "multi"
+const PAGE_STORY := "story"
 const PAGE_SETTINGS := "settings"
 const PAGE_KEYS := "keys"
 ## 装备图鉴：整屏子页（和升级树一样挂在根节点上），不在左栏里。
@@ -80,6 +90,7 @@ const PAGE_DAILY := "daily"
 const PAGE_TREE := "tree"
 const PAGE_CAMPAIGN := "campaign"
 const PAGE_CAREER := "career"
+const PAGE_SAVES := "saves"
 
 ## 按键映射显示给人看的中文名。表里没有的动作直接用 action id 兜底，
 ## 以后往 InputMap 加新动作，界面自动多一行，不用回来改这张表。
@@ -172,6 +183,9 @@ var _room_start: Button = null
 var _room_ready_btn: Button = null
 var _room_timer: Timer = null
 var _continue_btn: Button = null
+var _saves_list: VBoxContainer = null
+## 第一次点「删除」只记下槽号并改成「确认删除？」，再点一次才真删。
+var _pending_delete_slot := 0
 
 
 func _ready() -> void:
@@ -187,10 +201,30 @@ func _ready() -> void:
 	var overlay := get_node_or_null("PreloadOverlay")
 	if overlay != null:
 		move_child(overlay, get_child_count() - 1)
+	_start_lobby_music()
 	Net.seed_ready.connect(_on_seed_ready)
 	Net.connection_failed.connect(_on_connection_failed)
 	Net.match_started.connect(_enter_mission)
 	Net.peer_left.connect(_on_peer_left)
+	_maybe_show_intro()
+
+
+## 菜单里有合成背景乐；没有素材文件时才启用，节点自己负责淡入和音量跟随。
+func _start_lobby_music() -> void:
+	if get_node_or_null("LobbyMusic") != null:
+		return
+	var music: Node = load("res://scripts/ui/lobby_music.gd").new()
+	music.name = "LobbyMusic"
+	add_child(music)
+
+
+## 新档第一次进主菜单：盖一层前情提要，读完自己写存档，之后不再出现。
+func _maybe_show_intro() -> void:
+	if GameState.career.intro_seen:
+		return
+	var intro: CanvasLayer = CareerIntroScript.new()
+	intro.name = "CareerIntro"
+	add_child(intro)
 
 
 ## 进主菜单先把四张地图和任务/Boss/训练场要用的着色器编译掉，挡在启动图上。
@@ -284,6 +318,7 @@ func _build_menu_column() -> VBoxContainer:
 
 	_add_page(PAGE_HOME, _build_home_page())
 	_add_page(PAGE_CAMPAIGN, _build_campaign_page())
+	_add_page(PAGE_STORY, _build_story_page())
 	_add_page(PAGE_SOLO, _build_solo_page())
 	_add_page(PAGE_MULTI, _build_multi_page())
 	_add_page(PAGE_SETTINGS, _build_settings_page())
@@ -292,6 +327,7 @@ func _build_menu_column() -> VBoxContainer:
 	_add_page(PAGE_ROOM, _build_room_page())
 	_add_page(PAGE_DAILY, _build_daily_page())
 	_add_page(PAGE_CAREER, _build_career_page())
+	_add_page(PAGE_SAVES, _build_saves_page())
 	# 升级树不塞进左栏：它要整屏宽度，单独盖在大厅最上层。
 	_add_overlay_page(PAGE_TREE, _build_tree_page())
 	# 图鉴同样要整屏：左分类 + 中列表 + 右详情三栏，760 宽塞不下。
@@ -361,6 +397,8 @@ func _show_page(page_id: String) -> void:
 		_refresh_room()
 	if page_id == PAGE_SOLO:
 		_refresh_continue()
+	if page_id == PAGE_SAVES:
+		_refresh_saves()
 
 
 ## 返回目标写在页面的 back_to 元数据里，所以"设置 -> 按键映射"能退回设置，
@@ -553,42 +591,37 @@ func _make_entry(entry_id: String, title_text: String, target: String, _index: i
 	return card
 
 
-## 单人页：清剿开局 + 训练场。
+## 单人页：主入口是生涯合同，自由清剿降级到行动模式卡。
 func _build_solo_page() -> VBoxContainer:
 	var parts := _build_page_shell(PAGE_SOLO, "单人游戏", "", PAGE_HOME)
 	var shell: VBoxContainer = parts[0]
 	var content: VBoxContainer = parts[1]
 
-	content.add_child(_section("清剿模式"))
+	content.add_child(_section("生涯"))
 
-	var single_btn := _make_button("开始行动")
-	single_btn.name = "SingleButton"
-	single_btn.custom_minimum_size = Vector2(0, 60)
-	_style_primary(single_btn)
-	single_btn.pressed.connect(_on_single)
-	content.add_child(single_btn)
+	var contract_btn := _make_button("生涯合同")
+	contract_btn.name = "CareerContractButton"
+	contract_btn.custom_minimum_size = Vector2(0, 60)
+	_style_primary(contract_btn)
+	contract_btn.pressed.connect(_open_career_contracts)
+	content.add_child(contract_btn)
+
 
 	# 继续游戏：读最近写过的那个存档槽。没有存档时按钮禁用。
 	_continue_btn = _make_button("继续游戏")
 	_continue_btn.name = "ContinueButton"
 	_continue_btn.custom_minimum_size = Vector2(0, 48)
 	_style_secondary(_continue_btn)
-	_continue_btn.pressed.connect(_on_continue)
+	_continue_btn.pressed.connect(_show_page.bind(PAGE_SAVES))
 	content.add_child(_continue_btn)
 
-	# 生涯：累计数据页，直接挂在继续游戏下面，不再当行动模式卡。
-	var career_btn := _make_button("生涯")
-	career_btn.name = "CareerButton"
-	career_btn.custom_minimum_size = Vector2(0, 48)
-	_style_secondary(career_btn)
-	career_btn.pressed.connect(_show_page.bind(PAGE_CAREER))
-	content.add_child(career_btn)
+	# 生涯档案入口已按需求撤掉；PAGE_CAREER 与整页实现保留，日后要恢复只需重挂按钮。
 
 	content.add_child(_build_action_modes())
 	return shell
 
 
-## 单人页「行动模式」：战役、每日任务、训练场、单人死斗都是入口卡。
+## 单人页「行动模式」：自由清剿、战役、每日任务、训练场、单人死斗都是入口卡。
 func _build_action_modes() -> VBoxContainer:
 	var group := VBoxContainer.new()
 	group.add_theme_constant_override("separation", 10)
@@ -597,8 +630,9 @@ func _build_action_modes() -> VBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	group.add_child(row)
+	row.add_child(_make_mode_card("clear", "自由清剿", "", _on_single))
 	row.add_child(_make_mode_card("campaign", "战役", PAGE_CAMPAIGN))
-	row.add_child(_make_mode_card("daily", "每日任务", PAGE_DAILY))
+	# 「每日任务」入口已撤（Rick 要求主菜单不再进入每日任务/升级树）；页面实现保留。
 	row.add_child(_make_mode_card("training", "训练场", "", _on_training))
 	row.add_child(_make_mode_card("deathmatch", "单人死斗", "", _on_solo_deathmatch))
 	return group
@@ -608,7 +642,10 @@ func _build_action_modes() -> VBoxContainer:
 ## 数据页一屏放不下就滚动；成就单独一页，按分类分组，带进度条。
 const CAREER_TAB_DATA := "data"
 const CAREER_TAB_ACH := "achievements"
+const CAREER_TAB_CONTRACT := "contract"
+const CAREER_TAB_PERMIT := "permit"
 
+## 授权表分组名：kind 是 progression.gd 里的内部键，这里是给玩家看的。
 var _career_tab := CAREER_TAB_DATA
 var _career_body: VBoxContainer = null
 var _career_tab_buttons: Dictionary = {}
@@ -623,7 +660,7 @@ func _build_career_page() -> VBoxContainer:
 	tabs.add_theme_constant_override("separation", 8)
 	content.add_child(tabs)
 
-	for pair in [[CAREER_TAB_DATA, "数据"], [CAREER_TAB_ACH, "成就"]]:
+	for pair in [[CAREER_TAB_CONTRACT, "合同"], [CAREER_TAB_DATA, "数据"], [CAREER_TAB_ACH, "成就"]]:
 		var tab_id := String(pair[0])
 		var button := _make_button(String(pair[1]))
 		button.custom_minimum_size = Vector2(150, 34)
@@ -642,7 +679,7 @@ func _build_career_page() -> VBoxContainer:
 	_career_body.add_theme_constant_override("separation", 8)
 	scroll.add_child(_career_body)
 
-	_set_career_tab(CAREER_TAB_DATA)
+	_set_career_tab(CAREER_TAB_CONTRACT)
 	return shell
 
 
@@ -665,8 +702,187 @@ func _set_career_tab(tab_id: String) -> void:
 		child.queue_free()
 	if tab_id == CAREER_TAB_ACH:
 		_fill_career_achievements()
+	elif tab_id == CAREER_TAB_CONTRACT:
+		_fill_career_contract()
+	elif tab_id == CAREER_TAB_PERMIT:
+		_fill_career_permit()
 	else:
 		_fill_career_data()
+
+
+## 合同板：灰隼的下一张活。左侧是这一单，下面是进度与账目。
+## 接单会把地图/时段写进 GameState 并跳主场景，真正扣钱在部署完成那一刻。
+func _fill_career_contract() -> void:
+	var state: Object = GameState.career
+	var done_total := int(state.completed) + int(state.failed)
+	var contract: Dictionary = state.peek_contract()
+	var preview := GameState.career_preview(contract)
+
+	_career_body.add_child(_section("灰隼 · 合同板", "%d / %d" % [done_total, CareerContractsScript.CONTRACT_TOTAL]))
+	_career_body.add_child(_career_row("身份", "%s · %s" % [
+		String(FactionsScript.CONTRACTOR_NAME), String(FactionsScript.CONTRACTOR_TAG)]))
+
+	var finished := bool(state.is_finished())
+	if finished:
+		# 60 张走完（或已经出了结局）：合同板不再派单，只留结局与总账。
+		var over := Label.new()
+		over.text = "生涯已结束"
+		over.add_theme_font_size_override("font_size", 22)
+		_career_body.add_child(over)
+		var eid := String(state.ending)
+		var end_name := String(CareerContractsScript.ENDING_NAMES.get(eid, eid)) if eid != "" else "未定"
+		_career_body.add_child(_career_row("结局", end_name))
+		if eid != "":
+			var paragraphs: Array = CareerContractsScript.epilogue_of(eid)
+			if paragraphs.is_empty():
+				paragraphs = [String(CareerContractsScript.ENDING_DESC.get(eid, ""))]
+			for para_text in paragraphs:
+				var end_desc := Label.new()
+				end_desc.text = String(para_text)
+				end_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				end_desc.add_theme_font_size_override("font_size", 15)
+				end_desc.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+				_career_body.add_child(end_desc)
+		# 走完之后没有别的出口，这里给一个重开新档；钱、等级、许可保留，只重置生涯进度。
+		var restart := _make_button("重新开始生涯")
+		restart.custom_minimum_size = Vector2(280, 40)
+		_style_primary(restart)
+		restart.pressed.connect(_on_restart_career)
+		_career_body.add_child(restart)
+	else:
+		var title := Label.new()
+		title.text = String(contract.get("label", "—"))
+		title.add_theme_font_size_override("font_size", 22)
+		_career_body.add_child(title)
+
+		var meta := Label.new()
+		meta.text = String(contract.get("meta", ""))
+		meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		meta.add_theme_font_size_override("font_size", 14)
+		meta.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+		_career_body.add_child(meta)
+
+		_career_body.add_child(_career_row("整备费", "$%d" % int(preview.get("setup_fee", 0))))
+		_career_body.add_child(_career_row("押金", "$%d" % int(preview.get("deposit", 0))))
+		_career_body.add_child(_career_row("预计佣金", "$%d" % int(preview.get("pay", 0))))
+		_career_body.add_child(_career_row("经验", "%d" % int(preview.get("xp", 0))))
+		if bool(contract.get("intel", false)):
+			_career_body.add_child(_career_row("另带", "一份文件"))
+
+		var brief := Label.new()
+		brief.text = String(contract.get("briefing", ""))
+		brief.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		brief.add_theme_font_size_override("font_size", 15)
+		_career_body.add_child(brief)
+
+		var objectives: Array = contract.get("objectives", [])
+		if not objectives.is_empty():
+			_career_body.add_child(_career_row("目标", " ／ ".join(objectives)))
+
+		var accept := _make_button("进入基地 →")
+		accept.custom_minimum_size = Vector2(280, 40)
+		accept.pressed.connect(_on_accept_contract)
+		_career_body.add_child(accept)
+
+	_career_body.add_child(_section("账目"))
+	_career_body.add_child(_career_row("现金", "$%d" % int(GameState.credits)))
+	_career_body.add_child(_career_row("押金比例", "%d%%" % int(round(
+		float(CareerStateScript.deposit_rate(int(GameState.profile.level))) * 100.0))))
+	if int(state.bill_owed) > 0:
+		# 责任账单每 5 张合同划一次：bill_period_index 是本周期已经过账的张数。
+		_career_body.add_child(_career_row("欠款", "$%d（再过 %d 张划走）" % [
+			int(state.bill_owed), maxi(1, 5 - int(state.bill_period_index))]))
+	if int(state.bill_settled) > 0:
+		_career_body.add_child(_career_row("已结清", "$%d" % int(state.bill_settled)))
+
+	_career_body.add_child(_section("主线", "%d / %d" % [int(state.intel_found), CareerContractsScript.INTEL_TOTAL]))
+	_career_body.add_child(_career_row("情报", "%d / %d 份" % [
+		int(state.intel_found), CareerContractsScript.INTEL_TOTAL]))
+	_career_body.add_child(_career_row("剧情档案", "%d / %d 件" % [
+		(state.story_found as Array).size(), StoryItemsScript.TOTAL]))
+	if String(state.ending) == "":
+		_career_body.add_child(_career_row("结局", "未定"))
+	else:
+		_career_body.add_child(_career_row("结局", CareerContractsScript.ENDING_NAMES.get(
+			String(state.ending), String(state.ending))))
+
+	var last: Dictionary = state.last_summary
+	if not last.is_empty():
+		var cleared := bool(last.get("cleared", false))
+		var rating := String(last.get("rating", ""))
+		_career_body.add_child(_section("上一单", String(last.get("title", "—"))))
+		_career_body.add_child(_career_row("结果", "%s%s" % [
+			"成功" if cleared else "失败",
+			"" if rating == "" else " · 评价 " + rating]))
+		_career_body.add_child(_career_row("整备费",
+			"$%d" % int(last.get("setup_fee", 0))))
+		if cleared:
+			_career_body.add_child(_career_row("佣金（难度 ×%.2f）" % float(last.get("mult", 1.0)),
+				"$%d" % int(last.get("pay", 0))))
+			_career_body.add_child(_career_row("押金退回",
+				"$%d" % int(last.get("deposit_back", 0))))
+			if int(last.get("weapons_sold", 0)) > 0:
+				_career_body.add_child(_career_row("缴获武器出售",
+					"+$%d" % int(last.get("weapons_sold", 0))))
+			if int(last.get("loot_sold", 0)) > 0:
+				_career_body.add_child(_career_row("战利品出售",
+					"+$%d" % int(last.get("loot_sold", 0))))
+			if int(last.get("intel", 0)) > 0:
+				_career_body.add_child(_career_row("情报", "+%d 份" % int(last.get("intel", 0))))
+		else:
+			_career_body.add_child(_career_row("押金没收",
+				"$%d" % int(last.get("deposit", 0))))
+			_career_body.add_child(_career_row("记入欠款",
+				"$%d" % int(last.get("liability", 0))))
+		if int(last.get("insurance_paid", 0)) > 0:
+			_career_body.add_child(_career_row("保费", "$%d" % int(last.get("insurance_paid", 0))))
+		if int(last.get("insurance_claim", 0)) > 0:
+			_career_body.add_child(_career_row("保险理赔",
+				"+$%d" % int(last.get("insurance_claim", 0))))
+		if int(last.get("bill_settled", 0)) > 0:
+			_career_body.add_child(_career_row("本周期结清",
+				"$%d" % int(last.get("bill_settled", 0))))
+		if String(last.get("ending", "")) != "":
+			_career_body.add_child(_career_row("结局",
+				CareerContractsScript.ENDING_NAMES.get(String(last.get("ending", "")),
+					String(last.get("ending", "")))))
+
+
+## 授权表：一次买断资格，之后该型号/功能永久可用；钱是解锁费，出发时还要另付整备费。
+## 三种状态来自 Progression.node_state：已授权 / 可授权（条件齐且钱够）/ 还差条件。
+func _fill_career_permit() -> void:
+	var profile = GameState.profile
+	_career_body.add_child(_section("授权表 PERMIT", "$%d · 等级 %d / %d" % [
+		int(GameState.credits), int(profile.level), int(profile.MAX_LEVEL)]))
+	var table := PermitTableScript.new()
+	table.unlock_requested.connect(_on_permit_unlock)
+	_career_body.add_child(table)
+	table.build(profile)
+
+
+func _on_permit_unlock(node_id: String) -> void:
+	if not GameState.profile.unlock(node_id):
+		return
+	_set_career_tab(CAREER_TAB_PERMIT)
+
+
+## 新档：只重置生涯进度（种子/合同/情报/结局/账单），钱与等级不动。
+func _on_restart_career() -> void:
+	GameState.career_abort()
+	GameState.career.roll_new()
+	GameState.career.ensure_seed()
+	GameState.career.save()
+	_set_career_tab(CAREER_TAB_CONTRACT)
+
+
+## 进基地：真正接单在基地那台 RAVEN 终端的 MAIL 里，这里只负责把人送过去。
+func _on_accept_contract() -> void:
+	if _joining:
+		return
+	Net.leave()
+	GameState.training_range = false
+	LevelBuilder.forced_seed = -1
+	get_tree().change_scene_to_file("res://scenes/base_room.tscn")
 
 
 func _fill_career_data() -> void:
@@ -677,7 +893,7 @@ func _fill_career_data() -> void:
 
 	_career_body.add_child(_section("战绩"))
 	_career_body.add_child(_career_row("击杀", "%d" % GameState.career_kills))
-	_career_body.add_child(_career_row("塔利班 / 黑杰克",
+	_career_body.add_child(_career_row("曜石保安 / 暗影",
 		"%d / %d" % [GameState.career_kills_taliban, GameState.career_kills_blackfox]))
 	_career_body.add_child(_career_row("指挥官击杀", "%d" % GameState.career_stat_int("boss_kills")))
 	_career_body.add_child(_career_row("最远击杀", "%d m" % int(round(GameState.career_best_distance))))
@@ -709,10 +925,10 @@ func _fill_career_data() -> void:
 
 	_career_body.add_child(_section("特殊武器"))
 	var per_faction: Dictionary = GameState.special_kill_progress
-	_career_body.add_child(_career_row("已缴获", "%d / %d" % [GameState.career_special_found, 6]))
-	_career_body.add_child(_career_row("塔利班计数",
+	_career_body.add_child(_career_row("已缴获", "%d 次" % GameState.career_special_found))
+	_career_body.add_child(_career_row("曜石保安计数",
 		"%d / %d" % [int(per_faction.get("taliban", 0)), GameState.SPECIAL_DROP_EVERY]))
-	_career_body.add_child(_career_row("黑杰克计数",
+	_career_body.add_child(_career_row("暗影计数",
 		"%d / %d" % [int(per_faction.get("blackfox", 0)), GameState.SPECIAL_DROP_EVERY]))
 	if GameState.special_drop_pending:
 		_career_body.add_child(_career_row("下一局", "必出特殊武器"))
@@ -874,10 +1090,17 @@ func _build_campaign_page() -> VBoxContainer:
 	var content: VBoxContainer = parts[1]
 
 	var done := 0
-	for raw in GameState.campaign.CHAPTERS:
-		if GameState.campaign.is_completed(String(raw.get("id", ""))):
+	var total := 0
+	var cursor := 0
+	while true:
+		var ch: Dictionary = GameState.campaign.chapter_at(cursor)
+		if ch.is_empty():
+			break
+		total += 1
+		if GameState.campaign.is_completed(String(ch.get("id", ""))):
 			done += 1
-	content.add_child(_section("进度", "%d / %d" % [done, GameState.campaign.CHAPTERS.size()]))
+		cursor += 1
+	content.add_child(_section("进度", "%d / %d" % [done, total]))
 
 	var index := 0
 	while true:
@@ -886,6 +1109,57 @@ func _build_campaign_page() -> VBoxContainer:
 			break
 		content.add_child(_make_campaign_card(ch))
 		index += 1
+	return shell
+
+
+## 剧情页：所有启用 DLC 自带的章节，按包分组显示。
+## 原版四章已经不是代码里的常量，而是 dlc/core_campaign 这个数据包。
+func _build_story_page() -> VBoxContainer:
+	var parts := _build_page_shell(PAGE_STORY, "剧情", "", PAGE_HOME)
+	var shell: VBoxContainer = parts[0]
+	var content: VBoxContainer = parts[1]
+
+	var done := 0
+	var total := 0
+	var cursor := 0
+	while true:
+		var ch: Dictionary = GameState.campaign.chapter_at(cursor)
+		if ch.is_empty():
+			break
+		total += 1
+		if GameState.campaign.is_completed(String(ch.get("id", ""))):
+			done += 1
+		cursor += 1
+	content.add_child(_section("进度", "%d / %d" % [done, total]))
+
+	var shown := 0
+	for pack: Dictionary in DlcManagerScript.all_packs():
+		if not bool(pack.get("enabled", false)):
+			continue
+		var chapters: Array = pack.get("chapters", [])
+		if chapters.is_empty():
+			continue
+		shown += 1
+		var version := String(pack.get("version", ""))
+		content.add_child(_section(String(pack.get("name", pack.get("id", ""))), version))
+		var desc := String(pack.get("description", ""))
+		if desc != "":
+			var note := Label.new()
+			note.text = desc
+			note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			note.add_theme_font_size_override("font_size", 13)
+			note.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+			content.add_child(note)
+		for raw: Variant in chapters:
+			if raw is Dictionary:
+				content.add_child(_make_campaign_card(raw as Dictionary))
+	if shown == 0:
+		# 一个带剧情的 DLC 都没启用：留一行提示，别给空白页。
+		var empty := Label.new()
+		empty.text = "没有已启用的剧情 DLC"
+		empty.add_theme_font_size_override("font_size", 14)
+		empty.add_theme_color_override("font_color", COLOR_TEXT_OFF)
+		content.add_child(empty)
 	return shell
 
 
@@ -1264,6 +1538,8 @@ func _build_settings_audio() -> void:
 	_settings_body.add_child(_section("音频"))
 	_settings_body.add_child(_slider_setting("主音量", 0.0, 100.0, 1.0,
 			Sfx.master_volume * 100.0, "%.0f%%", _on_volume))
+	_settings_body.add_child(_slider_setting("音乐", 0.0, 100.0, 1.0,
+			Sfx.music_volume * 100.0, "%.0f%%", _on_music_volume))
 	# 世界音效只压 3D 声源（枪声/脚步/爆炸），界面提示音不受影响。
 	_settings_body.add_child(_slider_setting("世界音效", 0.0, 100.0, 1.0,
 			Sfx.world_volume * 100.0, "%.0f%%", _on_world_volume))
@@ -1620,16 +1896,14 @@ func _build_daily_page() -> VBoxContainer:
 	head.add_child(_stat_label("等级 %d" % int(GameState.profile.level)))
 	head.add_child(_stat_label("经验 %d / %d" % [
 		int(GameState.profile.xp), int(GameState.profile.xp_to_next())]))
-	head.add_child(_stat_label("技能点 %d" % int(GameState.profile.points)))
+	# 货币统一成美金：信用点旧名不再出现在界面上。
+	head.add_child(_stat_label("$%d" % int(GameState.credits)))
 
 	content.add_child(_section("今日"))
 	for task: Dictionary in GameState.daily.tasks:
 		content.add_child(_task_row(task))
 
-	var tree_btn := _make_button("升级树")
-	_style_secondary(tree_btn)
-	tree_btn.pressed.connect(_show_page.bind(PAGE_TREE))
-	content.add_child(tree_btn)
+	# 「升级树」按钮已撤（入口随每日任务一起下线）；PAGE_TREE 的实现保留，以后要用再加回来。
 	return parts[0]
 
 
@@ -1676,7 +1950,7 @@ func _task_row(task: Dictionary) -> Control:
 	row.add_child(count)
 
 	var reward := Label.new()
-	var text := "¥%d · %d 经验" % [
+	var text := "$%d · %d 经验" % [
 		int(GameState.daily.reward_credits(task)), int(GameState.daily.reward_xp(task))]
 	var mod := String(task["modifier_name"])
 	if mod != "":
@@ -1717,6 +1991,7 @@ const TREE_BRANCHES := [
 	["helmet", "头盔"],
 	["mask", "面罩"],
 	["headset", "战术耳机"],
+	["rig", "胸挂"],
 	["device", "夜视与光学设备"],
 	["support", "支援标记弹"],
 	["equipment", "手持道具"],
@@ -1991,8 +2266,8 @@ func _tree_node_style(bg: Color, border: Color, border_width: int = 1) -> StyleB
 ## 刷新所有节点的文案与三种状态（已解锁 / 可点 / 前置未满足），并重画连线。
 func _refresh_tree_graph() -> void:
 	var profile = GameState.profile
-	var summary := "技能点 %d · 等级 %d / %d" % [
-		int(profile.points), int(profile.level), int(profile.MAX_LEVEL)]
+	var summary := "$%d · 等级 %d / %d" % [
+		int(GameState.credits), int(profile.level), int(profile.MAX_LEVEL)]
 	if _tree_points != null:
 		_tree_points.text = summary
 	if _tree_root_points != null:
@@ -2007,7 +2282,8 @@ func _refresh_tree_graph() -> void:
 		if n.is_empty():
 			continue
 		var node_name := String(n.get("name", key))
-		var cost := int(n.get("cost", 1))
+		# 代价按美金显示：树里已经没有技能点这一层货币了。
+		var cost := profile.node_price(key)
 		var gate := ""
 		if int(n.get("level", 1)) > 1:
 			gate = "Lv%d" % int(n.get("level", 1))
@@ -2023,7 +2299,7 @@ func _refresh_tree_graph() -> void:
 			btn.add_theme_color_override("font_disabled_color", COLOR_TEXT_DARK)
 			continue
 
-		var text := "%s · %d点" % [node_name, cost]
+		var text := "%s · $%d" % [node_name, cost]
 		if gate != "":
 			text += " " + gate
 		btn.text = text
@@ -2448,6 +2724,10 @@ func _on_volume(value: float) -> void:
 	Sfx.set_master_volume(value / 100.0)
 
 
+func _on_music_volume(value: float) -> void:
+	Sfx.set_music_volume(value / 100.0)
+
+
 func _on_world_volume(value: float) -> void:
 	Sfx.set_world_volume(value / 100.0)
 
@@ -2666,6 +2946,12 @@ func _on_campaign_chapter(id: String) -> void:
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
 
 
+## 生涯合同：直接落到生涯页的合同板。
+func _open_career_contracts() -> void:
+	_set_career_tab(CAREER_TAB_CONTRACT)
+	_show_page(PAGE_CAREER)
+
+
 func _on_single() -> void:
 	if _joining:
 		return
@@ -2679,23 +2965,147 @@ func _on_single() -> void:
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
 
 
-## 继续游戏：把最近写过的那个槽读回来，然后照常进单人局。
-func _on_continue() -> void:
+## 继续游戏：先选槽，再按选中的槽重新载入一局（换场景即重新加载游戏）。
+## 空槽也能选：等于在这个槽里开一份新进度。
+func _on_pick_save(slot: int) -> void:
 	if _joining:
 		return
-	var slot := SaveSystem.latest_slot()
-	if slot <= 0:
+	_pending_delete_slot = 0
+	SaveSystem.request_slot(slot)
+	# 成长数据也按槽换：等级、许可、军械库、生涯进度都是这一档自己的。
+	SaveSystem.select_slot(slot)
+	if SaveSystem.has_save(slot):
+		SaveSystem.load(slot)
+	# 上次退游戏时那一单还没结算：恢复现场，直接回那张图上继续打。
+	var resume_mission := GameState.career_has_live_run() and GameState.career_resume()
+	# 继续游戏是"接着玩"，不要在配置台停一次。
+	GameState.continue_auto_deploy = resume_mission
+	# 这一档还没看过前情提要：先读完再继续。
+	if not GameState.career.intro_seen:
+		_show_intro_before_mission(resume_mission)
 		return
-	if not SaveSystem.load(slot):
-		return
-	_on_single()
+	_continue_save(resume_mission)
 
 
-## 没有存档就把"继续游戏"灰掉，避免点了没反应。
+## 选完槽补前情提要；读完再进关/进房间。
+func _show_intro_before_mission(resume_mission := false) -> void:
+	var intro: CanvasLayer = CareerIntroScript.new()
+	intro.name = "CareerIntro"
+	add_child(intro)
+	await intro.dismissed
+	_continue_save(resume_mission)
+
+
+## 继续游戏：有没打完的生涯单就回那张图，否则回基地房间。
+## 以前这里直接进清剿，玩家明明没进过房间却被丢进废墟街区。
+func _continue_save(resume_mission: bool) -> void:
+	if resume_mission:
+		_on_resume_mission()
+		return
+	_enter_base_room()
+
+
+## 恢复的那一单：地图/时段已经由 GameState.career_resume() 按合同写好，
+## 这里不能走 _on_single()，否则会被强制改回废墟街区。
+func _on_resume_mission() -> void:
+	Net.leave()
+	GameState.training_range = false
+	GameState.session_mode = "coop"
+	LevelBuilder.forced_seed = -1
+	get_tree().change_scene_to_file("res://scenes/main.tscn")
+
+
+## 没有在打的单：回基地房间，接单与配装都在那里。
+func _enter_base_room() -> void:
+	Net.leave()
+	GameState.training_range = false
+	GameState.session_mode = "coop"
+	get_tree().change_scene_to_file("res://scenes/base_room.tscn")
+
+
+func _build_saves_page() -> VBoxContainer:
+	var parts := _build_page_shell(PAGE_SAVES, "选择存档", "", PAGE_SOLO)
+	var shell: VBoxContainer = parts[0]
+	var content: VBoxContainer = parts[1]
+	_saves_list = VBoxContainer.new()
+	_saves_list.name = "SaveSlots"
+	_saves_list.add_theme_constant_override("separation", 10)
+	content.add_child(_saves_list)
+	return shell
+
+
+## 每次进这一页都按磁盘上的实际存档重刷，存过之后回来数字也是新的。
+func _refresh_saves() -> void:
+	if _saves_list == null:
+		return
+	for child in _saves_list.get_children():
+		_saves_list.remove_child(child)
+		child.queue_free()
+	for info in SaveSystem.list_slots():
+		var slot := int(info["slot"])
+		var exists := bool(info["exists"])
+		var text := "%d 号槽" % slot
+		if exists:
+			text += "   $%d · 击杀 %d · 任务 %d" % [
+				int(info["credits"]), int(info["kills"]), int(info["missions"])]
+		else:
+			text += "   空 · 新进度"
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		var btn := _make_button(text)
+		btn.name = "SaveSlot%d" % slot
+		btn.custom_minimum_size = Vector2(0, 58)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_style_secondary(btn)
+		btn.pressed.connect(_on_pick_save.bind(slot))
+		row.add_child(btn)
+		if exists:
+			var del := _make_button("确认删除？" if _pending_delete_slot == slot else "删除")
+			del.name = "SaveDelete%d" % slot
+			del.custom_minimum_size = Vector2(110, 58)
+			_style_secondary(del)
+			del.pressed.connect(_on_delete_save.bind(slot))
+			row.add_child(del)
+		elif SaveSystem.has_backup(slot):
+			var undo := _make_button("恢复")
+			undo.name = "SaveRestore%d" % slot
+			undo.custom_minimum_size = Vector2(96, 58)
+			_style_secondary(undo)
+			undo.pressed.connect(_on_restore_save.bind(slot))
+			row.add_child(undo)
+		_saves_list.add_child(row)
+
+
+## 删除整档（主线存档 + 这一档的等级/军械库/生涯/每日/战役）。
+## 必须点两次：第一下只把按钮改成「确认删除？」，第二下才真删，防手滑。
+## 删的是当前档时内存立刻回到默认，列表重刷就能看到「空 · 新进度」。
+func _on_delete_save(slot: int) -> void:
+	if _joining:
+		return
+	if _pending_delete_slot != slot:
+		_pending_delete_slot = slot
+		_refresh_saves()
+		return
+	_pending_delete_slot = 0
+	if not SaveSystem.delete_slot(slot):
+		return
+	_refresh_saves()
+
+
+## 误删之后用 .bak 把整档盖回来（主线存档 + 这一档的成长数据）。
+func _on_restore_save(slot: int) -> void:
+	if _joining:
+		return
+	if not SaveSystem.restore_slot(slot):
+		return
+	_refresh_saves()
+
+
+## 「继续游戏」不再固定挑最近写过的槽：玩家自己选。
 func _refresh_continue() -> void:
 	if _continue_btn == null:
 		return
-	_continue_btn.disabled = SaveSystem.latest_slot() <= 0
+	_continue_btn.disabled = false
 
 
 ## 单人死斗：单机跑死亡竞赛规则（手枪开局、阵亡爆装、昼夜轮换、空投保底），

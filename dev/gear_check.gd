@@ -189,8 +189,8 @@ func _check_mine_cut() -> void:
 
 
 ## 这 6 件必须在升级树里有对应节点，否则 tree_gate 一律放行、"需解锁"永远看不到。
-## 这里用一份临时 Progression 验证门槛（技能点不够点不动、点过之后 is_unlocked 为真），
-## 不碰真实存档。
+## 这里用一份临时 Progression 验证门槛（钱不够点不动、点过之后 is_unlocked 为真）。
+## 技能点体系已删除：解锁只看 GameState.credits，所以这里直接改钱造门槛。
 func _check_unlock_nodes() -> void:
 	GameState.skip_save_load = true
 	var ids: Array[String] = []
@@ -198,6 +198,7 @@ func _check_unlock_nodes() -> void:
 	ids.append_array(GearDefs.deployable_ids())
 	for item_id in ids:
 		var kind := GameState.gear_kind(item_id)
+		GameState.credits = 0
 		_check("%s 归入装备体系" % item_id, kind != "")
 		var tree := Progression.new()
 		tree.level = Progression.MAX_LEVEL
@@ -207,7 +208,9 @@ func _check_unlock_nodes() -> void:
 			continue
 		var node_id := String(node["id"])
 		_check("%s 门槛说明非空" % item_id, tree.unlock_requirement_text(node_id) != "")
-		_check("%s 无技能点时点不动" % item_id, not tree.can_unlock(node_id))
+		_check("%s 没钱时点不动" % item_id, not tree.can_unlock(node_id))
+		# 后面要按"正常玩家路径"点掉整条前置链，先把钱给足。
+		GameState.credits = 1_000_000
 		# 前置节点按"根 → 叶"顺序点掉（玩家在树里正常要走的路），再验证自己点得动。
 		var chain: Array[String] = []
 		var cursor := String(node.get("needs", ""))
@@ -217,9 +220,7 @@ func _check_unlock_nodes() -> void:
 			cursor = String(tree.node_def(cursor).get("needs", ""))
 			guard += 1
 		for ancestor in chain:
-			tree.points = int(tree.node_def(ancestor).get("cost", 0))
 			_check("%s 前置 %s 可解锁" % [item_id, ancestor], tree.unlock(ancestor))
-		tree.points = int(node.get("cost", 0))
 		_check("%s 条件满足后可解锁" % item_id, tree.unlock(node_id))
 		_check("%s 解锁后可查到" % item_id, tree.is_unlocked(kind, String(node.get("target", ""))))
 

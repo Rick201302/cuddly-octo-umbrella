@@ -10,7 +10,7 @@ const EQUIP_LABELS := ["无", "1 级", "2 级", "3 级"]
 # 截图/测试场景设为 true，跳过存档读写，避免测试反复部署扣款污染真实余额。
 var skip_save_load := false
 var difficulty := 1
-# 敌人派系：bandit 土匪 / irregular 非正规军 / taliban 塔利班。Squad 生成时读取。
+# 敌人派系：bandit 铁锈帮 / irregular 亡命佣兵 / taliban 曜石保安。Squad 生成时读取。
 var faction_id := "irregular"
 var player_loadout := Loadout.new()
 
@@ -125,8 +125,29 @@ const STARTER_AMMO := {
 }
 
 # ---- 物品与配件 ----
-# 物品 id → 数量。消耗品、弹药与购买过的装备都记在这里。
-var inventory: Dictionary = {}
+## 物品 id → 数量。消耗品、弹药与购买过的装备都记在这里。
+## 真正的数据在 _inv（scripts/game/inventory_model.gd）里，这个属性只是给老调用方留的视图：
+## 读出来是模型内部那个 Dictionary 的引用（所以 clear() / 下标写入照样生效），
+## 整体赋值（inventory = {...}）会翻译成模型的 replace_counts()。
+var inventory: Dictionary:
+	get:
+		return _inv.raw_counts()
+	set(value):
+		_inv.replace_counts(value)
+## 本局从战场上捡到的东西：career_begin() 清空，success 结算时自动卖掉，失败时丢掉。
+## 只记可流通的消耗品/弹药/投掷物，配件与买断装备不在此列。
+var _run_loot: Dictionary = {}
+## 本局拾取件数（不分品类，含不可折现的东西）：训练合同「拾取物资」用这个判进度。
+var career_run_loot: int = 0
+## 本局是否真的取到并带走了情报（mission_director 在情报目标完成时置位）。
+var career_run_intel := false
+## 结算过程中别再往账本里记账（结算本身也会动库存）。
+var _run_settling := false
+## 本局从敌人手里捡起、出击配装之外的枪（id 按拾取顺序）。成功撤离按二手价折现，
+## 失败则连同这一局一起丢掉：捡来的枪不能变成永久资产。
+var _run_weapons: Array[String] = []
+## 出击那一刻的配装快照：结算/中止后还原，捡枪只影响这一局。
+var _run_loadout_backup: Dictionary = {}
 ## 本局任务道具（C4 / 侦察相机 / 情报箱）：只能局内拾取，和常驻库存完全分开。
 var mission_items: Dictionary = {}
 # 武器 id → {槽位: 配件 id}。缺失的槽位就是原厂状态。
@@ -159,15 +180,21 @@ var rig_id: String:
 
 # 开局每把枪装一个瞄具，避免配置界面里全是空槽。
 # 基础三把枪一律机瞄：瞄具要解锁 + 买断，开局不能白送（新档从机瞄起步）。
+## 开局配装里的瞄具：全部是机瞄。任何红点/倍镜都要玩家自己买断后到配装里装，
+## 枪不再自带光学镜（只有缴获特殊武器的固定配置例外，见 WeaponDefs.SPECIAL_ATTACHMENTS）。
 const DEFAULT_OPTICS := {
 	"ar15": "iron_ar",
-	"hk416": "reddot_micro",
+	"hk416": "iron_ar",
 	"smg": "iron_ar",
-	"m4s90": "iron_ar",
-	"dmr": "scope4x",
-	"m110": "scope4x",
-	"rpk": "reddot_tube",
-	"fal": "reddot_tube",
+	"m4s90": "iron_ak",
+	"dmr": "iron_ar",
+	"m110": "iron_ar",
+	"mcx": "iron_ar",
+	"rpk": "iron_ak",
+	"fal": "iron_ar",
+	"ak47": "iron_ak", "ak74m": "iron_ak", "ak12": "iron_ak",
+	"qbz95": "iron_ar", "qjb95": "iron_ar", "qbz191": "iron_ar", "qbz192": "iron_ar",
+	"qbu191": "iron_ar", "vector": "iron_ar", "ump45": "iron_ar",
 	"pistol": "iron_pistol", "p320": "iron_pistol", "deagle": "iron_pistol",
 }
 ## 开局送的通用配件。扩容弹匣是升级树节点（mag_extended）的目标，不能白送。
@@ -176,9 +203,14 @@ const STARTER_ATTACHMENTS := ["flash_hider", "vertical", "heavy"]
 const WEAPON_IDS := [
 	"ar15", "hk416", "akm", "ak74", "scar_l", "g36c", "dmr", "svd", "m110",
 	"m24", "m249", "rpk", "fal", "spas12", "m40a5",
-	# 缴获限定的特殊武器：只能从塔利班/黑杰克小队身上捡，不进商店与配装界面。
-	"hk416x", "dmrx", "ump45x",
-	"smg", "mp7", "ump45", "m4s90",
+	# 2026-12-12 新增：AK 家族、95/191 家族、Vector、量产 UMP45。
+	"ak47", "ak74m", "ak12",
+	"qbz95", "qjb95", "qbz191", "qbz192", "qbu191", "mcx",
+	"vector", "ump45",
+	# 缴获限定的特殊武器：只能从塔利班/暗影小队身上捡，不进商店与配装界面。
+	# ash12 只从终局 Boss 身上掉，二周目继承。
+	"hk416x", "dmrx", "ump45x", "ash12",
+	"smg", "mp7", "m4s90",
 	"pistol", "glock17", "m1911", "p320", "deagle",
 ]
 
@@ -220,10 +252,50 @@ var credits := 18000
 const ProgressionScript := preload("res://scripts/game/progression.gd")
 const DailyTasksScript := preload("res://scripts/game/daily_tasks.gd")
 const CampaignScript := preload("res://scripts/game/campaign.gd")
+const CareerStateScript := preload("res://scripts/game/career_state.gd")
+const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
+const StoryItemsScript := preload("res://scripts/game/story_items.gd")
+const GearDamageScript := preload("res://scripts/game/gear_damage.gd")
+const InsuranceScript := preload("res://scripts/game/insurance.gd")
+const MedicalCareScript := preload("res://scripts/game/medical_care.gd")
+const InventoryModelScript := preload("res://scripts/game/inventory_model.gd")
+const ShopLedgerScript := preload("res://scripts/game/shop_ledger.gd")
 var profile = ProgressionScript.new()
 var daily = DailyTasksScript.new()
 ## 战役进度：4 章顺序解锁、固定配装、全通一次性奖励。
 var campaign = CampaignScript.new()
+## 库存模型实例：计数、损坏档位、容量口径与序列化都在里面，这里只留薄封装。
+var _inv = InventoryModelScript.new()
+## 从敌人身上捡到的医疗品按损坏档分开记账：{tier: {item_id: 件数}}。
+## 出发前买的都是完好品，只有掉落带词条；用的时候先消耗最破的一档。
+## 同样是模型的视图：模型保证每个 id 的 sum(tiers[*][id]) <= count(id)，
+## 所以不会再出现「件数 1、残破 2」这种幻影残破件。
+var _damaged_counts: Dictionary:
+	get:
+		return _inv.raw_tiers()
+	set(value):
+		_inv.replace_tiers(value)
+## 生涯：合同序号、种子、情报、结局、押金与责任账单周期。
+var career = CareerStateScript.new()
+## 本局接的合同（开局时由 GameState.career_begin 写入，结算后读它）。
+var career_contract: Dictionary = {}
+## 终局收场方式（"escape"/"intel"/"kill"）：终局战的选择面板写入，
+## 结算时交给 CareerContracts.ending_for 定结局；普通合同恒为空串。
+var career_final_resolution := ""
+## 二周目开局现金：钱不继承，但公司先垫一笔，够第一单的整备费与押金。
+const NG_START_CASH := 3000
+## 本局押金与整备费：出击时按配装写入，结算时据此退押金 / 算佣金。
+var career_deposit := 0
+## 押金是否真的从现金扣过：自检 / 中途退出这类没经过部署台的情况不该凭空退款。
+var career_deposit_paid := false
+var career_setup_fee := 0
+## 本局买的保单（最多两张）。部署前在 INS 里选，随整备费一起扣。
+var insurance_ids: Array[String] = []
+## 本局已收保费与受保物品估值：结算理赔时只认出击那一刻的数，不按残局重算。
+var career_insurance_premium := 0
+var career_gear_value := 0
+## 带伤回基地：本局新添的战伤（capture 时记下来，结算时据此算医疗险报销）。
+var career_new_injuries: Array = []
 var economy_enabled := true
 # 部署台当前选的武器 id（按 主武器1/主武器2/手枪 顺序，跳过"无"）。
 # 部署费要按武器收费，但真正的枪在点部署时才装到玩家身上，所以选择先记在这里。
@@ -258,6 +330,13 @@ const MEDICAL_IDS := [
 	"medkit", "bandage", "hemostatic", "tourniquet", "bloodbag",
 	"splint", "painkiller", "morphine", "adrenaline", "energy_drink",
 	"defibrillator",
+]
+## 医疗采购清单 = 能吃的药 + 医疗装备。MEDICAL_IDS 只放"能当药吃"的条目，
+## 便携监护仪这类装备不参与用药/自动用药，只出现在商城与采购列表里。
+const MEDICAL_SHOP_IDS := [
+	"medkit", "bandage", "hemostatic", "tourniquet", "bloodbag",
+	"splint", "painkiller", "morphine", "adrenaline", "energy_drink",
+	"defibrillator", "vital_monitor",
 ]
 ## 部署台选择的携带数量，和投掷物一样是"这一趟带几件"，部署时覆盖库存而不是累加。
 ## 开局只有绷带：急救包、止血粉、夹板这些要先解锁再买断（见下面的军械库）。
@@ -316,14 +395,19 @@ func career_stat(key: String) -> float:
 func career_stat_int(key: String) -> int:
 	return int(career_stats.get(key, 0))
 
-## 特殊武器保底：每累计 100 个塔利班/黑杰克击杀掷一次对应掉率，
+## 特殊武器保底：每累计 100 个塔利班/暗影击杀掷一次对应掉率，
 ## 命中就写 special_drop_pending，下一局开局在地图上刷一把。
 const SPECIAL_DROP_CHANCE := {"taliban": 0.01, "blackfox": 0.05}
 const SPECIAL_DROP_EVERY := 100
 var special_kill_progress: Dictionary = {"taliban": 0, "blackfox": 0}
 var special_drop_pending := false
 
-const ARMORY_PATH := "user://armory.cfg"
+const ProgressStoreScript := preload("res://scripts/game/progress_store.gd")
+
+
+## 军械库按存档槽分开：换槽就是另一套买断与战绩。
+func _armory_path() -> String:
+	return ProgressStoreScript.path_for("armory")
 
 # 本局统计。mission_reward 记录已经实时入账的击杀奖励，结算时不再重复加钱。
 var kills := 0
@@ -371,6 +455,12 @@ const KILL_REWARD := {
 	"grenadier": 140,
 	"heavy": 180,
 	"commander": 350,
+	# 扩展兵种：按威胁度落在现有档位之间（缺省值是 100）。
+	"shotgunner": 130,
+	"scout": 120,
+	"sapper": 150,
+	"assassin": 240,
+	"juggernaut": 300,
 }
 
 ## 部署费：插板价格取自 Items.PLATES，头盔仍按 0~3 级。
@@ -383,8 +473,10 @@ const HELMET_DEPLOY_COST := [0, 800, 1600, 2800]
 ## 运行时项（体积雾、SSR、敌人可见距离）立即生效。
 ## 存在 user://settings.cfg 的 [video] 段，与暂停菜单的按键绑定各占一段，互不影响。
 const QUALITY_LABELS := ["性能", "均衡", "高", "极高"]
-## 默认最低画质：本机 6G 显存在极高档会因 SDFGI 级联纹理分配失败直接崩溃。
-var quality_level := 0
+## 默认高档细节（render scale 1.0、室内灯投影、敌人 140 米可见），
+## 但不给 SDFGI：本机 6G 显存在极高档会因 SDFGI 级联纹理分配失败直接崩溃，
+## 所以 gi_mode 默认停在 0，玩家想要间接光可在设置里单独打开。
+var quality_level := 2
 
 ## 大厅背景：true = 实时实景（菜单后面真跑一局），false = 原来的 2D 矢量场景。
 ## 存在 user://settings.cfg 的 [video] lobby_live_bg；关掉实景能省下菜单期的显卡占用。
@@ -424,9 +516,9 @@ var fps_cap_index := 4
 var ui_scale_index := 2
 
 
-var shadow_quality := 0
+var shadow_quality := 2
 var gi_mode := 0
-var fog_quality := 0
+var fog_quality := 1
 var aa_mode := 1
 ## 光线追踪模式（GPU 光线步进）：SDFGI 漫反射光线 + SSIL + 高步进 SSR。
 ## 说明：Godot 4.7 的 Forward+ 场景渲染器没有硬件 RT 核心（DXR/VK_KHR_ray_tracing）接入，
@@ -435,8 +527,9 @@ var aa_mode := 1
 ## 属于软件光追路线，不是 RT 核心。打开后 GI/反射质量拉满，开销也最大。
 var rt_mode := false
 ## GPU 加速总开关：关掉后停用 SDFGI / SSIL / 体积雾 / SSR 这些 GPU 重负载效果，
-## 只保留 SSAO + 泛光。显卡型号和驱动信息由 GpuBoot 在启动时探测并写在这里。
-var gpu_accel := false
+## 只保留 SSAO + 泛光。体积雾与 SSR 都挂在这个开关下，关掉等于把画面压回扁平。
+## 显卡型号和驱动信息由 GpuBoot 在启动时探测并写在这里。
+var gpu_accel := true
 
 ## 显卡选择：-1 自动（系统默认），>=0 对应 Vulkan/Godot 枚举到的设备序号，
 ## 通过命令行 --gpu-index N 在下次启动生效（笔记本双显卡时用来强制独显）。
@@ -463,7 +556,14 @@ const PLAYER_NAME_DEFAULT := "指挥官"
 var player_name := PLAYER_NAME_DEFAULT
 
 
+## 全局界面字体：霞鹜文楷 Screen（OFL 1.1），比引擎默认的 Open Sans 圆、像人写的。
+## 走 ThemeDB.fallback_font 而不是 project.godot 的 gui/theme/custom_font：
+## 那个文件有多人同时在改，且运行时设置能覆盖启动阶段已建的控件。
+const UI_FONT_PATH := "res://assets/fonts/LXGWWenKaiScreen.ttf"
+
+
 func _ready() -> void:
+	_apply_ui_font()
 	_load_armory()
 	_grant_starting_kit()
 	_ensure_ammo_stock()
@@ -478,6 +578,66 @@ func _ready() -> void:
 	profile.load_from_disk()
 	daily.load_or_roll()
 	campaign.load_from_disk()
+	career.load_from_disk()
+
+
+## 字体缺失时静默退回引擎默认，不能因此让启动失败。
+func _apply_ui_font() -> void:
+	if not ResourceLoader.exists(UI_FONT_PATH):
+		push_warning("界面字体缺失：" + UI_FONT_PATH)
+		return
+	var f := load(UI_FONT_PATH) as Font
+	if f == null:
+		return
+	ThemeDB.fallback_font = f
+
+
+## 换存档槽后把按槽保存的成长数据整套重读一遍。
+## 不重读的话，在大厅和部署台看到的还是上一档的等级、买断与生涯进度。
+func reload_progress_for_slot() -> void:
+	profile.load_from_disk()
+	daily.load_or_roll()
+	campaign.load_from_disk()
+	career.load_from_disk()
+	_load_armory()
+	_load_devices()
+
+
+## 删掉一档之后回到全新档：钱、等级、生涯、军械库、设备、本局临时状态全部清空。
+## 调用前存档文件必须已经删掉，否则 load 会把旧值读回来。
+## 这里不调 career_abort()：它会顺手 save()，把刚删掉的 career 文件又写回去。
+func reset_slot_defaults() -> void:
+	career_contract = {}
+	career_deposit = 0
+	career_deposit_paid = false
+	career_setup_fee = 0
+	insurance_clear()
+	_run_loot.clear()
+	_run_weapons.clear()
+	_run_settling = false
+	career_resuming = false
+	career_pending = false
+	career_auto_deploy = false
+	continue_auto_deploy = false
+	credits = 18000
+	kills = 0
+	mission_reward = 0
+	inventory = {}
+	_damaged_counts = {}
+	deployed_weapon_ids.clear()
+	deployed_slot_keys.clear()
+	profile = ProgressionScript.new()
+	daily = DailyTasksScript.new()
+	campaign = CampaignScript.new()
+	career = CareerStateScript.new()
+	reload_progress_for_slot()
+	# 把默认值落盘：这一档从此是一份干净的新进度，不再是"空槽"。
+	profile.save()
+	daily.save()
+	campaign.save()
+	career.save()
+	_save_armory()
+	_save_devices()
 
 
 ## 画质档位：读 user://settings.cfg 的 [video] quality。测试场景可跳读写。
@@ -500,7 +660,29 @@ func load_quality() -> void:
 			cfg.set_value("video", "rt", false)
 			cfg.set_value("video", "safe_defaults_v1", true)
 			cfg.save("user://settings.cfg")
-		quality_level = clampi(int(cfg.get_value("video", "quality", 0)), 0, 3)
+		# 第二次迁移：v1 那套把一切压到最省，画面发平（无太阳阴影、无体积雾、无抗锯齿，
+		# 渲染分辨率只有 0.67 倍）。这里只升级"玩家没动过"的 v1 存档——逐个字段比对
+		# v1 写进去的指纹，任何一项不同就当作玩家自己调过，绝不覆盖他的选择。
+		# 升级后的组合是"视觉优先"：高档细节 + 4 级联太阳阴影 + TAA + 薄雾，
+		# 仍然不开 SDFGI 与光追，显存风险和 v1 一样。
+		var untouched_v1 := not bool(cfg.get_value("video", "safe_defaults_v2", false)) \
+				and int(cfg.get_value("video", "quality", -1)) == 0 \
+				and int(cfg.get_value("video", "shadow", -1)) == 0 \
+				and int(cfg.get_value("video", "gi", -1)) == 0 \
+				and int(cfg.get_value("video", "fog", -1)) == 0 \
+				and int(cfg.get_value("video", "aa", -1)) == 0 \
+				and not bool(cfg.get_value("video", "gpu_accel", true)) \
+				and not bool(cfg.get_value("video", "rt", true))
+		if untouched_v1:
+			cfg.set_value("video", "quality", 2)
+			cfg.set_value("video", "shadow", 2)
+			cfg.set_value("video", "gi", 0)
+			cfg.set_value("video", "fog", 1)
+			cfg.set_value("video", "aa", 1)
+			cfg.set_value("video", "gpu_accel", true)
+			cfg.set_value("video", "safe_defaults_v2", true)
+			cfg.save("user://settings.cfg")
+		quality_level = clampi(int(cfg.get_value("video", "quality", 2)), 0, 3)
 		vsync_enabled = bool(cfg.get_value("video", "vsync", false))
 		mouse_sens_mult = clampf(float(cfg.get_value("input", "sensitivity", 1.0)), 0.4, 2.5)
 		fov_setting = clampf(float(cfg.get_value("video", "fov", 80.0)), 70.0, 100.0)
@@ -518,7 +700,7 @@ func load_quality() -> void:
 				RESOLUTION_SIZES.size() - 1)
 		rt_mode = bool(cfg.get_value("video", "rt", false))
 		lobby_live_bg = bool(cfg.get_value("video", "lobby_live_bg", true))
-		gpu_accel = bool(cfg.get_value("video", "gpu_accel", false))
+		gpu_accel = bool(cfg.get_value("video", "gpu_accel", true))
 		gpu_index = clampi(int(cfg.get_value("video", "gpu_index", -1)), -1, 15)
 		preload_enabled = bool(cfg.get_value("video", "preload", true))
 
@@ -951,7 +1133,7 @@ func spend(cost: int) -> bool:
 	if not can_afford(cost):
 		return false
 	# 无限资金模式（PVP/死亡竞赛/训练场）只解锁不扣真实余额，
-	# 否则 HUD 显示 ¥∞ 但账户在后台被扣空。
+	# 否则 HUD 显示 $∞ 但账户在后台被扣空。
 	if economy_enabled and not infinite_funds:
 		credits -= cost
 	return true
@@ -1019,6 +1201,8 @@ func reset_deathmatch_loadout() -> void:
 	dm_nvg_unlocked = false
 	dm_thermal_unlocked = false
 	inventory.clear()
+	# 档位也要清：死斗塞进来的残破件记录若跨局留着，下次生涯买来的完好品会被当成残破件。
+	_damaged_counts.clear()
 	attachments_by_weapon.clear()
 	equipped_attachments.clear()
 	carried_optics.clear()
@@ -1216,19 +1400,17 @@ func campaign_loadout_ids() -> Array[String]:
 	return out
 
 
-## 章节通关：记录进度，四章全通时把一次性奖励直接加到技能点与资金。
+## 章节通关：记录进度，四章全通时把一次性奖励加到资金。
+## 技能点已删除，奖励全部折算进美金（见 Campaign.REWARD_CREDITS）。
 ## 返回 Campaign.complete_active() 的结果，main 用它决定 HUD 文案。
 func complete_campaign_chapter() -> Dictionary:
 	var res := campaign.complete_active()
 	if res.is_empty():
 		return {}
-	var points := int(res.get("points", 0))
 	var money := int(res.get("credits", 0))
-	if points > 0:
-		profile.points += points
 	if money > 0:
 		credits += money
-	if points > 0 or money > 0:
+	if money > 0:
 		profile.save()
 	return res
 
@@ -1236,6 +1418,613 @@ func complete_campaign_chapter() -> Dictionary:
 func abort_campaign_chapter() -> void:
 	if campaign != null and campaign.run_active:
 		campaign.end_run()
+
+
+# ================================================================ 生涯合同
+
+## 大厅接下合同 → 场景这边认领。存在 GameState 上是因为换场景会把大厅的节点销毁，
+## 合同参数（地图/时段/人数）必须在 _ready 建图之前就位。
+var career_pending := false
+## 基地接下合同后直接进关：跳过部署台，配装用军火库那份。
+## 由 MAIL 接单时置 true，部署台读到就自动出击并清掉，避免下一局被误跳。
+var career_auto_deploy := false
+## 大厅「继续游戏」选完槽后直接进关：跳过配置台，用存档里的配装。
+## 由 _on_pick_save 置 true，部署台读到就自动出击并清掉。
+var continue_auto_deploy := false
+## 「继续游戏」恢复的是上次没打完的那一单：钱/押金上次已经扣过，这一局不能再收一次。
+## 由 career_resume() 置 true，main._on_deployed 读到就不再走收费块。
+var career_resuming := false
+
+
+## 接单：把合同里的地图与时段写进本局设置，等部署完成再正式生效（career_begin）。
+## 返回 false 表示当前不该接（训练场、联机房间）。
+func career_plan(contract: Dictionary) -> bool:
+	if contract.is_empty():
+		return false
+	# 生涯已经走完（出结局或 60 张全完成）就不再受理，哪怕调用方手里还攥着旧合同。
+	if career.is_finished():
+		return false
+	if training_range or Net.online():
+		return false
+	var scene: Dictionary = CareerContractsScript.scene_of(contract)
+	map_id = String(scene.get("map_id", map_id))
+	map_size = String(scene.get("map_size", map_size))
+	night_mode = bool(scene.get("night", night_mode))
+	career_contract = contract.duplicate(true)
+	career_pending = true
+	# 生涯合同按目标打，不走「杀光即赢」的清剿规则：开局就把任务行动打开，
+	# 局内再由 main.gd 按合同 kind 钉死目标顺序（见 _request_mission_begin）。
+	mission_op = true
+	# 斩首合同（第 10 张）与终局（第 60 张）：强制 Boss 派系，否则打的是普通指挥官，剧情对不上。
+	# 终局换 shadow_final 全阵容（Boss + 指挥官 + 重型 + 狙击 + 步枪 + 医疗兵）。
+	if String(career_contract.get("kind", "")) == "boss":
+		if int(career_contract.get("slot", 0)) >= CareerContractsScript.CONTRACT_TOTAL:
+			faction_id = "shadow_final"
+		else:
+			faction_id = "boss_squad"
+		boss_wars = true
+	elif faction_id == "boss_squad":
+		# 上一单留下的 Boss 战开关不能漏到普通合同里。
+		faction_id = "irregular"
+		boss_wars = false
+	return true
+
+
+## 出战前领合同：把「下一张」写进本局，并按当前配装估一份整备费与押金。
+## setup_fee 由部署台传真实值；不传就按已选武器估价，保证 headless 自检也能跑通。
+func career_begin(setup_fee := -1) -> Dictionary:
+	# 新接的单不是"继续上一单"：收费要照常走。
+	career_resuming = false
+	# 射击场/死斗留下的佩戴记录不能带进生涯：不该拥有的设备当场摘掉。
+	sanitize_equipped_device()
+	# 上一局的拾取账本不跨局：这一局捡到的才算这一局的战利品。
+	_run_loot.clear()
+	_run_weapons.clear()
+	_run_loadout_backup = {
+		"ids": deployed_weapon_ids.duplicate(),
+		"keys": deployed_slot_keys.duplicate(),
+	}
+	career_run_loot = 0
+	career_run_intel = false
+	career_deposit_paid = false
+	_run_settling = false
+	# 大厅已经 career_plan() 过就沿用那张合同，避免「大厅看到第 5 张、局内打第 6 张」。
+	var planned := career_contract.duplicate(true)
+	career.ensure_seed()
+	var contract := planned if not planned.is_empty() else career.peek_contract()
+	career_contract = contract
+	career_pending = false
+	career_auto_deploy = false
+	# 部署台可能把「任务行动」关掉了：生涯合同必须有目标与撤离点，这里再兜一次。
+	mission_op = true
+	career_setup_fee = setup_fee if setup_fee >= 0 else _estimate_setup_fee()
+	# 训练合同一律零成本：部署台可能已经按估价算过，这里再钉死一次。
+	if career_training_planned():
+		career_setup_fee = 0
+	career_deposit = int(round(float(career_setup_fee) * CareerStateScript.deposit_rate(int(profile.level))))
+	career.deposit = career_deposit
+	# 保费与受保估值在出击那一刻锁死：局内再改配装不该影响理赔。
+	career_gear_value = _estimate_gear_value()
+	career_insurance_premium = insurance_premium()
+	# 出击快照：关掉游戏后还能从这一单继续，而不是掉回清剿。
+	career.run_contract = career_contract.duplicate(true)
+	career.run_setup_fee = career_setup_fee
+	career.run_deposit = career_deposit
+	career.run_deposit_paid = career_deposit_paid
+	career.run_insurance_ids = insurance_ids.duplicate()
+	career.run_insurance_premium = career_insurance_premium
+	career.run_gear_value = career_gear_value
+	career.run_weapon_ids = deployed_weapon_ids.duplicate()
+	career.run_slot_keys = deployed_slot_keys.duplicate()
+	career.save()
+	return contract
+
+
+## 大厅展示用：按当前配装估这一单的成本与报酬。只读，不改任何状态，
+## 真正扣钱在 career_begin()（部署完成那一刻）。
+func career_preview(contract: Dictionary) -> Dictionary:
+	var fee := _estimate_setup_fee()
+	var rating := String(contract.get("rating", "D"))
+	var pay: int = CareerContractsScript.settle_pay(fee, rating) if bool(contract.get("random", true)) else int(contract.get("pay", 0))
+	if int(contract.get("slot", 0)) <= CareerContractsScript.TRAINING_COUNT:
+		pay = 0
+	return {
+		"setup_fee": fee,
+		"deposit": int(round(float(fee) * CareerStateScript.deposit_rate(int(profile.level)))),
+		"pay": pay,
+		"xp": int(contract.get("xp", 0)),
+	}
+
+
+## 没走部署台时（自检 / 命令行 / 大厅预览）的整备费：与真正扣款的 deployment_cost()
+## 同一套算法，避免“预览一个价、出击另一个价”。
+func _estimate_setup_fee() -> int:
+	return deployment_cost()
+
+
+# ---- INS 保险 ----
+
+## 幕一收尾（第 10 张主线合同完成）之后才解锁。
+func insurance_unlocked() -> bool:
+	return int(career.completed) >= InsuranceScript.UNLOCK_AFTER
+
+
+## 本局受保的物资估值：自带的弹药 / 医疗 / 投掷物，不含租来的枪本体。
+func _estimate_gear_value() -> int:
+	var total := 0
+	for raw_key in ammo_per_slot:
+		var cfg := slot_ammo_config(String(raw_key))
+		var magazines := int(cfg.get("magazines", 5))
+		var loose := int(cfg.get("loose", 0))
+		total += magazines * AMMO_DEPLOY_PRICE
+		total += int(ceil(float(loose) / 30.0)) * AMMO_DEPLOY_PRICE
+	for raw_id in MEDICAL_IDS:
+		total += int(deployed_medical.get(String(raw_id), 0)) * medical_price_of(String(raw_id))
+	for raw_id in THROWABLE_IDS:
+		total += int(deployed_throwables.get(String(raw_id), 0)) * throwable_price_of(String(raw_id))
+	return maxi(total, 0)
+
+
+## 保单报价的计价基准：押金、受保物资、预计佣金。
+func _insurance_basis() -> Dictionary:
+	var fee := career_setup_fee if career_setup_fee > 0 else _estimate_setup_fee()
+	var deposit := career_deposit if career_deposit > 0 else int(round(
+		float(fee) * CareerStateScript.deposit_rate(int(profile.level))))
+	var contract := career_contract if not career_contract.is_empty() else career.peek_contract()
+	var rating := String(contract.get("rating", "D"))
+	var pay: int = CareerContractsScript.settle_pay(fee, rating) if bool(contract.get("random", true)) else int(contract.get("pay", 0))
+	if int(contract.get("slot", 0)) <= CareerContractsScript.TRAINING_COUNT:
+		pay = 0
+	return {"deposit": deposit, "gear_value": _estimate_gear_value(), "pay": pay}
+
+
+## 四张保单当前报价：items 里每条都带 premium 与是否已选。
+func insurance_quote() -> Dictionary:
+	var basis := _insurance_basis()
+	var streak := int(career.insurance_streak)
+	var items: Array = []
+	var total := 0
+	for raw in InsuranceScript.POLICIES:
+		var id := String(raw.get("id", ""))
+		var amount := InsuranceScript.premium(id, int(basis["deposit"]),
+			int(basis["gear_value"]), int(basis["pay"]), streak)
+		var selected := insurance_ids.has(id)
+		items.append({
+			"id": id, "name": String(raw.get("name", id)),
+			"detail": String(raw.get("detail", "")),
+			"premium": amount, "selected": selected,
+		})
+		if selected:
+			total += amount
+	return {
+		"items": items, "total": total, "unlocked": insurance_unlocked(),
+		"max": InsuranceScript.MAX_PER_RUN, "streak": streak,
+		"streak_mult": InsuranceScript.streak_mult(streak), "basis": basis,
+	}
+
+
+## 训练第 3 张：公司配发三卷便携铁丝网（单种上限正好 3 件）。
+## 不配发的话闸门会按「带 0 件」直接放行，第 3 张刚进去就算完成。
+func career_training_grant_kit() -> void:
+	if not career_training_safe():
+		return
+	if int(career_contract.get("slot", 0)) != 3:
+		return
+	carried_deployables.clear()
+	carried_deployables.append("wire_obstacle")
+	carry_deployables = true
+	equipped_deployable = "wire_obstacle"
+	sync_carried_gear()
+
+
+## 本局已选保单的保费合计。
+func insurance_premium() -> int:
+	if insurance_ids.is_empty():
+		return 0
+	return int(insurance_quote().get("total", 0))
+
+
+## 部署实际要付的钱：整备费 + 保费。部署台显示与扣款都走这里。
+func deploy_total_cost() -> int:
+	return deployment_cost() + insurance_premium()
+
+
+## 选 / 取消一张保单。返回 false = 没解锁、超上限或未知 id。
+func insurance_toggle(id: String) -> bool:
+	if not InsuranceScript.has(id) or not insurance_unlocked():
+		return false
+	if insurance_ids.has(id):
+		insurance_ids.erase(id)
+		return true
+	if insurance_ids.size() >= InsuranceScript.MAX_PER_RUN:
+		return false
+	insurance_ids.append(id)
+	return true
+
+
+func insurance_clear() -> void:
+	insurance_ids.clear()
+	career_insurance_premium = 0
+	career_gear_value = 0
+
+
+func career_active() -> bool:
+	return not career_contract.is_empty()
+
+
+## 训练合同（1–4）正在准备或进行中：训练不收费、不扣押金，部署物由公司配发。
+## career_pending 与 career_active 都算，部署台算钱和局内发装备共用这一条。
+func career_training_planned() -> bool:
+	return not career_contract.is_empty() \
+		and String(career_contract.get("kind", "")) == "training"
+
+
+## 上次退游戏时那一单还没结算：清剿存档里没有生涯信息，只能靠这份快照续上。
+func career_has_live_run() -> bool:
+	return career.has_active_run()
+
+
+## 恢复快照里的那一单：地图、合同、押金、保险、带出去的枪全部还原。
+## 押金与整备费在出击那一刻已经扣过，这里只还原状态，不碰钱。
+func career_resume() -> bool:
+	if not career_active() and not career.has_active_run():
+		return false
+	if training_range or Net.online():
+		return false
+	var contract: Dictionary = career.run_contract.duplicate(true)
+	if contract.is_empty():
+		return false
+	var scene: Dictionary = CareerContractsScript.scene_of(contract)
+	map_id = String(scene.get("map_id", map_id))
+	map_size = String(scene.get("map_size", map_size))
+	night_mode = bool(scene.get("night", night_mode))
+	career_contract = contract
+	career_setup_fee = career.run_setup_fee
+	career_deposit = career.run_deposit
+	career_deposit_paid = career.run_deposit_paid
+	insurance_ids.clear()
+	for policy in career.run_insurance_ids:
+		insurance_ids.append(String(policy))
+	career_insurance_premium = career.run_insurance_premium
+	career_gear_value = career.run_gear_value
+	deployed_weapon_ids.clear()
+	for wid in career.run_weapon_ids:
+		deployed_weapon_ids.append(String(wid))
+	deployed_slot_keys.clear()
+	for key in career.run_slot_keys:
+		deployed_slot_keys.append(String(key))
+	_run_loadout_backup = {
+		"ids": deployed_weapon_ids.duplicate(),
+		"keys": deployed_slot_keys.duplicate(),
+	}
+	_run_loot.clear()
+	_run_weapons.clear()
+	career_run_loot = 0
+	career_run_intel = false
+	_run_settling = false
+	career_pending = false
+	career_auto_deploy = false
+	career_resuming = true
+	mission_op = true
+	# 续打同样要摘掉不归你的设备：快照不记佩戴记录，字段可能还停在射击场那件。
+	sanitize_equipped_device()
+	# 续打也要按 slot 分派系，否则第 60 张中途退出再继续会掉回普通 Boss 小队。
+	if String(career_contract.get("kind", "")) == "boss":
+		if int(career_contract.get("slot", 0)) >= CareerContractsScript.CONTRACT_TOTAL:
+			faction_id = "shadow_final"
+		else:
+			faction_id = "boss_squad"
+		boss_wars = true
+	elif faction_id == "boss_squad":
+		faction_id = "irregular"
+		boss_wars = false
+	return true
+
+
+## 训练合同（前 4 张）局内免伤：中弹有反馈但不掉血、不进倒地。
+## 只免「战斗伤害」，不免疫越界判叛徒这类规则惩罚（player.take_damage 的 ignore_invincible）。
+func career_training_safe() -> bool:
+	if not career_active():
+		return false
+	return String(career_contract.get("kind", "")) == "training"
+
+
+## 合同结算，唯一入口：钱、经验、情报、押金、责任账单、结局全在这里算。
+## 成功：押金全退 + 佣金 + 经验；失败：押金没收 + 记一笔责任扣款（下次周结算划走）。
+func career_settle(cleared: bool, setup_fee := -1, rating := "") -> Dictionary:
+	var contract := career_contract.duplicate(true)
+	if contract.is_empty():
+		return {}
+	_run_settling = true
+	var fee := setup_fee if setup_fee >= 0 else career_setup_fee
+	if rating == "":
+		rating = String(contract.get("rating", "D"))
+	var out := {
+		"slot": int(contract.get("slot", 0)),
+		"title": String(contract.get("title", "")),
+		"cleared": cleared,
+		"rating": rating,
+		"mult": CareerContractsScript.rating_mult(rating),
+		"setup_fee": fee,
+		"pay": 0, "xp": 0, "deposit": career_deposit, "deposit_back": 0,
+		"liability": 0, "bill_settled": 0, "intel": 0, "ending": "",
+		"insurance_paid": career_insurance_premium, "insurance_claim": 0,
+		"insurance": [], "loot_sold": 0, "weapons_sold": 0, "weapons": [],
+		"story_found": career.story_found.size(),
+		"injuries": [], "medical_cover": 0,
+	}
+	if cleared:
+		var pay: int = CareerContractsScript.settle_pay(fee, rating) if bool(contract.get("random", true)) else int(contract.get("pay", 0))
+		# 训练合同照旧给经验、不给钱：教程期不该有现金流。
+		if int(contract.get("slot", 0)) <= CareerContractsScript.TRAINING_COUNT:
+			pay = 0
+		var xp := int(contract.get("xp", 0))
+		earn(pay)
+		profile.add_xp(xp)
+		out["pay"] = pay
+		out["xp"] = xp
+		# 带回来的战利品与缴获的枪当场变现，钱和佣金一起进账。
+		out["loot_sold"] = _auto_sell_run_loot()
+		out["weapons"] = _run_weapons.duplicate()
+		out["weapons_sold"] = _sell_run_weapons()
+		# 押金出击时已经实扣，成功原额退回；没扣过的（自检 / 直调）不凭空发钱。
+		if career_deposit_paid:
+			earn(career_deposit)
+			out["deposit_back"] = career_deposit
+		# 医疗险：只赔这一局新添的伤，老伤已经不赔了。
+		if insurance_ids.has("medical") and not career_new_injuries.is_empty():
+			var med_claim := InsuranceScript.claim("medical", MedicalCareScript.quote(career_new_injuries))
+			if med_claim > 0:
+				career.medical_cover += med_claim
+				out["insurance"].append({"id": "medical",
+					"name": InsuranceScript.policy_name("medical"), "amount": med_claim})
+		career.note_contract_done(contract, true, false, career_run_intel)
+		out["intel"] = career.intel_found
+		# 活着回来：保费不退，但下一局开始享受无理赔折扣。
+		career.insurance_streak += 1
+	else:
+		# 没带回来：本局捡到的战利品与缴获的枪一并丢失，配装还原成出击那套。
+		_discard_run_loot()
+		_discard_run_weapons()
+		# 训练合同零死亡，正常打不到这里；防御性处理成不罚。
+		if int(contract.get("slot", 0)) > CareerContractsScript.TRAINING_COUNT:
+			if insurance_ids.has("liability"):
+				# 责任险：这次追责免掉，不改账单。
+				out["insurance"].append({"id": "liability",
+					"name": InsuranceScript.policy_name("liability"), "amount": 0})
+			else:
+				out["liability"] = career.late_liability_amount(career_deposit, int(profile.level))
+				career.bill_owed += int(out["liability"])
+		# 合同违约险：这次失败不计次数，同一张合同免费重打。
+		var free_retry := insurance_ids.has("contract")
+		career.note_contract_done(contract, false, free_retry)
+		if free_retry:
+			out["insurance"].append({"id": "contract",
+				"name": InsuranceScript.policy_name("contract"), "amount": 0})
+		# 现金理赔：押金按七成、装备按六成（单局上限 $3,000）。
+		# 押金险只赔真的扣过的那笔：没走过 career_charge_deposit() 不能凭空赔。
+		var claim := 0
+		if insurance_ids.has("deposit") and career_deposit_paid:
+			var deposit_claim := InsuranceScript.claim("deposit", career_deposit)
+			if deposit_claim > 0:
+				out["insurance"].append({"id": "deposit",
+					"name": InsuranceScript.policy_name("deposit"), "amount": deposit_claim})
+				claim += deposit_claim
+		if insurance_ids.has("gear"):
+			var gear_claim := InsuranceScript.claim("gear", career_gear_value)
+			if gear_claim > 0:
+				out["insurance"].append({"id": "gear",
+					"name": InsuranceScript.policy_name("gear"), "amount": gear_claim})
+				claim += gear_claim
+		if claim > 0:
+			earn(claim)
+			out["insurance_claim"] = claim
+		career.insurance_streak = 0
+	var bill := career.settle_bill_if_due(credits)
+	if bill > 0:
+		credits = maxi(0, credits - bill)
+		out["bill_settled"] = bill
+	if cleared:
+		var slot_now := int(out["slot"])
+		if not career.a_window_met \
+				and slot_now > CareerContractsScript.CONTRACT_TOTAL - CareerContractsScript.ENDING_A_WINDOW \
+				and credits >= CareerContractsScript.ENDING_A_CASH:
+			career.a_window_met = true
+		out["ending"] = CareerContractsScript.ending_for({
+			"intel_found": career.intel_found, "cash": credits,
+			"story_found": career.story_found.size(),
+			"a_window_met": 1 if career.a_window_met else 0}, slot_now, career_final_resolution)
+		out["resolution"] = career_final_resolution
+		career.last_resolution = career_final_resolution
+		career_final_resolution = ""
+		if String(out["ending"]) != "" and career.ending == "":
+			career.ending = String(out["ending"])
+			career.save()
+	# 带伤回基地：结算面板和大厅都读这两行。
+	out["injuries"] = career.injuries.duplicate(true)
+	out["medical_cover"] = career.medical_cover
+	career_new_injuries.clear()
+	career.last_summary = out.duplicate(true)
+	career.save()
+	profile.save()
+	career_contract = {}
+	career_deposit = 0
+	career_deposit_paid = false
+	career_setup_fee = 0
+	insurance_clear()
+	# 这一单打完了：快照清掉，「继续游戏」不会再把人塞回旧地图。
+	career.clear_active_run()
+	career.save()
+	_run_settling = false
+	return out
+
+
+## 拾取一件剧情物品：只记进度，不进背包。重复拾取返回 false。
+func career_collect_story(item_id: String) -> bool:
+	if item_id == "" or StoryItemsScript.by_id(item_id).is_empty():
+		return false
+	if career.story_found.has(item_id):
+		return false
+	career.story_found.append(item_id)
+	career.save()
+	return true
+
+
+## ---- 带伤回基地：撤离带伤、基地医疗室治疗 ----
+
+func _has_injury(zone: String, kind: String) -> bool:
+	for inj in career.injuries:
+		if inj is Dictionary and String((inj as Dictionary).get("zone", "")) == zone \
+				and String((inj as Dictionary).get("kind", "")) == kind:
+			return true
+	return false
+
+
+## 撤离时把没处理的黑肢/骨折记进生涯，返回这一局新添的伤（医疗险按这个赔付）。
+## 训练合同零伤害，不会走到这里；重伤当场死亡也带不回来。
+func career_capture_injuries(player: Node) -> Array:
+	career_new_injuries.clear()
+	if player == null or not career_active() or career_training_safe():
+		return career_new_injuries
+	var parts: Variant = player.get("part_hp")
+	for zone in ["arm_l", "arm_r", "leg_l", "leg_r", "abdomen"]:
+		if parts is Dictionary and float((parts as Dictionary).get(zone, 100.0)) > 0.0:
+			continue
+		if career.injuries.size() >= MedicalCareScript.MAX_INJURIES:
+			break
+		if _has_injury(zone, "black"):
+			continue
+		career.injuries.append({"zone": zone, "kind": "black"})
+		career_new_injuries.append({"zone": zone, "kind": "black"})
+	# 骨折是全局标记，记在左腿上一条就够；治疗时一并清掉。
+	if bool(player.get("fracture")) and career.injuries.size() < MedicalCareScript.MAX_INJURIES \
+			and not _has_injury("leg_l", "fracture") and not _has_injury("leg_r", "fracture"):
+		career.injuries.append({"zone": "leg_l", "kind": "fracture"})
+		career_new_injuries.append({"zone": "leg_l", "kind": "fracture"})
+	career.save()
+	# 返回副本：career_new_injuries 是复用缓冲，直接交出去会被下一次 capture 清空。
+	return career_new_injuries.duplicate(true)
+
+
+## 开局把生涯里的战伤落到玩家身上：黑肢部位清零、骨折直接标记。
+func career_apply_injuries(player: Node) -> void:
+	if player == null or career == null or career.injuries.is_empty():
+		return
+	MedicalCareScript.apply_to(player, career.injuries)
+
+
+func career_injuries() -> Array:
+	return career.injuries.duplicate(true)
+
+
+func career_medical_cover() -> int:
+	return int(career.medical_cover)
+
+
+## 治一条战伤：默认花钱当场治好（快节奏）；free_treatment 免费但占掉一个账单周期。
+func career_treat_injury(index: int, free_treatment := false) -> Dictionary:
+	var out := {"ok": false, "price": 0, "paid": 0, "covered": 0, "periods": 0}
+	if career == null or index < 0 or index >= career.injuries.size():
+		return out
+	var inj: Dictionary = career.injuries[index]
+	var price := MedicalCareScript.price_of(inj)
+	out["price"] = price
+	if free_treatment:
+		career.injuries.remove_at(index)
+		career.bill_period_index += MedicalCareScript.FREE_PERIODS
+		out["periods"] = MedicalCareScript.FREE_PERIODS
+		out["ok"] = true
+		career.save()
+		return out
+	var covered := mini(price, maxi(0, int(career.medical_cover)))
+	var pay := price - covered
+	if pay > credits:
+		return out
+	if covered > 0:
+		career.medical_cover = maxi(0, int(career.medical_cover) - covered)
+	credits -= pay
+	out["paid"] = pay
+	out["covered"] = covered
+	out["ok"] = true
+	career.injuries.remove_at(index)
+	career.save()
+	persist_progress()
+	return out
+
+## 结束一局时清掉临时字段（中途退出、不结算的场景用）。
+func career_abort() -> void:
+	career_pending = false
+	career_auto_deploy = false
+	career_resuming = false
+	career_contract = {}
+	career_deposit = 0
+	career_deposit_paid = false
+	career_setup_fee = 0
+	insurance_clear()
+	# 中途退出按失败处理：局内捡的东西不带走，缴获的枪也不折现。
+	# 押金已实扣、这里不退（退款会变成「快死了就退出」的免罚通道）。
+	_discard_run_loot()
+	_discard_run_weapons()
+	_restore_run_loadout()
+	career.clear_active_run()
+	career.save()
+	_run_settling = false
+
+
+## 通关后「继续故事」：开第二周目。
+## 继承只有三样：特殊武器、剧情档案（可读的那批）、战绩（成就在军械库存档里，本来就没动）。
+## 等级/许可、钱、库存、配件、装具、情报、押金、伤全部归零；训练四张跳过，从第 5 张接单。
+func career_new_game_plus() -> bool:
+	if String(career.ending) == "":
+		return false
+	if Net.online():
+		return false
+	var next_ng: int = int(career.ng_plus) + 1
+	var keep_specials: Array[String] = []
+	for wid in owned_weapons:
+		if WeaponDefs.is_special(wid):
+			keep_specials.append(wid)
+	var keep_story: Array[String] = []
+	for sid in career.story_found:
+		keep_story.append(sid)
+	# 生涯进度整份重来，种子重掷：第二周目是另一批随机合同。
+	career.roll_new()
+	career.ng_plus = next_ng
+	career.story_found = keep_story
+	career.tutorial_done = true
+	career.slot = CareerContractsScript.TRAINING_COUNT + 1
+	career.save()
+	# 军械库只留特殊武器，其余回到开局配置。
+	owned_weapons = keep_specials
+	equipped_attachments.clear()
+	attachments_by_weapon.clear()
+	owned_medical.clear()
+	for id in STARTER_MEDICAL:
+		if not owned_medical.has(id):
+			owned_medical.append(id)
+	owned_throwables.clear()
+	owned_gear.clear()
+	for id in STARTER_GEAR:
+		owned_gear.append(id)
+	inventory.clear()
+	_damaged_counts = {}
+	equipped_device = ""
+	optic_device = ""
+	carried_optics.clear()
+	credits = NG_START_CASH
+	profile = ProgressionScript.new()
+	profile.save()
+	sanitize_gear()
+	career_contract = {}
+	career_deposit = 0
+	career_deposit_paid = false
+	career_setup_fee = 0
+	career_final_resolution = ""
+	insurance_clear()
+	_save_armory()
+	career.save()
+	_save_devices()
+	return true
 
 
 ## 本局已进行的秒数，留给以后的时间奖励。
@@ -1321,17 +2110,10 @@ func health_is_low() -> bool:
 	var p := get_tree().get_first_node_in_group("player")
 	if p == null:
 		return false
-	var hp: Variant = p.get("health")
-	if hp == null:
-		return false
-	# MAX_HEALTH 是脚本常量，不是属性，get("MAX_HEALTH") 取不到，得走常量表。
-	var max_hp := 100.0
-	var script: Script = p.get_script()
-	if script != null:
-		var consts: Dictionary = script.get_script_constant_map()
-		if consts.has("MAX_HEALTH"):
-			max_hp = float(consts["MAX_HEALTH"])
-	return float(hp) < max_hp * 0.5
+	# 玩家现在没有 HP，只有血容量：低于一半算"半血以下"。
+	if p.has_method("blood_ratio"):
+		return float(p.call("blood_ratio")) < 0.5
+	return false
 
 
 ## 可选目标的奖金：完成即入账，返回实际到账金额（0 表示没给）。
@@ -1379,7 +2161,7 @@ func weapon_deploy_fee(weapon_id: String) -> int:
 ## 装备类逐件取整后再相加，和部署台每个按钮显示的整备费完全对得上。
 ## 内部直接走 deployment_cost_breakdown()，保证总额与分项永远是同一套算法。
 func deployment_cost() -> int:
-	if campaign_active():
+	if campaign_active() or career_training_planned():
 		return 0
 	var parts := deployment_cost_breakdown()
 	var total := 0
@@ -1407,6 +2189,7 @@ func deployment_cost_breakdown() -> Dictionary:
 	var mask_fee := gear_deploy_fee(int(Items.mask_def(lo.mask_id).get("price", 0)))
 	var headset_fee := gear_deploy_fee(
 		int(Items.headset_def(lo.headset_id).get("price", 0)))
+	var rig_fee := gear_deploy_fee(int(Items.rig(lo.rig_id).get("price", 0)))
 	# 枪和弹药才是花钱的大头。旧版只算护甲，全部选"无"时部署费是 0，
 	# 玩家看到的"根本不扣钱"就是这么来的。
 	var weapon_fee := 0
@@ -1429,7 +2212,7 @@ func deployment_cost_breakdown() -> Dictionary:
 	# 护甲归一类、防弹衣之外的装具（头盔/面罩/耳机）归另一类，
 	# 总览里分别显示，玩家才分得清"板子贵"还是"头盔贵"。
 	var armor_fee := carrier_fee + plate_fee * lo.plate_parts.size()
-	var gear_fee := helmet_fee + mask_fee + headset_fee
+	var gear_fee := helmet_fee + mask_fee + headset_fee + rig_fee
 	# 支援标记弹按枚收固定携带费；备用瞄具按标价一成整备。
 	# 这两项以前完全不计价，等于白带——现在带得越多部署越贵。
 	# 手持道具与部署物按标价整备：盾牌/断线钳/测距仪和地雷/铁丝网/摄像头都是
@@ -1637,12 +2420,9 @@ func gear_carry_weight() -> float:
 
 
 ## 直接设定某件物品的数量（部署时按购买数量覆盖库存，不做累加）。
+## 档位同时收口：数量降到 0 时残破记录一起清掉，不留残渣。
 func set_item_count(id: String, count: int) -> void:
-	var key := Items.canonical_ammo_id(id)
-	if count <= 0:
-		inventory.erase(key)
-	else:
-		inventory[key] = count
+	_inv.set_count(id, count)
 
 
 # ================================================================ 军械库：解锁与买断
@@ -1734,6 +2514,17 @@ func take_pending_special_drop() -> String:
 	return pool[randi() % pool.size()]
 
 
+## 玩家在局内真正捡起缴获武器后登记永久拥有，下一局起才能带出来。
+func grant_special_weapon(weapon_id: String) -> void:
+	if not WeaponDefs.is_special(weapon_id):
+		return
+	if owned_weapons.has(weapon_id):
+		return
+	owned_weapons.append(weapon_id)
+	_save_armory()
+	persist_progress()
+
+
 func armory_active() -> bool:
 	return unlock_all or training_range or campaign_active()
 
@@ -1764,10 +2555,8 @@ func weapon_unlocked(weapon_id: String) -> bool:
 
 
 ## 是否已买断。开局三把枪视为自带，其余空手就是空手。
+## 特殊武器只有缴获一条路：捡起来才写进 owned_weapons，开局不能白用。
 func weapon_owned(weapon_id: String) -> bool:
-	# 特殊武器只有缴获一条路：拿到就永久可用，不进商店。
-	if WeaponDefs.is_special(weapon_id):
-		return true
 	return armory_active() or STARTER_WEAPONS.has(weapon_id) or owned_weapons.has(weapon_id)
 
 
@@ -1776,14 +2565,31 @@ func weapon_available(weapon_id: String) -> bool:
 	return WEAPON_IDS.has(weapon_id) and weapon_unlocked(weapon_id) and weapon_owned(weapon_id)
 
 
+## 成交记账：把「买了什么、几件、单价」写进商店账本，购买页的「记录」子页读它。
+func _ledger(kind: String, id: String, name: String, qty: int, unit: int) -> void:
+	ShopLedgerScript.note_buy(kind, id, name, qty, unit)
+
+
+## 挂牌价记账：价格变化只在真的变了才落盘。
+func _ledger_price(kind: String, id: String, price: int) -> void:
+	if price > 0:
+		ShopLedgerScript.note_price(kind, id, price)
+
+
 ## 买断一把枪。钱不够返回 false 且不扣款。
 func buy_weapon(weapon_id: String) -> bool:
+	# 缴获限定武器不进商店，只能靠拾取登记。
+	if WeaponDefs.is_special(weapon_id):
+		return false
 	if not WEAPON_IDS.has(weapon_id) or weapon_owned(weapon_id):
 		return false
 	if not weapon_unlocked(weapon_id):
 		return false
-	if not spend(weapon_price_of(weapon_id)):
+	var price := weapon_price_of(weapon_id)
+	if not spend(price):
 		return false
+	var def := WeaponDefs.by_id(weapon_id)
+	_ledger("weapon", weapon_id, def.display_name if def != null else weapon_id, 1, price)
 	owned_weapons.append(weapon_id)
 	_save_armory()
 	persist_progress()
@@ -1808,8 +2614,10 @@ func buy_medical(id: String) -> bool:
 		return false
 	if not medical_unlocked(id):
 		return false
-	if not spend(medical_price_of(id)):
+	var price := medical_price_of(id)
+	if not spend(price):
 		return false
+	_ledger("medical", id, String(Items.consumable(id).get("name", id)), 1, price)
 	owned_medical.append(id)
 	_save_armory()
 	persist_progress()
@@ -1828,8 +2636,10 @@ func throwable_available(id: String) -> bool:
 func buy_throwable(id: String) -> bool:
 	if not THROWABLE_IDS.has(id) or throwable_owned(id):
 		return false
-	if not spend(throwable_price_of(id)):
+	var price := throwable_price_of(id)
+	if not spend(price):
 		return false
+	_ledger("throwable", id, String(Items.consumable(id).get("name", id)), 1, price)
 	owned_throwables.append(id)
 	_save_armory()
 	persist_progress()
@@ -1881,6 +2691,8 @@ func gear_kind(id: String) -> String:
 		return "mask"
 	if not Items.headset_def(id).is_empty():
 		return "headset"
+	if not Items.rig(id).is_empty():
+		return "rig"
 	# 手持道具 / 部署物：同样走"升级树解锁 + 一次性买断"，所以并进装备体系。
 	if GearDefs.is_equipment(id):
 		return "equipment"
@@ -1911,6 +2723,9 @@ func gear_price(id: String) -> int:
 	if def.is_empty():
 		def = Items.headset_def(id)
 	if def.is_empty():
+		var rig_def := Items.rig(id)
+		if not rig_def.is_empty():
+			return int(rig_def.get("price", 0))
 		# 手持道具 / 部署物：价格直接来自 GearDefs。
 		return GearDefs.price(id)
 	return int(def.get("price", 0))
@@ -1922,7 +2737,7 @@ func gear_label(id: String) -> String:
 		var material := Items.plate_material(String(plate["material"]))
 		var level_def := Items.plate_level(int(plate["level"]))
 		return "%s %s插板" % [String(material.get("name", "")), String(level_def.get("name", ""))]
-	for def in [Items.armor_carrier(id), Items.helmet_def(id), Items.mask_def(id), Items.headset_def(id)]:
+	for def in [Items.armor_carrier(id), Items.helmet_def(id), Items.mask_def(id), Items.headset_def(id), Items.rig(id)]:
 		if not def.is_empty():
 			return String(def.get("name", id))
 	if GearDefs.def(id) != {}:
@@ -1949,6 +2764,11 @@ func gear_owned(id: String) -> bool:
 
 
 func gear_available(id: String) -> bool:
+	# 训练合同的公司配发件（部署物 / 手持道具）不看解锁与买断。
+	if career_training_planned():
+		var kind := gear_kind(id)
+		if kind == "deployable" or kind == "equipment":
+			return true
 	return gear_kind(id) != "" and gear_unlocked(id) and gear_owned(id)
 
 
@@ -1958,8 +2778,10 @@ func buy_gear(id: String) -> bool:
 		return false
 	if not gear_unlocked(id):
 		return false
-	if not spend(gear_price(id)):
+	var price := gear_price(id)
+	if not spend(price):
 		return false
+	_ledger("gear", id, String(Items.gear(id).get("name", id)), 1, price)
 	owned_gear.append(id)
 	_save_armory()
 	persist_progress()
@@ -2000,6 +2822,8 @@ func sanitize_gear() -> void:
 		lo.set_mask(_cheapest_gear(Items.mask_ids(), "mask_none"))
 	if not gear_available(lo.headset_id):
 		lo.set_headset(_cheapest_gear(Items.headset_ids(), "headset_none"))
+	if not gear_available(lo.rig_id):
+		lo.set_rig(_cheapest_gear(Items.rig_ids(), "rig_none"))
 
 
 ## 全部可买断装具 id（载体 / 16 种插板 / 头盔 / 面罩 / 耳机），调试与探针共用。
@@ -2018,6 +2842,9 @@ func gear_catalog_ids() -> Array[String]:
 		if int(def.get("price", 0)) > 0:
 			out.append(String(def.get("id", "")))
 	for def: Dictionary in Items.headsets():
+		if int(def.get("price", 0)) > 0:
+			out.append(String(def.get("id", "")))
+	for def: Dictionary in Items.rigs():
 		if int(def.get("price", 0)) > 0:
 			out.append(String(def.get("id", "")))
 	return out
@@ -2068,9 +2895,14 @@ func ensure_weapon_optic(weapon_id: String) -> void:
 	var optic := effective_optic(weapon_id)
 	if optic == "" or owned_attachment(optic):
 		return
+	# 出厂就是机瞄：直接落到槽里，不按枪型另猜一套。
+	if optic.begins_with("iron"):
+		_set_slot(weapon_id, "optic", optic)
+		return
+	# 兜底：出厂写着付费镜但玩家没买断 → 退回机瞄，别让枪白拿光学镜。
 	var iron := "iron_pistol"
-	if not weapon_id in ["pistol", "glock17", "m1911", "p320", "deagle"]:
-		iron = "iron_ak" if weapon_id in ["akm", "ak74", "rpk", "m4s90"] else "iron_ar"
+	if not weapon_id in ["pistol", "glock17", "m9", "m1911", "p320", "deagle"]:
+		iron = "iron_ak" if weapon_id in ["akm", "ak74", "rpk", "ak47", "ak74m", "ak12", "m4s90", "spas12"] else "iron_ar"
 	_set_slot(weapon_id, "optic", iron)
 
 
@@ -2128,7 +2960,7 @@ func _save_armory() -> void:
 	cfg.set_value("armory", "career_stats", JSON.stringify(career_stats))
 	cfg.set_value("armory", "special_kill_progress", JSON.stringify(special_kill_progress))
 	cfg.set_value("armory", "special_drop_pending", special_drop_pending)
-	cfg.save(ARMORY_PATH)
+	cfg.save(_armory_path())
 
 
 func _load_armory() -> void:
@@ -2142,10 +2974,23 @@ func _load_armory() -> void:
 	for id in STARTER_MEDICAL:
 		if not owned_medical.has(id):
 			owned_medical.append(id)
+	# 空槽/删档后这里也必须归零，否则上一档的击杀统计与特殊掉落会跟过来。
+	career_kills = 0
+	career_kills_taliban = 0
+	career_kills_blackfox = 0
+	career_best_distance = 0.0
+	career_missions = 0
+	career_special_found = 0
+	career_by_weapon = {}
+	career_maps = {}
+	career_stats = {}
+	special_kill_progress = {"taliban": 0, "blackfox": 0}
+	special_drop_pending = false
+	unlock_all = false
 	if skip_save_load:
 		return
 	var cfg := ConfigFile.new()
-	if cfg.load(ARMORY_PATH) != OK:
+	if cfg.load(_armory_path()) != OK:
 		return
 	career_kills = int(cfg.get_value("armory", "career_kills", 0))
 	career_kills_taliban = int(cfg.get_value("armory", "career_kills_taliban", 0))
@@ -2183,7 +3028,7 @@ func _load_armory() -> void:
 
 ## 夜视仪与热成像属于"装备"，买断后永久拥有；部署时不再收费。
 ## 默认给一副最基础的双管夜视，热成像和两个高配型号要花钱。
-const DEVICE_PATH := "user://devices.cfg"
+
 const DEVICE_PRICES := {
 	"nvg_standard": 2500,
 	"nvg_mono": 3200,
@@ -2220,6 +3065,17 @@ func device_owned(id: String) -> bool:
 	if armory_active():
 		return true
 	return bool(owned_devices.get(id, false))
+
+
+## 佩戴记录是内存字段：在射击场/死斗里（全部解锁）戴上的热成像会一直留在身上，
+## 切回生涯就变成"开局自带"。进一局前把不属于你的设备摘掉。
+func sanitize_equipped_device() -> void:
+	if equipped_device == "":
+		return
+	if device_owned(equipped_device):
+		return
+	equipped_device = ""
+	optic_device = ""
 
 
 # ================================================================ 支援标记弹（买断）
@@ -2294,8 +3150,10 @@ func buy_support(id: String) -> bool:
 		return false
 	if not support_unlocked(id):
 		return false
-	if not spend(support_price(id)):
+	var price := support_price(id)
+	if not spend(price):
 		return false
+	_ledger("support", id, support_name(id), 1, price)
 	owned_supports[id] = true
 	if not infinite_funds:
 		_save_devices()
@@ -2430,8 +3288,10 @@ func buy_device(id: String) -> bool:
 		return false
 	if not device_unlocked(id):
 		return false
-	if not spend(device_price(id)):
+	var price := device_price(id)
+	if not spend(price):
 		return false
+	_ledger("device", id, device_name(id), 1, price)
 	owned_devices[id] = true
 	# PVP/死亡竞赛是无限资金的临时对局，不能把免费买到的设备写进单机永久解锁。
 	if not infinite_funds:
@@ -2456,7 +3316,7 @@ func has_thermal() -> bool:
 func _devices_path() -> String:
 	if DisplayServer.get_name() == "headless":
 		return "user://devices_test.cfg"
-	return DEVICE_PATH
+	return ProgressStoreScript.path_for("devices")
 
 
 func _save_devices() -> void:
@@ -2470,6 +3330,23 @@ func _save_devices() -> void:
 
 
 func _load_devices() -> void:
+	# 先回到默认（只有基础夜视与黄烟），文件缺失时就停在这儿。
+	owned_devices = {
+		"nvg_standard": true,
+		"nvg_mono": false,
+		"nvg_highgain": false,
+		"nvg_wide": false,
+		"thermal": false,
+	}
+	owned_supports = {
+		"marker_smoke": true,
+		"marker_ir": false,
+		"marker_supply": false,
+		"marker_heli": false,
+		"marker_ir_recon": false,
+		"marker_jammer": false,
+		"marker_chaff": false,
+	}
 	var cfg := ConfigFile.new()
 	if cfg.load(_devices_path()) != OK:
 		return
@@ -2900,6 +3777,8 @@ func load_loadout_preset(preset_name := "") -> Dictionary:
 			var slots: Dictionary = attachment_map[raw_wid]
 			for raw_slot in slots:
 				equip_attachment(String(raw_wid), String(raw_slot), String(slots[raw_slot]))
+	# 预设里写死了未解锁 / 未买断的护甲装具时，恢复完统一降级到可用件。
+	sanitize_gear()
 	return weapons.duplicate(true)
 
 
@@ -2991,11 +3870,34 @@ func weapon_price_of(weapon_id: String) -> int:
 	return 0
 
 
+## 这一趟要交的押金：生涯局按当前配装估，非生涯或没接单为 0。
+## 部署台显示与余额检查走这里，别让玩家看到 $800 结果扣 $1,300。
+func career_deposit_due() -> int:
+	# 训练合同不扣押金：新手第一课不该因为押金不够被挡在部署台。
+	if career_training_planned():
+		return 0
+	if career_deposit > 0:
+		return career_deposit
+	if not career_pending and not career_active():
+		return 0
+	return int(round(float(deployment_cost()) * CareerStateScript.deposit_rate(int(profile.level))))
+
+
+## 押金：出击时收，成功全退，失败没收。钱不够返回 false 且不扣款。
+func career_charge_deposit() -> bool:
+	if not career_active() or career_deposit <= 0:
+		return true
+	if not spend(career_deposit):
+		return false
+	career_deposit_paid = true
+	return true
+
+
 ## 收取部署费。钱不够返回 false 且不扣款，由调用方决定怎么提示。
 func charge_deployment() -> bool:
 	# 不在这里重算携带数量：_deploy() 已经同步过一次，
 	# 再同步会把调用方先算好的预估费用改掉（SMOKE 报过差一份部署物的钱）。
-	return spend(deployment_cost())
+	return spend(deploy_total_cost())
 
 
 ## 敌人对玩家的伤害倍率。难度不再靠 TTK 区分：高难度是"用更少的兵打出更复杂的战术"，
@@ -3293,21 +4195,259 @@ func _grant_attachment(id: String) -> void:
 func add_item(id: String, count: int = 1) -> void:
 	if id == "" or count <= 0:
 		return
-	var key := Items.canonical_ammo_id(id)
-	inventory[key] = int(inventory.get(key, 0)) + count
+	var key := String(_inv.add(id, count))
+	if key == "":
+		return
+	_note_run_loot(key, count)
+
+
+## 局内进包记账：件数进「本局拾取」，可流通的东西另记到 _run_loot 等结算自动变现。
+func _note_run_loot(key: String, count: int) -> void:
+	if not career_active() or _run_settling:
+		return
+	career_run_loot += count
+	# 生涯局内进包的东西默认算战利品：回来自动变现，不让局内拾取变成免费补给。
+	if _auto_sellable(key):
+		_run_loot[key] = int(_run_loot.get(key, 0)) + count
+
+
+## 从敌人身上捡到的件数带损坏词条：按 40/40/20 抽一档记进 _damaged_counts。
+## 用途是让「捡到的东西不如买的」这件事可见——医疗按档衰减药效，其它按档折价。
+func add_loot_item(id: String, count: int = 1, rng: RandomNumberGenerator = null) -> String:
+	if id == "" or count <= 0:
+		return ""
+	var tier: String = GearDamageScript.roll(rng)
+	var key := String(_inv.add_with_tier(id, count, tier))
+	if key == "":
+		return ""
+	_note_run_loot(key, count)
+	return tier
+
+
+## 局内捡到出击配装之外的枪时记账。已经在出击配装里的（自己的枪换手捡回）不算。
+func career_note_weapon(id: String) -> void:
+	if id == "" or not career_active():
+		return
+	if (_run_loadout_backup.get("ids", []) as Array).has(id):
+		return
+	if not _run_weapons.has(id):
+		_run_weapons.append(id)
+
+
+## 二手枪回收价：标价五折。敌人手里的枪不是新枪，不能按店面价折。
+func weapon_resale_price(id: String) -> int:
+	var def: WeaponDef = WeaponDefs.by_id(id)
+	if def == null:
+		return 0
+	return maxi(1, int(round(float(def.price) * WEAPON_RESALE)))
+
+
+## 成功撤离：把这一局捡来的枪按二手价卖掉，然后把配装还原成出击时那套。
+func _sell_run_weapons() -> int:
+	var total := 0
+	for id in _run_weapons:
+		total += weapon_resale_price(id)
+	_run_weapons.clear()
+	_restore_run_loadout()
+	if total > 0:
+		earn(total)
+	return total
+
+
+## 失败/中止：捡来的枪不带走，配装照样还原。
+func _discard_run_weapons() -> void:
+	_run_weapons.clear()
+	_restore_run_loadout()
+
+
+## 还原出击配装。快照为空（非生涯局）时什么也不做。
+func _restore_run_loadout() -> void:
+	if _run_loadout_backup.is_empty():
+		return
+	deployed_weapon_ids.assign(_run_loadout_backup.get("ids", []))
+	deployed_slot_keys.assign(_run_loadout_backup.get("keys", []))
+	_run_loadout_backup = {}
+
+
+## 从库存里拿走一件「最破的」：有残破先给残破，再磕碰，最后动完好品。
+## 返回被拿走那一件的损坏档（"" = 完好）。敌人掉落的医疗品因此会先被消耗掉。
+func take_item_for_use(id: String) -> String:
+	return String(_inv.take_damaged_first(id))
+
+
+## 某个 id 各损坏档还剩几件：{tier: count}，界面显示用。
+func damaged_counts_of(id: String) -> Dictionary:
+	return _inv.tier_counts_of(id)
 
 
 func remove_item(id: String, count: int = 1) -> void:
-	var key := Items.canonical_ammo_id(id)
-	var left := int(inventory.get(key, 0)) - count
-	if left > 0:
-		inventory[key] = left
-	else:
-		inventory.erase(key)
+	# 扣件同时收口档位（先扣最破的一档）：以前这里只改 inventory，档位记录留着，
+	# 之后买来的完好品就会被 take_item_for_use 当成残破件扣掉。
+	_inv.remove(id, count)
 
 
 func item_count(id: String) -> int:
-	return int(inventory.get(Items.canonical_ammo_id(id), 0))
+	return int(_inv.count(id))
+
+
+# ---- 库存口径：容量 / 堆数 / 快照 ----
+#
+# 以前「背包有多重」分成三套口径各算各的：gear_carry_weight() 只算道具与部署物、
+# 弹药走 carried_ammo_weight、医疗与投掷物走 deployed_* 计数，配件一件都不计。
+# 这里补一个统一入口，只统计 inventory 里的堆，供界面与调试面板使用；
+# 不接进 Loadout.total_weight()，否则会和上面那几套重复计重。
+
+## 背包里所有东西的重量（kg）：消耗品按单件 weight、弹药按口径单发重量、配件按 weight。
+func inventory_weight_kg() -> float:
+	return float(_inv.weight_kg())
+
+
+## 能显示在物品栏网格里的堆数（目录里查不到的孤儿 id 不算）。
+func inventory_stack_count() -> int:
+	return int(_inv.visible_stack_count())
+
+
+## 库存口径快照：{stacks, visible_stacks, orphans, units, ammo_rounds, attachments, weight_kg}。
+func inventory_report() -> Dictionary:
+	return _inv.report()
+
+
+## 读档恢复损坏档位：交给模型校验，孤儿 id / 超额档会被自然截掉。
+func restore_damaged_counts(raw: Dictionary) -> void:
+	_damaged_counts = raw
+
+# ---- PAWN 寄卖：把库存里不要的消耗品挂出去卖 ----
+#
+# 报价 = 原价 × 损坏档折价 × 当日行情 ×（1 - 交易税）。
+# 交易税定性为「钱从玩家流出去的一种」，和授权费、整备费同级（17.12），
+# 所以出售本身不收费，只在成交价里扣这一笔，界面直接把税后金额写出来。
+
+const PAWN_TAX := 0.12
+
+## 敌人手里的枪回收价：标价五折（不是新枪，也不是寄卖行情）。
+## 局内捡枪只影响这一局：撤离折现后配装还原成出击时那套（见 _sell_run_weapons）。
+const WEAPON_RESALE := 0.5
+
+
+## 当日行情系数：0.90–1.10，用日期哈希固定，同一天内反复进终端报价不变。
+func pawn_market_mult() -> float:
+	var d := Time.get_date_dict_from_system()
+	var key := int(d.get("year", 2026)) * 10000 + int(d.get("month", 1)) * 100 + int(d.get("day", 1))
+	var r := (key * 2654435761) % 21
+	return 0.90 + float(r) * 0.01
+
+
+## 一件物品的原价：投掷物表 → 消耗品表 → 通用条目，都没有就是 0（不可卖）。
+func pawn_base_price(id: String) -> int:
+	var p := int(THROWABLE_PRICES.get(id, 0))
+	if p <= 0:
+		p = int(Items.consumable(id).get("price", 0))
+	if p <= 0:
+		p = int(Items.item(id).get("price", 0))
+	return p
+
+
+## 报价（税后到账额）。tier 传 "" 视为完好。
+func pawn_price(id: String, tier: String) -> int:
+	var base := pawn_base_price(id)
+	if base <= 0:
+		return 0
+	var t := tier if tier != "" else GearDamageScript.INTACT
+	var raw := float(base) * GearDamageScript.price_mult(t) * pawn_market_mult()
+	return maxi(1, int(round(raw * (1.0 - PAWN_TAX))))
+
+
+## 可卖清单：[{id, name, count, tiers:{tier:count}, price:{tier:金额}}]。
+## 买断制的配件/装备不回卖（它们走授权与配装，卖了会打乱 owned 状态），任务道具也不卖。
+func pawn_listing() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for raw_id in inventory.keys():
+		var id := String(raw_id)
+		if int(inventory[id]) <= 0:
+			continue
+		if Items.is_attachment(id) or Items.is_gear(id) or Items.is_mission_item(id):
+			continue
+		var base := pawn_base_price(id)
+		if base <= 0:
+			continue
+		var tiers := damaged_counts_of(id)
+		var total := item_count(id)
+		var intact := total
+		for n in tiers.values():
+			intact -= int(n)
+		# 模型保证档位之和不超过件数，这里再兜一次，避免旧存档里算出负数完好件。
+		intact = maxi(0, intact)
+		if intact > 0:
+			tiers[GearDamageScript.INTACT] = intact
+		var prices := {}
+		for t in tiers.keys():
+			prices[String(t)] = pawn_price(id, String(t))
+		out.append({
+			"id": id,
+			"name": String(Items.item(id).get("name", id)),
+			"count": total,
+			"tiers": tiers,
+			"price": prices,
+		})
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var an := String(a.get("name", ""))
+		var bn := String(b.get("name", ""))
+		if an != bn:
+			return an < bn
+		# 同名并列时用 id 兜底：只按名字排序时，同价同名的两行顺序随字典插入顺序变，
+		# 界面每刷新一次就换位。
+		return String(a.get("id", "")) < String(b.get("id", "")))
+	return out
+
+
+## 卖一件：和医用品使用一样先动最破的那件。返回 {ok, tier, income}。
+func pawn_sell(id: String) -> Dictionary:
+	if item_count(id) <= 0:
+		return {"ok": false, "tier": "", "income": 0}
+	var tier := take_item_for_use(id)
+	var income := pawn_price(id, tier)
+	if income <= 0:
+		return {"ok": false, "tier": tier, "income": 0}
+	earn(income)
+	persist_progress()
+	return {"ok": true, "tier": tier, "income": income}
+
+
+## 战利品自动出售：只收可流通的消耗品/弹药/投掷物，配件与买断装备是永久资产。
+func _auto_sellable(id: String) -> bool:
+	if Items.is_attachment(id) or Items.is_gear(id) or Items.is_mission_item(id):
+		return false
+	return pawn_base_price(id) > 0
+
+
+## 成功撤离：本局捡到的东西按寄卖口径（原价 × 损坏折价 × 行情 × (1-税)）自动卖掉。
+## Rick 的要求：武器/战利品带回来直接变现，桌面不再提供 PAWN 软件。
+func _auto_sell_run_loot() -> int:
+	if _run_loot.is_empty():
+		return 0
+	var total := 0
+	for raw_id in _run_loot.keys():
+		var id := String(raw_id)
+		for i in int(_run_loot[id]):
+			if item_count(id) <= 0:
+				break
+			var tier := take_item_for_use(id)
+			total += pawn_price(id, tier)
+	_run_loot.clear()
+	if total > 0:
+		earn(total)
+	return total
+
+
+## 失败：本局捡到的东西跟着这一次一起丢，不能留着下次再用。
+func _discard_run_loot() -> void:
+	for raw_id in _run_loot.keys():
+		var id := String(raw_id)
+		for i in int(_run_loot[id]):
+			if item_count(id) <= 0:
+				break
+			take_item_for_use(id)
+	_run_loot.clear()
 
 
 # ---- 任务道具（只能局内拾取，不进商店/配装/存档）----
@@ -3347,19 +4487,18 @@ func mission_carry_speed_mult() -> float:
 
 ## 旧存档/旧掉落里的弹药键合并到真实弹种 id，避免同一种子弹分成两堆。
 func normalize_ammo_stacks() -> void:
-	var merged := {}
-	for raw_id in inventory.keys():
-		var key := Items.canonical_ammo_id(String(raw_id))
-		merged[key] = int(merged.get(key, 0)) + int(inventory[raw_id])
-	inventory = merged
+	# 件数与档位一起归一化，否则旧弹药 id 的档位会变成查不到件数的孤儿，
+	# pawn_listing() 里「完好 = 总数 - 各档之和」就会算成负数。
+	_inv.normalize()
 
 
 ## 部署会按配装重发满匣，上一趟退弹留下的散装弹不能带进新任务。
 ## 否则"退弹 → 重新部署"会在满匣之外再多出一套子弹。
 func clear_loose_ammo() -> void:
+	# 走 set_count(0) 而不是直接 erase：弹药上的损坏档位要一起清，不能留孤儿档位。
 	for id in inventory.keys():
 		if Items.is_ammo(String(id)):
-			inventory.erase(id)
+			_inv.set_count(String(id), 0)
 
 
 ## 配件是否已拥有。价格为零的原厂配件恒可用。
@@ -3518,8 +4657,10 @@ func buy_item(id: String) -> bool:
 	if Items.is_gear(id) and (gear_slot == "armor" or gear_slot == "helmet"):
 		add_item(id, 1)
 		return true
-	if not spend(int(item.get("price", 0))):
+	var price := int(item.get("price", 0))
+	if not spend(price):
 		return false
+	_ledger("item", id, String(item.get("name", id)), 1, price)
 	if Items.is_attachment(id) and not id in equipped_attachments:
 		equipped_attachments.append(id)
 	add_item(id, 1)
@@ -3684,6 +4825,9 @@ func serialize_player_state() -> Dictionary:
 		"ammo_type": player_loadout.ammo_type,
 		"ammo_per_slot": ammo_per_slot.duplicate(true),
 		"inventory": inventory.duplicate(true),
+		# 损坏档位必须跟着走过网：只传件数的话，客户端眼里全是完好品，
+		# 报价、药效与「先消耗残破件」的规则全部对不上。
+		"damaged_counts": _damaged_counts.duplicate(true),
 		"attachments_by_weapon": attachments_by_weapon.duplicate(true),
 		"carried_optics": carried_optics.duplicate(),
 		"rig_id": rig_id,
@@ -3780,6 +4924,18 @@ func apply_player_state(data: Dictionary) -> void:
 
 	if data.has("inventory") and typeof(data["inventory"]) == TYPE_DICTIONARY:
 		inventory = _int_dict(data["inventory"])
+		if not data.has("damaged_counts"):
+			# 早期版本的对端根本不发档位。整份库存既然被覆盖，档位就按「全是完好品」重算，
+			# 不能把本机上上一把留下的残破记录贴到新库存上。
+			_damaged_counts.clear()
+	if data.has("damaged_counts") and typeof(data["damaged_counts"]) == TYPE_DICTIONARY:
+		var raw_tiers: Dictionary = data["damaged_counts"]
+		var tiers: Dictionary = {}
+		for tier in raw_tiers.keys():
+			var bucket: Dictionary = _int_dict(raw_tiers[tier])
+			if not bucket.is_empty():
+				tiers[String(tier)] = bucket
+		_damaged_counts = tiers
 	if data.has("attachments_by_weapon") \
 			and typeof(data["attachments_by_weapon"]) == TYPE_DICTIONARY:
 		attachments_by_weapon = _attachment_map(data["attachments_by_weapon"])

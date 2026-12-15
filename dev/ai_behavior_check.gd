@@ -183,10 +183,10 @@ func _test_lead(shooter: EnemyAgent, player: Player) -> void:
 func _test_live_target(shooter: EnemyAgent, player: Player) -> void:
 	shooter._sight_target = null
 	_ok("活着的玩家被当成目标", shooter._live_target_body() == player)
-	var hp := player.health
-	player.health = 0.0
+	var blood := player.blood
+	player.blood = 0.0
 	_ok("玩家倒下后没有活目标", shooter._live_target_body() == null)
-	player.health = hp
+	player.blood = blood
 
 
 ## 卡墙脱困：只有"想走却走不动"才触发；站定不触发。

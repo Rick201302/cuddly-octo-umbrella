@@ -327,6 +327,9 @@ func wall_cover_points(center: Vector3, length: float, along_x: bool, mode: Stri
 	return out
 
 
+## 算出一块建筑瓦片的元数据：尺寸随 rot_y 交换长短边，层数与屋面高度按 id 定，
+## 并把楼梯起止点、各层楼面锚点和每段梯的几何一并换算到世界坐标。
+## 纯计算不建节点；调用方靠 stair/stair_top 与 nav_levels 做上下楼和跨层连通。
 func building_meta(id: String, center: Vector3, rot_y: float) -> Dictionary:
 	var fp := TileDefsScript.footprint(id)
 	var size := Vector2(fp.x * TileDefsScript.CELL, fp.y * TileDefsScript.CELL)
@@ -802,16 +805,6 @@ func mat_lamp() -> StandardMaterial3D:
 ## 加上 30 米距离淡出，同屏实际参与渲染的室内灯只有几盏。
 func _add_house_lamps(p: Node3D, ceil_y: float, w: float, d: float) -> void:
 	_add_one_lamp(p, Vector3(0, ceil_y - 0.4, 0), Vector2(w, d).length() * 0.5 + 0.5)
-
-
-## 一层四间房各一盏：位置偏到房间中心（±half），而不是全楼正中。
-## 原来一层只挂一盏在 (0, ceil, 0)，正好被十字隔墙穿过，12 间房实际全黑。
-## 四盏都不开阴影：一盏带阴影的全向灯要算两个抛物面，12 盏叠加会把室内
-## 光栅化成本拉满；灯落在房间中央、omni_range 收在墙距以内，漏光可以接受。
-func _add_room_lamps(p: Node3D, ceil_y: float, half: float) -> void:
-	for sx in [-1.0, 1.0]:
-		for sz in [-1.0, 1.0]:
-			_add_one_lamp(p, Vector3(half * sx, ceil_y - 0.4, half * sz), 3.4, false)
 
 
 ## 房灯计数器：用来摊薄投影灯数量（见 _add_one_lamp）。
@@ -1488,7 +1481,8 @@ func _wall_fence(p: Node3D) -> void:
 ## 装饰件刻意压在墙厚以内或两侧各挑 0.02：不加碰撞，就不会把门洞净宽压到 0.9 以下。
 func wall_run(p: Node3D, center: Vector3, length: float, height: float, along_x: bool,
 		mat: Material, mode := "solid", door_w := DOOR_W, door_off := 0.0,
-		sill := SILL_H, win_w := WIN_W, win_h := WIN_H, into: StaticBody3D = null) -> void:
+		sill := SILL_H, win_w := WIN_W, win_h := WIN_H, into: StaticBody3D = null,
+		fx: Dictionary = {}) -> void:
 	var t := WALL_T
 	var frame_m := mat_metal_trim()
 	var case_m := mat_skirt()
@@ -1547,6 +1541,7 @@ func wall_run(p: Node3D, center: Vector3, length: float, height: float, along_x:
 		var pane_center: Vector3 = center + (Vector3(mid, sill_l + wh * 0.5, 0.0) if along_x
 			else Vector3(0.0, sill_l + wh * 0.5, mid))
 		_window_glass(p, pane_center, ww - 0.09, wh - 0.09, along_x)
+		_facade_window(p, center, along_x, mid, sill_l, wh, ww, fx)
 	if mode == "solid":
 		put.call(0.0, height * 0.5, length, height)
 		skirting.call(-length * 0.5, length * 0.5)
@@ -1585,6 +1580,7 @@ func wall_run(p: Node3D, center: Vector3, length: float, height: float, along_x:
 	decor.call((d0 + d1) * 0.5, dh + case_w * 0.5, d1 - d0 + case_w * 2.0, case_w, t + 0.04, case_m)
 	# 门槛：0.02 高的压条，纯视觉
 	decor.call((d0 + d1) * 0.5, 0.01, d1 - d0, 0.02, t + 0.02, trim_m)
+	_facade_door(p, center, along_x, (d0 + d1) * 0.5, fx)
 
 
 ## 房屋外墙色板：按所在格子派生，同一栋楼各面同色，相邻楼能看出差别。
@@ -1663,8 +1659,22 @@ func _house_shell(p: Node3D, w: float, d: float, h: float, door_sides: Array, wi
 			# 每层同一套窗（1.2×1.5，窗台 0.9）：真实住宅不会因为楼层高就把窗开小，
 			# 2F 以上少开的只是"门位"那一面（改成窗）。
 			var d_off := float(door_offs.get(side, 0.0)) if f == 0 else 0.0
+			var out := Vector3.ZERO
+			match side:
+				0: out = Vector3(0.0, 0.0, -1.0)
+				1: out = Vector3(0.0, 0.0, 1.0)
+				2: out = Vector3(-1.0, 0.0, 0.0)
+				3: out = Vector3(1.0, 0.0, 0.0)
+			var fx := {
+				"out": out,
+				"variant": house_variant(p.position, 3),
+				"floor": f,
+				"shop": 1 if mode == "shop" else 0,
+			}
 			wall_run(p, center, length, seg_h, along_x, m, mode, door_w,
-				d_off, SILL_H, WIN_W, WIN_H, body)
+				d_off, SILL_H, WIN_W, WIN_H, body, fx)
+			if f > 0:
+				_facade_band(p, center, length, along_x, out, base + 0.09)
 	# 地坪与顶板
 	add_box(p, Vector3(0, -0.08, 0), Vector3(w, 0.16, d),
 		mat_simple(wall_color.darkened(0.16), "concrete"))
@@ -1688,6 +1698,82 @@ func _house_shell(p: Node3D, w: float, d: float, h: float, door_sides: Array, wi
 	_add_house_lamps(p, h - SLAB_T, w, d)
 
 
+## ---- 外立面套件（Blender 建模，assets/maps/models/facade/*.glb）----
+## 全部走 add_model → 纯视觉、不进导航烘焙，也不参与合批前的静态体统计。
+func _facade_model(p: Node3D, id: String, pos: Vector3, out: Vector3) -> bool:
+	if out.is_zero_approx():
+		return false
+	return add_model(p, "facade/" + id, pos, Vector3(0.0, atan2(out.x, out.z), 0.0))
+
+
+## 标准窗（1.2×1.5）换建模窗套；大橱窗（店面 0.4 米台）用店面模块。
+func _facade_window(p: Node3D, center: Vector3, along_x: bool, mid: float,
+		sill_l: float, wh: float, ww: float, fx: Dictionary) -> void:
+	var out: Vector3 = fx.get("out", Vector3.ZERO)
+	if out.is_zero_approx():
+		return
+	var y := sill_l + wh * 0.5
+	var pos := center + (Vector3(mid, y, 0.0) if along_x else Vector3(0.0, y, mid)) + out * (WALL_T * 0.5)
+	if absf(ww - WIN_W) < 0.08 and absf(wh - WIN_H) < 0.08:
+		_facade_model(p, "window_surround", pos, out)
+	elif ww >= 1.5:
+		_facade_model(p, "shop_front", pos, out)
+	var variant: int = int(fx.get("variant", 0))
+	if variant % 3 == 0:
+		_facade_model(p, "ac_unit", pos + Vector3(0.0, -wh * 0.5 - 0.30, 0.0), out)
+	if int(fx.get("floor", 0)) > 0 and variant % 5 == 0:
+		_facade_model(p, "balcony", pos + Vector3(0.0, -wh * 0.5 - 0.06, 0.0), out)
+
+
+func _facade_door(p: Node3D, center: Vector3, along_x: bool, mid: float, fx: Dictionary) -> void:
+	var out: Vector3 = fx.get("out", Vector3.ZERO)
+	if out.is_zero_approx():
+		return
+	var pos := center + (Vector3(mid, 0.0, 0.0) if along_x else Vector3(0.0, 0.0, mid)) + out * (WALL_T * 0.5)
+	_facade_model(p, "door_surround", pos, out)
+	if int(fx.get("shop", 0)) == 1:
+		# 店面：招牌挂在自家那道 5 米挑檐之上（挑檐由 _house_awning 程序化生成，
+		# 建模雨棚尺寸只有 2.2 米，叠上去会与挑檐互相穿插）。
+		_facade_model(p, "signboard", pos + Vector3(0.0, DOOR_H + 1.15, 0.0), out)
+
+
+## 按指定段长沿墙铺一条构件带（腰线 / 檐口），段数取整避免留缝。
+func _facade_strip(p: Node3D, id: String, center: Vector3, along_x: bool, length: float,
+		out: Vector3, y: float, seg_len: float) -> void:
+	var n: int = maxi(1, int(round(length / seg_len)))
+	var step := length / float(n)
+	for i in n:
+		var off := -length * 0.5 + step * (float(i) + 0.5)
+		var pos := center + (Vector3(off, y, 0.0) if along_x else Vector3(0.0, y, off)) + out * (WALL_T * 0.5)
+		_facade_model(p, id, pos, out)
+
+
+## 楼层腰线：按 4 米一段铺（band_4m 的构件长度就是 4 米）。
+func _facade_band(p: Node3D, center: Vector3, length: float, along_x: bool, out: Vector3, y: float) -> void:
+	_facade_strip(p, "band_4m", center, along_x, length, out, y, 4.0)
+
+
+## 带非等比缩放的建模构件（雨落管这类"标准长度 + 按楼高拉伸"的件）。
+## 模型缺失时返回 false，调用方走程序化回落。
+func _facade_model_scaled(p: Node3D, id: String, pos: Vector3, rot: Vector3, s: Vector3) -> bool:
+	var key := "facade/" + id
+	var mesh: ArrayMesh = null
+	if _model_cache.has(key):
+		mesh = _model_cache[key]
+	else:
+		mesh = _load_model_mesh(key)
+		_model_cache[key] = mesh
+	if mesh == null:
+		return false
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	mi.scale = s
+	p.add_child(mi)
+	return true
+
+
 ## 平屋顶女儿墙：四边各 0.9 米高、0.18 米厚，坐在檐口板上（纯视觉，不增加物理体）。
 func _house_parapet(p: Node3D, w: float, d: float, h: float, wall_color: Color) -> void:
 	var roof_y := h + SLAB_T
@@ -1703,14 +1789,31 @@ func _house_parapet(p: Node3D, w: float, d: float, h: float, wall_color: Color) 
 		Vector3(t, PARAPET_H, d + CORNICE * 2.0 - t * 2.0), m)
 	add_visual(p, Vector3(ex, roof_y + PARAPET_H * 0.5, 0),
 		Vector3(t, PARAPET_H, d + CORNICE * 2.0 - t * 2.0), m)
+	# 檐口线脚：贴在女儿墙下沿、外挑 0.22 米，四边各铺一条（4 米一段），
+	# 作用是给方盒子加一条水平分界，远看不会像一整块水泥。
+	var hw := w * 0.5 - WALL_T * 0.5
+	var hd := d * 0.5 - WALL_T * 0.5
+	var cy := roof_y - 0.46
+	_facade_strip(p, "cornice_4m", Vector3(0.0, 0.0, -hd), true, w - 0.06,
+		Vector3(0.0, 0.0, -1.0), cy, 4.0)
+	_facade_strip(p, "cornice_4m", Vector3(0.0, 0.0, hd), true, w - 0.06,
+		Vector3(0.0, 0.0, 1.0), cy, 4.0)
+	_facade_strip(p, "cornice_4m", Vector3(-hw, 0.0, 0.0), false, d - 0.06,
+		Vector3(-1.0, 0.0, 0.0), cy, 4.0)
+	_facade_strip(p, "cornice_4m", Vector3(hw, 0.0, 0.0), false, d - 0.06,
+		Vector3(1.0, 0.0, 0.0), cy, 4.0)
 
 
 ## 雨落管：贴在一只外墙角上的 φ0.1 竖管 + 底部出水弯头。纯视觉。
 func _house_downpipe(p: Node3D, w: float, d: float, h: float) -> void:
-	var m := mat_metal_trim()
-	var r := DOWNPIPE_D * 0.5
 	var x := w * 0.5 + 0.03
 	var z := d * 0.5 + 0.03
+	# 建模雨落管：3.0 米标准段按楼高纵向拉伸（管径横向不变），带吊卡与出水弯头。
+	if _facade_model_scaled(p, "downpipe", Vector3(x, 0.0, z), Vector3.ZERO,
+			Vector3(1.0, h / 3.0, 1.0)):
+		return
+	var m := mat_metal_trim()
+	var r := DOWNPIPE_D * 0.5
 	add_cylinder(p, Vector3(x, h * 0.5, z), r, h, m, Vector3.ZERO, false)
 	add_cylinder(p, Vector3(x + r + 0.09, 0.09, z), r, 0.18, m, Vector3(0, 0, PI * 0.5), false)
 
@@ -1724,8 +1827,10 @@ func _house_roof_details(p: Node3D, w: float, d: float, h: float,
 	var roof_y := h + SLAB_T
 	if variant < 55:
 		# 屋顶杂物：水箱 + 木箱 + 天线，暗示这里曾经有人住
-		add_visual(p, Vector3(w * 0.24, roof_y + 0.6, d * 0.22),
-			Vector3(0.9, 1.2, 0.9), mat_metal_dark())
+		# 水箱走建模件（带支架/箍带/梯子），模型缺失才回落到方箱。
+		if not add_model(p, "facade/roof_tank", Vector3(w * 0.24, roof_y, d * 0.22)):
+			add_visual(p, Vector3(w * 0.24, roof_y + 0.6, d * 0.22),
+				Vector3(0.9, 1.2, 0.9), mat_metal_dark())
 		add_visual(p, Vector3(-w * 0.24, roof_y + 0.45, -d * 0.24),
 			Vector3(0.8, 0.9, 0.8), mat_simple(Color(0.42, 0.34, 0.24), "wood"))
 		if variant < 40:
@@ -1839,6 +1944,10 @@ func _house_2story(p: Node3D) -> void:
 	# 梯段那一列在室内环境下不产面，端点悬在梯口会离最近导航面 1 米以上、
 	# 链接不生效。摆在室内楼面中央（离墙 ≥1 米）就稳定连上，AI 靠这条链接拿到
 	# "楼上可达"的路径；真正的爬楼由 enemy._climb_to 直接平移 + 登步完成。
+	# 外墙消防梯：贴西墙（这一面两层的门窗都不开），落地一段 3 米、带两层平台与护笼。
+	# 纯装饰、无碰撞：梯段悬在墙外 0.2 米，不改变楼内导航，也不给玩家提供第二条上楼路径。
+	add_model(p, "facade/fire_escape", Vector3(-(2.0 + 0.02), 0.0, 0.0),
+		Vector3(0.0, -PI * 0.5, 0.0))
 	var stair_link := NavigationLink3D.new()
 	stair_link.name = "StairLink"
 	stair_link.start_position = Vector3(TWO_NAV_X, 0.05, TWO_NAV_Z)

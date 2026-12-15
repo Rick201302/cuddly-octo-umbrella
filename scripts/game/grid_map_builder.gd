@@ -50,6 +50,23 @@ func configure(data: Dictionary) -> void:
 	layout = data
 
 
+## 分帧建图：main 统一用 build_staged() 进对局，这里直接构建瓦片图。
+## 以前没有这个方法，于是继承了 LevelBuilder 的都市程序化建图：布局被整张忽略，
+## play_bounds / player_spawn 停在默认值（Rect2(-32,-32,64,64) / (0,0.1,137)），
+## 玩家一出生就在边界外，开局立刻弹出「超出行动区域」。
+func build_staged(on_step: Callable = Callable()) -> void:
+	if on_step.is_valid():
+		on_step.call(0.12, "正在建造战场")
+	await get_tree().process_frame
+	build()
+	if on_step.is_valid():
+		on_step.call(0.97, "战场就绪")
+	await get_tree().process_frame
+
+
+## 按 layout 重建整张地图：先清空上一张图留下的收集表，再依次铺地面与裙边、
+## 处理固定结构/手动瓦片/扩展规则、模块化房间与建筑预制件，最后合批并烘导航。
+## 会重置 cover_points、buildings、play_bounds 等对外结果，只在整图重建时调用。
 func build() -> void:
 	cover_points.clear()
 	enemy_spawns.clear()

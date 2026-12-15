@@ -4,6 +4,11 @@ extends CharacterBody3D
 ## 第一人称控制器。武器逻辑委托给 WeaponController。
 
 const FPHandsScript := preload("res://scripts/player/fp_hands.gd")
+## 第三人称身体：和敌人同一套骨架 + soldier_body.glb 蒙皮，外加玩家的盔/甲/背包层。
+## 联机替身（RemotePlayer）复用同一个组件，外观字段两端共用。
+const PlayerVisualScript := preload("res://scripts/player/player_visual.gd")
+## 损坏词条：从敌人身上扒下来的医疗品按档衰减药效。
+const GearDamageScript := preload("res://scripts/game/gear_damage.gd")
 
 signal died
 signal damaged(amount: float)
@@ -83,16 +88,29 @@ const RECOIL_SWING := [0.0, 0.9, -0.7, 1.3, -1.1, 0.6, -1.4, 1.0, -0.5, 1.25, -0
 # 鼠标行程扫过的角度缩到 1/N，开镜后"手指画多长、准星在屏幕上走多远"大致还成正比，
 # 这是高分倍镜手感最常见的折中。
 const SCOPE_SENS_MIN_ZOOM := 4.0
-const MAX_HEALTH := 100.0
-# 隐藏血容量（cc）：和 HP 是两套东西。HP 表示即时创伤承受度，
-# 血量表示累计失血；血量归零直接死亡，且从不显示数字，只靠屏幕去饱和表现。
+# 拟真血量只有一套：血容量（cc）。没有 HP，创伤直接换算成失血。
 const MAX_BLOOD := 5000.0
-const BLOOD_PER_DAMAGE := 22.0
-## 倒地：重伤状态下再挨打有 DOWNED_CHANCE 的概率晕倒，而不是直接死。
-## 触发条件是"血量低于 90"或"血容量流失超过 70%"。
+# 一点伤害约等于 20cc 全血：5000cc 对应 250 点净伤害。
+const BLOOD_PER_DAMAGE := 20.0
+## 七个部位，各自 100 点耐久。头/胸归零直接死亡；腹归零只算重伤；四肢归零是黑肢。
+const PART_MAX := 100.0
+const PART_ZONES := ["head", "thorax", "abdomen", "arm_l", "arm_r", "leg_l", "leg_r"]
+const PART_DAMAGE_MULT := {
+	"head": 2.2, "thorax": 1.0, "abdomen": 1.2,
+	"arm_l": 0.7, "arm_r": 0.7, "leg_l": 0.75, "leg_r": 0.75,
+}
+static func is_limb_zone(zone: String) -> bool:
+	return zone == "arm_l" or zone == "arm_r" or zone == "leg_l" or zone == "leg_r"
+## 血压由血容量、疼痛和肾上腺素推出来：满血 122/78，失血过半进入休克区。
+const BP_SYS_FULL := 122.0
+const BP_DIA_FULL := 78.0
+const BP_DOWNED := 70.0
+const BP_DEATH := 38.0
+## 失血分级 0 无 / 1 渗血 / 2 喷血 / 3 动脉，数值是每秒失血量（cc）。
+const BLEED_RATE_BY_TIER := [0.0, 14.0, 38.0, 95.0]
+## 倒地：血压掉到临界以下、或血容量低于 52% 时有概率晕倒，而不是直接死。
 const DOWNED_CHANCE := 0.35
-const DOWNED_HEALTH_BELOW := 90.0
-const DOWNED_BLOOD_RATIO := 0.30
+const DOWNED_BLOOD_RATIO := 0.52
 ## 倒地后固定三十秒，走完就死。倒计时不显示给玩家。
 const DOWNED_LIFE := 30.0
 ## 倒地时的视点高度与侧倾角：眼睛几乎贴地（0.18 米，比躺平的胸口再高一点），
@@ -115,15 +133,17 @@ const HEART_BEAT_FAST := 0.38
 ## 队友救治：站到倒地的替身旁边按住 F 三秒。
 const REVIVE_RANGE := 2.6
 const REVIVE_TIME := 3.0
-const BLEED_BLOOD_PER_SEC := 110.0
 var blood := MAX_BLOOD
-# 回复速度：用户 m03943「加快一点点」——上限抬到 160 后同步 +13%，满血耗时仍约 12 秒。
-const STAMINA_REGEN := 13.6
-const STAMINA_SPRINT_COST := 15.0
-const STAMINA_JUMP_COST := 13.0
-const STAMINA_DELAY := 1.5
-# 体力见底时腿发沉：低于 30 后走路/蹲行降速，冲刺本身继续消耗到 0。
-const LOW_STAMINA_THRESHOLD := 30.0
+# 手感优先：满体力冲刺约 14.5 秒，停下不到 1 秒就开始回，约 7 秒回满。
+# 轻装走路也能慢慢回（WALK_REGEN_RATIO），负重走路只掉不回。
+const STAMINA_REGEN := 22.0
+const STAMINA_SPRINT_COST := 11.0
+const STAMINA_JUMP_COST := 11.0
+const STAMINA_DELAY := 0.9
+# 轻装边走边回的比例：站着 100%，走路 45%，冲刺不回。
+const WALK_REGEN_RATIO := 0.45
+# 体力见底时腿发沉：低于上限的两成后走路/蹲行降速，冲刺本身继续消耗到 0。
+const LOW_STAMINA_RATIO := 0.2
 const LOW_STAMINA_WALK_MULT := 0.8
 # 摔落：落地竖直速度超过 8.5 m/s 开始受伤（约 2.5 米净落差），
 # 每超出 1 m/s 扣 5 点；单次伤害达到 35 点直接骨折。
@@ -186,7 +206,13 @@ enum ThrowMode { THROWABLE, SUPPORT_MARKER }
 # 蓄力时移动速度乘数：一只手握着拉环的雷，跑不快。
 const THROW_MOVE_MULT := 0.7
 
-var health := MAX_HEALTH
+## 七个部位耐久。头和胸归零直接死亡；四肢归零是黑肢（减益，不致死）。
+var part_hp: Dictionary = {}
+## 失血分级 0..3、受伤部位、抑制系数（1.0 = 伤口完整流血）。
+var bleed_tier := 0
+var bleed_zone := ""
+## 每次挨打自增：换弹、切镜、占点这类读条靠它判断有没有被打断。
+var damage_serial := 0
 # HUD 只认 player.grenades，所以每帧把 GameState 库存同步到这个镜像变量。
 var grenades := 3
 
@@ -248,12 +274,27 @@ var bleed_rate := 1.0
 # take_hit 已经在上面按部位滚过失血判定，take_damage 不再重复滚一次。
 var _bleed_roll_done := false
 var fracture := false
+## 骨折的是哪一段（"leg_l"/"leg_r"/"arm_l"/"arm_r"）。夹板只固定这一处。
+var fracture_zone := ""
 var _leg_damage_total := 0.0
 var _heartbeat_phase := 0.0
 
 # 肢体血量：归零之前只有半档轻效，归零后才真正残疾。
-var limb_arm := LIMB_MAX
-var limb_leg := LIMB_MAX
+## 兼容旧接口：手臂/腿部血量取左右两侧里更差的那一边，换算成 0..50 的老刻度。
+var limb_arm: float:
+	get:
+		return minf(float(part_hp.get("arm_l", PART_MAX)), float(part_hp.get("arm_r", PART_MAX))) * 0.5
+	set(value):
+		var full := clampf(value * 2.0, 0.0, PART_MAX)
+		part_hp["arm_l"] = full
+		part_hp["arm_r"] = full
+var limb_leg: float:
+	get:
+		return minf(float(part_hp.get("leg_l", PART_MAX)), float(part_hp.get("leg_r", PART_MAX))) * 0.5
+	set(value):
+		var full := clampf(value * 2.0, 0.0, PART_MAX)
+		part_hp["leg_l"] = full
+		part_hp["leg_r"] = full
 # 夹板恢复期剩余秒数：>0 时不能冲刺、移速略降。
 var splint_debuff := 0.0
 
@@ -284,6 +325,44 @@ const DEFIB_CHARGES := 3
 var defib_charges := 0
 var defib_cooldown := 0.0
 var _defib_layer: CanvasLayer
+
+# ================================================================ 生命体征测量
+# 血压/血氧不是随时能读的仪表：把袖带/探头贴到七个部位里的任意一处，跑完一次测量。
+# 徒手袖带只能读个大概（带 ±误差），带了便携监护仪才是精确读数。读数会随时间变旧。
+const MEASURE_TIME_CUFF := 3.4
+const MEASURE_TIME_DEVICE := 2.0
+const VITALS_STALE_AFTER := 45.0
+const CUFF_SYS_ERROR := 12.0
+const CUFF_DIA_ERROR := 8.0
+const CUFF_SPO2_ERROR := 5.0
+const VITAL_DEVICE_ID := "vital_monitor"
+
+var vitals_known := false
+var vitals_exact := false
+var vitals_sys := 0.0
+var vitals_dia := 0.0
+var vitals_spo2 := 0.0
+## 上次测量贴在哪个部位（七部位之一，不再只限手臂）。
+var vitals_site := ""
+## 兼容别名：旧读数与自检仍按 vitals_arm 读写，落到同一个字段上，旧读数不会炸。
+var vitals_arm: String:
+	get:
+		return vitals_site
+	set(value):
+		vitals_site = value
+var vitals_age := 9999.0
+var _measure_site := ""
+var _measure_left := 0.0
+var _measure_total := 0.0
+var _measure_exact := false
+
+# 药物副作用：血压/心率的短期偏移与失血加速，随时间衰减回零。
+var _side_bp := 0.0
+var _side_bpm := 0.0
+var _side_bleed := 0.0
+var _side_bp_left := 0.0
+var _side_bpm_left := 0.0
+var _side_bleed_left := 0.0
 ## 不写死类型：class_name 要等全局类缓存刷新，preload 出来的实例按 Variant 用。
 const DownedMinigameScript := preload("res://scripts/ui/downed_minigame.gd")
 var _defib_game
@@ -301,6 +380,8 @@ var _healing_move_mult := HEAL_MOVE_MULT
 # 进度条走完才结算的药效。中途中弹会清空 pending，库存不扣除。
 var _pending_medical: Dictionary = {}
 var _pending_medical_id := ""
+## 这一次治疗点在哪个部位上（""=旧的整体用药，auto_heal 与库存界面走这条）。
+var _pending_medical_zone := ""
 
 # 肾上腺素：15 秒内小幅加速且不消耗体力，药效结束时体力立刻清零。
 const ADRENALINE_TIME := 15.0
@@ -335,6 +416,8 @@ const RF_VIEW_SCALE := 1.35
 var _gear_view: GearHoldView
 ## 测距仪画中画瞄准镜。
 var _ranger_scope: RangefinderScope
+## 基地这类和平场景里枪是收起来的：开火/换弹/切模式一律不响应。
+var weapons_locked := false
 ## 举盾时枪与手臂被藏起来：记录是否是我们藏的，收盾后要还原。
 var _gear_hiding_weapon := false
 ## 上次上报给联机的道具状态签名，避免每帧发 RPC。
@@ -384,11 +467,14 @@ var _body_arms: Node3D
 var _hands: FPHandsScript
 var _body_timer := 0.0
 var _body_signature := ""
+## 第三人称蒙皮身体。第一人称下隐藏上半身、只留腿和躯干，避免方块穿帮。
+var _pvis: Node3D
 ## 走路/蹲行的迈步相位：两腿交替，视觉上"腿在动"。
 var _gait_phase := 0.0
 
 
 func _ready() -> void:
+	_reset_parts()
 	collision_layer = 2
 	collision_mask = 1 | 4
 	add_to_group("player")
@@ -477,17 +563,15 @@ func _build_body() -> void:
 	armor_mat.metallic = 0.2
 	armor_mat.roughness = 0.6
 
-	_build_legs(uniform)
-	_build_torso(uniform, gear)
+	# 身体不再用方块拼：换成和敌人一致的骨架 + soldier_body.glb 蒙皮，
+	# 护甲/头盔/胸挂/背包由 PlayerVisual 按装备数据叠在骨挂点上。
+	_build_player_visual()
 	_build_first_person_arms(uniform)
 	# 配装变化会走 _update_body_model → _build_body 重建手臂；新建网格默认在层 1，
 	# 不在这里补标就会吃不到视角补光，还会被倍镜 SubViewport 拍进镜片。
 	_mark_viewmodel(weapon)
-	_build_armor_on(_body_torso, armor_mat)
-	_build_leg_armor(armor_mat)
-	_build_arm_armor(armor_mat)
 	_build_shadow_proxy()
-	_body_signature = _loadout_signature()
+	_body_signature = _loadout_signature() + "|" + _look_signature()
 
 	# 手持道具与部署物：两个纯逻辑节点，挂在玩家下面，界面层通过 player.equipment
 	# / player.deployer 读状态，不直接碰它们的方法。
@@ -530,54 +614,6 @@ func _shadow_box(pos: Vector3, size: Vector3) -> void:
 	mesh.position = pos
 	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 	body.add_child(mesh)
-
-
-## 双腿：髋 → 膝 → 脚三段。两段等长，折叠后脚掌的横向位移正好抵消，
-## 鞋底仍落在 y=0；脚掌再反向转回来保持水平，不会跟着小腿斜插进地板。
-func _build_legs(uniform: StandardMaterial3D) -> void:
-	_body_legs = Node3D.new()
-	_body_legs.name = "Legs"
-	body.add_child(_body_legs)
-	# 骨盆跟腿一起下沉：蹲下时腰胯和腿是一套，不会分开。
-	_part(_body_legs, Vector3(0.0, 0.86, 0.02), Vector3(0.30, 0.16, 0.19), uniform)
-	_body_hips.clear()
-	_body_knees.clear()
-	_body_feet.clear()
-	for side in [-1.0, 1.0]:
-		var hip := Node3D.new()
-		hip.position = Vector3(0.14 * side, LEG_HIP_Y, 0.0)
-		_body_legs.add_child(hip)
-		_part(hip, Vector3(0.0, -LEG_THIGH_LEN * 0.5, 0.0),
-			Vector3(0.15, LEG_THIGH_LEN, 0.17), uniform)
-		var knee := Node3D.new()
-		knee.position = Vector3(0.0, -LEG_THIGH_LEN, 0.0)
-		hip.add_child(knee)
-		_part(knee, Vector3(0.0, -LEG_SHIN_LEN * 0.5, 0.0),
-			Vector3(0.15, LEG_SHIN_LEN, 0.17), uniform)
-		# 膝盖：没有这一段，蹲下时大腿看起来只是两块木板，加个方砖才像"弯曲的关节"。
-		_part(knee, Vector3(0.0, 0.0, 0.0), Vector3(0.16, 0.13, 0.18), uniform)
-		# 脚：没有脚掌时低头只看到两根木棍，加一块鞋底。
-		var foot := Node3D.new()
-		foot.position = Vector3(0.0, -LEG_SHIN_LEN, 0.0)
-		knee.add_child(foot)
-		_part(foot, Vector3(0.0, 0.035, -0.06), Vector3(0.15, 0.07, 0.26), uniform)
-		_body_hips.append(hip)
-		_body_knees.append(knee)
-		_body_feet.append(foot)
-
-
-## 上半身：胸腔 + 背心 + 腰腹 + 肩。刻意做矮、做薄、往后放，
-## 眼睛又在它前面 EYE_FORWARD，低头时先看到自己的腿，而不是一整块盖满屏幕的方块。
-func _build_torso(uniform: StandardMaterial3D, gear: StandardMaterial3D) -> void:
-	_body_torso = Node3D.new()
-	_body_torso.name = "Torso"
-	body.add_child(_body_torso)
-	_part(_body_torso, Vector3(0.0, 1.08, 0.05), Vector3(0.32, 0.34, 0.17), uniform)
-	# 胸前板：低头第一眼看到的是背心正面，不是盒子的顶面。
-	_part(_body_torso, Vector3(0.0, 1.06, -0.05), Vector3(0.28, 0.22, 0.05), gear)
-	_part(_body_torso, Vector3(0.0, 0.92, 0.03), Vector3(0.28, 0.16, 0.16), uniform)
-	_part(_body_torso, Vector3(-0.20, 1.22, 0.02), Vector3(0.14, 0.09, 0.18), gear)
-	_part(_body_torso, Vector3(0.20, 1.22, 0.02), Vector3(0.14, 0.09, 0.18), gear)
 
 
 ## 第一人称手部：挂在武器控制器下，跟着枪走。
@@ -631,32 +667,6 @@ func _update_hands(delta: float) -> void:
 		# 武器控制器只负责弹匣几何与阶段位移，手由 FPHands 画同一只左手。
 		reload_pose = arms_inv * weapon.hand.global_transform
 	_hands.update(right_pose, left_pose, reload_pose, reloading, delta)
-
-
-## 用一根带锥度的圆柱连接两点（上臂/前臂/握拳）。
-## 圆柱比等粗胶囊更像肢体：靠近肩/肘的一端粗，手腕一端细，
-## 两端再盖关节球，转折处不会出现方块拼接的硬尖角。
-func _segment(parent: Node3D, from_pos: Vector3, to_pos: Vector3, thickness: float,
-		mat: Material) -> MeshInstance3D:
-	var mesh := MeshInstance3D.new()
-	var dir := to_pos - from_pos
-	var cylinder := CylinderMesh.new()
-	# 局部 +Y 指向 to_pos：手腕/拳头那端收窄，肩肘那端保留厚度。
-	cylinder.top_radius = maxf(thickness * 0.42, 0.008)
-	cylinder.bottom_radius = maxf(thickness * 0.55, 0.010)
-	cylinder.height = maxf(dir.length(), 0.02)
-	cylinder.radial_segments = 10
-	cylinder.rings = 1
-	mesh.mesh = cylinder
-	mesh.material_override = mat
-	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var y_axis := dir.normalized()
-	var ref := Vector3.UP if absf(y_axis.dot(Vector3.UP)) < 0.95 else Vector3.BACK
-	var x_axis := y_axis.cross(ref).normalized()
-	var z_axis := x_axis.cross(y_axis).normalized()
-	mesh.transform = Transform3D(Basis(x_axis, y_axis, z_axis), (from_pos + to_pos) * 0.5)
-	parent.add_child(mesh)
-	return mesh
 
 
 ## 二维两骨 IK：给定脚相对髋的 (y,z)，解出髋角、膝相对角、脚掌补偿角。
@@ -738,63 +748,6 @@ func _build_downed_overlay() -> void:
 	layer.add_child(_downed_rect)
 
 
-func _build_armor_on(root: Node3D, armor_mat: StandardMaterial3D) -> void:
-	var loadout := GameState.player_loadout
-
-	# 插板位置跟着新的胸腔（中心 y=1.21、前后 ±0.06）走，贴住胸/背表面。
-	# 只看还完好的板：打废的那块从模型上消失，叠了几块就往外多贴一层。
-	var chest_layers := loadout.part_intact("chest")
-	var abdomen_layers := loadout.part_intact("abdomen")
-	var back_layers := loadout.part_intact("back")
-	if chest_layers > 0:
-		# 前后板拆成上下两片并压薄到 2.5cm：一整块 6cm 方砖在第一人称下太占视野。
-		var z := -0.075 - float(chest_layers - 1) * 0.012
-		_part(root, Vector3(0, 1.14, z), Vector3(0.30, 0.20, 0.03), armor_mat)
-		_part(root, Vector3(0, 0.95, z), Vector3(0.26, 0.12, 0.025), armor_mat)
-	if abdomen_layers > 0:
-		var z := -0.085 - float(abdomen_layers - 1) * 0.012
-		_part(root, Vector3(0, 0.86, z), Vector3(0.24, 0.12, 0.025), armor_mat)
-	if back_layers > 0:
-		var z := 0.115 + float(back_layers - 1) * 0.012
-		_part(root, Vector3(0, 1.14, z), Vector3(0.30, 0.20, 0.03), armor_mat)
-		_part(root, Vector3(0, 0.95, z), Vector3(0.26, 0.12, 0.025), armor_mat)
-	if loadout.part_intact("left_shoulder") > 0:
-		_part(root, Vector3(-0.20, 1.27, 0.02), Vector3(0.15, 0.05, 0.20), armor_mat)
-	if loadout.part_intact("right_shoulder") > 0:
-		_part(root, Vector3(0.20, 1.27, 0.02), Vector3(0.15, 0.05, 0.20), armor_mat)
-	if loadout.part_intact("left_side") > 0:
-		_part(root, Vector3(-0.19, 1.10, 0.02), Vector3(0.03, 0.24, 0.20), armor_mat)
-	if loadout.part_intact("right_side") > 0:
-		_part(root, Vector3(0.19, 1.10, 0.02), Vector3(0.03, 0.24, 0.20), armor_mat)
-
-
-## 上臂护甲挂在相机手臂上（不在躯干），否则抬手/侧身时护甲会留在原地。
-func _build_arm_armor(armor_mat: StandardMaterial3D) -> void:
-	# 这里原本加两块"上臂护甲"方砖。但第一人称只画了前臂（上臂在视野外），
-	# 那两块砖不和前臂相连、悬在画面下沿 —— 玩家看到的就是"第三只手"。
-	# 上臂护甲本来也不该出现在第一人称，留空即可（第三人称有自己的模型）。
-	pass
-
-
-
-## 大腿/膝部插板挂在髋/膝关节上：蹲下折腿时护甲跟着腿走，
-## 留在躯干组会跟着下沉到地下（原来的实现就是这个毛病）。
-func _build_leg_armor(armor_mat: StandardMaterial3D) -> void:
-	var loadout := GameState.player_loadout
-	var thigh_plate := "thighs" in loadout.armor_parts
-	var knee_plate := "knees" in loadout.armor_parts
-	if not thigh_plate and not knee_plate:
-		return
-	for i in _body_hips.size():
-		# 站姿时大腿板在 y=0.62、膝板在 y=0.38，换成相对髋/膝关节的局部坐标。
-		if thigh_plate:
-			_part(_body_hips[i], Vector3(0.0, -(LEG_HIP_Y - 0.62), 0.0),
-				Vector3(0.165, 0.26, 0.175), armor_mat)
-		if knee_plate:
-			_part(_body_knees[i], Vector3(0.0, -(LEG_HIP_Y - 0.38 - LEG_THIGH_LEN), -0.02),
-				Vector3(0.155, 0.11, 0.18), armor_mat)
-
-
 func _part(parent: Node3D, pos: Vector3, size: Vector3, mat: Material) -> MeshInstance3D:
 	var mesh := MeshInstance3D.new()
 	var box := BoxMesh.new()
@@ -831,8 +784,57 @@ func _update_body_model(delta: float) -> void:
 	if _body_timer > 0.0:
 		return
 	_body_timer = 0.5
-	if _loadout_signature() != _body_signature:
+	if _loadout_signature() + "|" + _look_signature() != _body_signature:
 		_build_body()
+
+
+## 第三人称身体：和敌人共享 rig + 蒙皮，所以蹲下、侧身、摆腿都由 HumanoidRig 算，
+## 这里只把节点挂上去、把第一人称要藏的部分藏掉。
+## 网格留在 layer 1：和原来的方块身体同一层，主相机看得见，倍镜 SubViewport
+## 只拍 VIEWMODEL_LAYER_BIT(2)，不会把整具身体拍进镜片。
+func _build_player_visual() -> void:
+	if _pvis != null and is_instance_valid(_pvis):
+		_pvis.queue_free()
+	_pvis = PlayerVisualScript.new()
+	_pvis.name = "PlayerVisual"
+	body.add_child(_pvis)
+	_pvis.build(_player_look())
+	# 第一人称：上半身（手臂/枪/胸挂）隐藏，头骨缩到 2%，镜头不会钻进头里。
+	_pvis.set_first_person(true)
+	_pvis.set_layers(1)
+	_pvis.set_cast_shadow(false)
+
+
+## 联机下发的「外观包」。字段名与 RemotePlayer 共用一套，
+## 缺字段的旧客户端在 PlayerVisual.normalize_cfg 里回退默认值。
+func net_look() -> Dictionary:
+	var loadout := GameState.player_loadout
+	var backpack := ""
+	# 玩家没有独立背包槽：重型胸挂带一个背包剪影，其它不带。
+	if String(loadout.rig_id) == "rig_heavy":
+		backpack = "backpack_small"
+	return {
+		"team": "blue",
+		"faction": "player",
+		"kind": "player",
+		"body_color": PlayerVisualScript.PLAYER_BODY_COLOR,
+		"gear_color": PlayerVisualScript.PLAYER_GEAR_COLOR,
+		"armor_level": loadout.armor_level,
+		"helmet_level": loadout.helmet_level,
+		"armor_parts": loadout.armor_parts.duplicate(),
+		"helmet_parts": loadout.helmet_parts.duplicate(),
+		"rig_id": String(loadout.rig_id),
+		"backpack": backpack,
+	}
+
+
+func _player_look() -> Dictionary:
+	return net_look()
+
+
+## 外观签名：装备颜色/部位变了才重建，15Hz 状态包不会触发重建。
+func _look_signature() -> String:
+	return PlayerVisualScript.cfg_key(net_look())
 
 
 func _input(event: InputEvent) -> void:
@@ -1172,6 +1174,10 @@ func pick_up_weapon(weapon_id: String) -> bool:
 		restored[str(i)] = bucket.pop_front()
 	weapon.apply_magazine_state(restored)
 	weapon.switch_to(clampi(target_index, 0, loadout_ids.size() - 1))
+	# 生涯：出击配装之外捡来的枪登记在案，撤离时自动折现，不能白拿成永久资产。
+	GameState.career_note_weapon(weapon_id)
+	# 缴获限定的特殊武器捡到手就永久登记，下次部署才带得出来。
+	GameState.grant_special_weapon(weapon_id)
 	# 换下来的枪放回地上：满槽捡枪只是"换手"，旧枪还在场里，还能捡回来。
 	if replaced_id != "":
 		_spawn_dropped_weapon(replaced_id)
@@ -1248,11 +1254,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if downed:
 		return
 	# 动作判定放在事件类型之外：暂停菜单允许把 B/F/L 重绑到鼠标键。
-	if event.is_action_pressed("fire_mode"):
+	if not weapons_locked and event.is_action_pressed("fire_mode"):
 		weapon.toggle_fire_mode()
 		return
 	if event.is_action_pressed("interact"):
-		# F 只管拾取；道具使用统一走左键（2026-12 要求）。
+		# 道具使用统一走左键（2026-12 要求）。
 		if _try_pick_up():
 			get_viewport().set_input_as_handled()
 		return
@@ -1338,11 +1344,6 @@ func _gear_blocks_weapon() -> bool:
 	return equipment != null and equipment.blocks_fire()
 
 
-## 给敌人/联机/HUD 读的公开别名，避免外部直接摸 equipment 内部状态。
-func is_holding_equipment() -> bool:
-	return equipment != null and equipment.is_holding()
-
-
 ## 找 PICKUP_RANGE 内最近的丢弃物并拾取。空 id 的占位物不参与，避免挡住旁边的真物品。
 func _try_pick_up() -> bool:
 	var nearest: DroppedItem = null
@@ -1403,8 +1404,9 @@ func _physics_process(delta: float) -> void:
 	# 侧身把重心探出支撑面：移速 ×0.8，蹲着侧身就是两层叠着来。
 	if lean_ratio() > 0.35:
 		speed *= LEAN_SPEED_MULT
-	# 体力低于 30 时步子发沉：走路和蹲行都降速；冲刺已经在消耗，不再叠这一层。
-	if not sprinting and stamina < LOW_STAMINA_THRESHOLD:
+	# 体力见底时步子发沉：走路和蹲行都降速；冲刺已经在消耗，不再叠这一层。
+	# 阈值按上限的两成取（负重压低上限后不会因为固定 30 而提前发沉）。
+	if not sprinting and stamina < maxf(10.0, stamina_cap() * LOW_STAMINA_RATIO):
 		speed *= LOW_STAMINA_WALK_MULT
 	# 蓄力投掷时一只手握着雷，移动速度压到 70%。
 	if throwing:
@@ -1584,13 +1586,28 @@ func _update_footsteps(delta: float) -> void:
 			if leg_hurt > 0.0 and pain_block <= 0.0:
 				pain = minf(100.0, pain + LEG_STEP_PAIN * leg_hurt)
 			# 3D 播放：脚步要有方向感，敌我都是。
+			# 材质跟着 AudioDirector 判定的空间走（街面=靴底、室内=布料、厂房=金属）。
+			var step_mat := _step_material()
 			if fracture:
 				# 骨折时脚步更沉：音高压低、音量抬高，走路一听就知道腿有问题。
-				Sfx.play_at("step", global_position, -1.0, 0.75)
+				Sfx.play_step_at(step_mat, global_position, -1.0, 0.75)
 			else:
-				Sfx.play_at("step", global_position, -3.0, randf_range(0.88, 1.12))
+				Sfx.play_step_at(step_mat, global_position, -3.0, randf_range(0.88, 1.12))
 	else:
 		_step_timer = 0.0
+
+
+## 脚下材质：读 AudioDirector 当前判定的空间；没有导演节点时退回靴底。
+func _step_material() -> String:
+	var director := get_tree().get_first_node_in_group("audio_director")
+	if director == null or not director.has_method("current_space"):
+		return "boot"
+	match String(director.call("current_space")):
+		"indoor":
+			return "cloth"
+		"factory":
+			return "metal"
+	return "boot"
 
 
 func _process(delta: float) -> void:
@@ -1605,12 +1622,14 @@ func _process(delta: float) -> void:
 	_update_limb_lock(delta)
 	_update_pain_block(delta)
 	_update_morphine(delta)
+	_update_vitals(delta)
 	_update_blind(delta)
 	# HUD 的"手雷 N [G]"只读 player.grenades，实际数量以库存为准。
 	grenades = GameState.item_count("grenade")
 	# 投掷输入先于开火处理：按住 G 的当帧就要置 throwing=true，
 	# 后面的开火分支才会被拦住。
 	_update_throw(delta)
+	_update_weapon_input()
 
 	var sway := _camera_sway()
 	# 后坐已经直接写进 _pitch，不再叠加会衰减的临时偏移，所以准星不会自动回正。
@@ -1710,11 +1729,39 @@ func _update_gear_view() -> void:
 			_ranger_scope.sync_camera()
 
 
+## 蒙皮身体的姿势：骨架自己算髋下沉、腿折叠、迈步，
+## 这里只喂「蹲了多少 / 侧了多少 / 走多快」，再把手部与第一人称可见性处理好。
+func _update_visual_pose(lean_pose: float, delta: float) -> void:
+	var crouch := _stance_smooth()
+	# 侧身仍是整个人从脚下往侧面倒，只是现在由根节点转、骨架跟着倒。
+	body.rotation.z = -lean_pose * LEAN_BODY_TILT
+	_update_hands(delta)
+	if _body_arms != null:
+		# 开镜时枪移到画面正中，握把姿势对不上，直接收起（准镜里也看不到手）。
+		_body_arms.visible = weapon == null \
+				or not (weapon.is_aiming() or weapon.ads_blend() > 0.5)
+	# 迈步相位：和方块版同一套算法，切模型时步频不会突然变。
+	var flat_speed := Vector2(velocity.x, velocity.z).length()
+	var gait := clampf(flat_speed / 3.0, 0.0, 1.0) if is_on_floor() else 0.0
+	if gait > 0.01:
+		_gait_phase = fmod(_gait_phase + delta * (3.0 + flat_speed * 2.2), TAU)
+	else:
+		_gait_phase = lerpf(_gait_phase, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+	_pvis.apply_pose(crouch, lean_pose)
+	_pvis.animate_locomotion(delta, flat_speed, _gait_phase)
+	# 骨架蹲下时骨盆往下走，把整体抬回去让鞋底贴地（和 RemotePlayer 一致）。
+	_pvis.position = Vector3(0.0, -_pvis.ankle_lift(), 0.0)
+
+
 ## 第一人称身体姿势：侧身整体倾斜 + 蹲下弯腰折腿 + 走路迈步。
 ## lean_pose 是"实际探出比例"（已按墙裁过），crouch_amount 决定蹲姿，
 ## 头和身体不会各插各的值。
 func _update_body_pose(lean_pose: float, delta: float) -> void:
 	if body == null:
+		return
+	# 蒙皮身体：蹲/侧身/迈步交给骨架，方块那套开关式 IK 只在没建成视觉时兜底。
+	if _pvis != null and is_instance_valid(_pvis):
+		_update_visual_pose(lean_pose, delta)
 		return
 	var crouch := _stance_smooth()
 	# 侧身不是只歪头：整个人从脚下往侧面倒（躯干再叠几度），
@@ -1764,6 +1811,14 @@ func _update_body_pose(lean_pose: float, delta: float) -> void:
 			# 脚掌必须反向转回来，否则侧身时鞋跟着翘起来。
 			_body_feet[i].rotation.z = lean_pose * (LEAN_BODY_TILT + 0.05)
 
+
+
+func _update_weapon_input() -> void:
+	# 倒地时双手按地，原来的实现就跳过整段开火输入（这段代码当时挂在身体姿态里、
+	# 只在"没倒地"的分支里跑）。挪出来后要自己挡一次，否则趴在地上还能开枪。
+	if downed:
+		weapon.set_aiming(false)
+		return
 	# 鼠标可见时（背包/调试面板）点击 UI 不应该同时开枪或开镜。
 	var mouse_ready := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 			or DisplayServer.get_name() == "headless"
@@ -1798,14 +1853,14 @@ func _update_body_pose(lean_pose: float, delta: float) -> void:
 			equipment.release_use()
 
 	# 包扎的两秒里双手都在忙，不能开火；蓄力投掷同理（WeaponController 只查 healing）。
-	if not fire_consumed and mouse_ready and not healing and not throwing and not gear_busy \
-			and Input.is_action_pressed("fire"):
+	if not fire_consumed and not weapons_locked and mouse_ready and not healing and not throwing \
+			and not gear_busy and Input.is_action_pressed("fire"):
 		if weapon.is_auto_mode():
 			weapon.try_fire()
 		elif Input.is_action_just_pressed("fire"):
 			weapon.try_fire()
 
-	if Input.is_action_just_pressed("reload"):
+	if not weapons_locked and Input.is_action_just_pressed("reload"):
 		weapon.start_reload()
 
 
@@ -1899,14 +1954,6 @@ func _cycle_throwable() -> void:
 
 
 ## HUD 蓄力条用：0..1，未蓄力时为 0。
-## 当前投掷物显示名，HUD 与调试用。支援弹读 GameState 的表，普通投掷物读原表。
-func current_throwable_label() -> String:
-	var item_id := _current_throwable_id()
-	if _is_marker_id(item_id):
-		return GameState.support_name(item_id)
-	return item_id
-
-
 func throw_charge_ratio() -> float:
 	return _throw_charge if _throw_charging else 0.0
 
@@ -2035,12 +2082,12 @@ func _release_throw() -> void:
 			projectile.fuse = 1.6
 		"impact":
 			# 碰炸：保险距离后第一次碰到墙/地面就炸；30 秒只是防止永远不炸的兜底。
-			projectile.damage = 110.0
-			projectile.radius = 6.5
+			projectile.damage = 94.0
+			projectile.radius = 6.0
 			projectile.fuse = 30.0
 		_:
-			# 破片手雷保持原来的 90 伤害和 2.6 秒引信。
-			projectile.damage = 90.0
+			# 破片手雷 78 伤害 / 2.6 秒引信（原来 90，平衡复核下调）。
+			projectile.damage = 78.0
 	get_parent().add_child(projectile)
 
 	var eye := camera.global_position
@@ -2147,12 +2194,13 @@ func _apply_fall_damage(speed: float) -> void:
 		return
 	if pain_block <= 0.0:
 		pain = minf(100.0, pain + damage * 0.6)
-	# 落地是双腿在承重：摔伤同时扣腿的肢体血，连续高处落地会把腿踩到归零。
-	damage_limb("leg", damage)
+	# 落地是双腿承重：直接扣一条腿的耐久，连续高处落地会把腿踩黑。
+	var fall_zone := "leg_l" if randf() < 0.5 else "leg_r"
 	if damage >= FALL_FRACTURE_DAMAGE:
 		fracture = true
+		fracture_zone = fall_zone
 		_leg_damage_total = maxf(_leg_damage_total, 80.0)
-	take_damage(damage)
+	take_damage(damage, false, fall_zone)
 
 
 # ================================================================ 体力
@@ -2184,6 +2232,15 @@ func _update_stamina(delta: float, sprinting: bool) -> void:
 		walk_drain += GameState.player_loadout.walk_drain_per_sec()
 		if walk_drain > 0.0:
 			drain_stamina(walk_drain * delta)
+		elif _stamina_delay <= 0.0:
+			# 轻装走路不扣体力，还按站定的一部分速度慢慢回：不用停下来等条，
+			# 边转移边回血才是快节奏。负重/腿伤走路是净支出，不给这一份回复。
+			var walk_regen := STAMINA_REGEN * WALK_REGEN_RATIO
+			walk_regen *= GameState.player_loadout.stamina_regen_mult()
+			walk_regen *= GameState.support_carry_load_mult()
+			walk_regen *= GameState.medical_load_mult()
+			walk_regen *= 1.0 - (1.0 - LEG_REGEN_MULT) * leg_hurt
+			stamina = minf(stamina_cap(), stamina + walk_regen * delta)
 	elif flat_speed < 0.5 and is_on_floor():
 		# 站定才回体力：走路只在负重/腿伤时扣，冲刺是持续支出。
 		# 负重越大回得越慢：头盔、胸挂、每块插板和三把枪都算在内。
@@ -2236,11 +2293,6 @@ func _update_limb_lock(delta: float) -> void:
 ## 吗啡的 7 秒无痛窗口。
 func _update_pain_block(delta: float) -> void:
 	pain_block = maxf(0.0, pain_block - delta)
-
-
-## 止血带是否还在锁着肢体（开火门禁用）。
-func limb_locked() -> bool:
-	return limb_lock > 0.0
 
 
 ## 吗啡是否还在镇痛窗口内（疼痛系统读取）。
@@ -2326,8 +2378,8 @@ func _update_wounds(delta: float) -> void:
 	else:
 		_grunt_timer = 0.0
 
-	# 体力见底时每 4 秒沉重喘息一次。
-	if stamina < 30.0:
+	# 体力见底时每 4 秒沉重喘息一次（阈值同移速：上限的两成）。
+	if stamina < maxf(10.0, stamina_cap() * LOW_STAMINA_RATIO):
 		_breath_timer -= delta
 		if _breath_timer <= 0.0:
 			_breath_timer = 4.0
@@ -2349,7 +2401,7 @@ func _update_bleeding(delta: float) -> void:
 		return
 
 	# 血越少跳得越快：满血 1.2 秒一次，空血 0.55 秒一次。
-	var ratio := clampf(health / MAX_HEALTH, 0.0, 1.0)
+	var ratio := blood_ratio()
 	var interval := lerpf(1.2, 0.55, 1.0 - ratio)
 	_heartbeat_phase += delta * TAU / interval
 	_heartbeat_timer -= delta
@@ -2357,11 +2409,258 @@ func _update_bleeding(delta: float) -> void:
 		_heartbeat_timer = interval
 		Sfx.play("heartbeat", -7.0, randf_range(0.98, 1.04))
 
-	# 失血扣的是隐藏血容量，不是 HP：屏幕发灰提示危险，但不触发受击红闪。
-	# 基础 110 cc/秒，重伤动脉约 286 cc/秒，5000cc 约能撑 18~45 秒。
-	blood = maxf(0.0, blood - bleed_rate * BLEED_BLOOD_PER_SEC * delta)
+	# 失血直接扣血容量：渗血 14 / 喷血 38 / 动脉 95 cc/秒，再乘医疗品的抑制系数。
+	# 有些药的副作用是加快失血（肾上腺素/高剂量止痛），临时加成算在这里。
+	blood = maxf(0.0, blood - bleed_rate_of_tier() * bleed_rate * (1.0 + _side_bleed) * delta)
 	if blood <= 0.0:
 		_die()
+
+## 当前失血速度（cc/秒）：分级表 × 抑制系数。
+func bleed_rate_of_tier() -> float:
+	var idx: int = clampi(bleed_tier, 0, BLEED_RATE_BY_TIER.size() - 1)
+	return float(BLEED_RATE_BY_TIER[idx])
+
+
+# ================================================================ 血压与部位
+
+## 血容量比例 0..1。
+func blood_ratio() -> float:
+	return clampf(blood / MAX_BLOOD, 0.0, 1.0)
+
+
+## 收缩压：血容量是主项，疼痛往下压、肾上腺素往上顶。
+func systolic_bp() -> float:
+	var ratio := blood_ratio()
+	var base: float = BP_SYS_FULL * pow(clampf(ratio, 0.10, 1.05), 1.15)
+	base += 14.0 if adrenaline > 0.0 else 0.0
+	base -= pain * 0.22
+	base += _side_bp
+	return clampf(base, 20.0, 210.0)
+
+
+## 舒张压：跟着收缩压同比例走。
+func diastolic_bp() -> float:
+	return clampf(systolic_bp() * 0.64, 12.0, 130.0)
+
+
+## 血压文本：HUD 与结算面板共用。
+func blood_pressure_text() -> String:
+	return "%d/%d" % [int(round(systolic_bp())), int(round(diastolic_bp()))]
+
+
+## 血氧饱和度（%）：跟血容量、失血急缓、疼痛走同一条曲线，不外接仪表数据。
+func spo2_value() -> float:
+	var v := 97.0 - (1.0 - blood_ratio()) * 22.0 - pain * 0.05
+	if bleeding:
+		v -= float(bleed_tier) * 2.2
+	return clampf(v, 50.0, 99.0)
+
+
+# ---------------------------------------------------------------- 测量
+
+## 部位能不能放袖带/探头：能测返回 ""，不能则返回原因。
+## 七部位任意一处都能测——袖带套手臂、探头贴胸腹或腿都一样出数。
+func can_measure(zone: String) -> String:
+	if not is_alive() or downed:
+		return "当前无法测量"
+	if measuring():
+		return "正在测量"
+	if not (zone in PART_ZONES):
+		return "这个部位测不了"
+	if part_ratio(zone) <= 0.15:
+		return "这一部位已废"
+	if bleeding and bleed_zone == zone and bleed_tier >= 3:
+		return "先止住这一部位的动脉出血"
+	return ""
+
+
+## 开始一次测量（会在 _process 里推进，被打断就作废）。
+func start_measure(zone: String) -> bool:
+	var why := can_measure(zone)
+	if why != "":
+		heal_failed.emit(why)
+		return false
+	_measure_site = zone
+	_measure_exact = device_owned()
+	_measure_total = MEASURE_TIME_DEVICE if _measure_exact else MEASURE_TIME_CUFF
+	_measure_left = _measure_total
+	Sfx.play("reload_in", -9.0, 1.3)
+	return true
+
+
+func measuring() -> bool:
+	return _measure_site != ""
+
+
+## 当前测量部位（七部位之一）。
+func measure_site() -> String:
+	return _measure_site
+
+
+## 旧名保留：医疗菜单的手臂按钮仍按这个名字读当前袖带位置。
+func measure_arm() -> String:
+	return _measure_site
+
+
+## 测量进度 0..1，医疗菜单画在按钮上。
+func measure_progress() -> float:
+	if not measuring() or _measure_total <= 0.0:
+		return 0.0
+	return clampf(1.0 - _measure_left / _measure_total, 0.0, 1.0)
+
+
+func cancel_measure() -> void:
+	_measure_site = ""
+	_measure_left = 0.0
+	_measure_total = 0.0
+
+
+## 背包里有没有便携监护仪：决定读数是精确值还是估算值。
+func device_owned() -> bool:
+	return GameState.item_count(VITAL_DEVICE_ID) > 0
+
+
+func vitals_available() -> bool:
+	return vitals_known
+
+
+func vitals_stale() -> bool:
+	return vitals_age > VITALS_STALE_AFTER
+
+
+## 一次读数：sys/dia/spo2 是按测量精度取整后的值，exact 表示用了监护仪。
+func vitals_reading() -> Dictionary:
+	return {
+		"sys": int(round(vitals_sys)),
+		"dia": int(round(vitals_dia)),
+		"spo2": int(round(vitals_spo2)),
+		"exact": vitals_exact,
+		"age": vitals_age,
+		"stale": vitals_stale(),
+		"site": vitals_site,
+		"arm": vitals_site,
+	}
+
+
+func _finish_measure() -> void:
+	var site := _measure_site
+	var exact := _measure_exact
+	_measure_site = ""
+	_measure_left = 0.0
+	_measure_total = 0.0
+	vitals_sys = systolic_bp()
+	vitals_dia = diastolic_bp()
+	vitals_spo2 = spo2_value()
+	if not exact:
+		# 徒手袖带读数有误差：每次测量重新滚一遍，读数会比真值高或低一截。
+		vitals_sys += randf_range(-CUFF_SYS_ERROR, CUFF_SYS_ERROR)
+		vitals_dia += randf_range(-CUFF_DIA_ERROR, CUFF_DIA_ERROR)
+		vitals_spo2 += randf_range(-CUFF_SPO2_ERROR, CUFF_SPO2_ERROR)
+	vitals_sys = clampf(vitals_sys, 20.0, 210.0)
+	vitals_dia = clampf(vitals_dia, 12.0, 130.0)
+	vitals_spo2 = clampf(vitals_spo2, 40.0, 100.0)
+	vitals_exact = exact
+	vitals_site = site
+	vitals_known = true
+	vitals_age = 0.0
+	Sfx.play("heartbeat", -14.0, 1.0)
+
+
+func _update_vitals(delta: float) -> void:
+	if vitals_known:
+		vitals_age += delta
+	if measuring():
+		_measure_left = maxf(0.0, _measure_left - delta)
+		# 挨打/换手直接作废：读条没走完就不出数。
+		if not is_alive() or downed or healing:
+			cancel_measure()
+		elif _measure_left <= 0.0:
+			_finish_measure()
+	_side_bp_left = maxf(0.0, _side_bp_left - delta)
+	_side_bpm_left = maxf(0.0, _side_bpm_left - delta)
+	_side_bleed_left = maxf(0.0, _side_bleed_left - delta)
+	if _side_bp_left <= 0.0:
+		_side_bp = 0.0
+	if _side_bpm_left <= 0.0:
+		_side_bpm = 0.0
+	if _side_bleed_left <= 0.0:
+		_side_bleed = 0.0
+
+
+## 部位耐久比例 0..1。
+func part_ratio(zone: String) -> float:
+	return clampf(float(part_hp.get(zone, PART_MAX)) / PART_MAX, 0.0, 1.0)
+
+
+## 黑肢：耐久归零的四肢。只给减益，不致死。
+func is_black_limb(kind: String) -> bool:
+	if kind == "arm":
+		return limb_arm <= 0.0
+	if kind == "leg":
+		return limb_leg <= 0.0
+	return false
+
+
+## 部位名（敌人/武器控制器两套命名）归到七个部位之一。
+func _zone_for_part(part: String) -> String:
+	if _is_head_part(part):
+		return "head"
+	if _is_leg_part(part):
+		return "leg_l" if randf() < 0.5 else "leg_r"
+	if _is_arm_part(part):
+		return "arm_l" if randf() < 0.5 else "arm_r"
+	if part in ["stomach", "abdomen", "pelvis"]:
+		return "abdomen"
+	return "thorax"
+
+
+## 爆炸/摔落这类没有部位信息的伤害按人体投影随机落点。
+func _random_zone() -> String:
+	var roll := randf()
+	if roll < 0.05:
+		return "head"
+	if roll < 0.45:
+		return "thorax"
+	if roll < 0.62:
+		return "abdomen"
+	if roll < 0.80:
+		return "arm_l" if randf() < 0.5 else "arm_r"
+	return "leg_l" if randf() < 0.5 else "leg_r"
+
+
+## 扣某个部位的耐久；头和胸归零直接死亡。
+func _damage_part(zone: String, amount: float) -> void:
+	if zone == "" or amount <= 0.0:
+		return
+	var left: float = maxf(0.0, float(part_hp.get(zone, PART_MAX)) - amount)
+	part_hp[zone] = left
+	if left > 0.0:
+		return
+	if zone == "head" or zone == "thorax":
+		_die()
+	elif zone == "abdomen":
+		# 腹部重伤：内脏出血，立刻顶到动脉级，必须马上处理。
+		bleed_tier = maxi(bleed_tier, 3)
+		bleeding = true
+		bleed_zone = zone
+		bleed_rate = 1.0
+
+
+func _reset_parts() -> void:
+	for zone: String in PART_ZONES:
+		part_hp[zone] = PART_MAX
+
+
+## 心率（次/分）：血容量越低、疼痛越重、肾上腺素越高、失血越急，跳得越快。
+## 医疗菜单的心电波形用它当扫描频率；这是唯一的心率来源，别在 UI 里另算一套。
+func pulse_bpm() -> float:
+	var bpm := 58.0 + (1.0 - blood_ratio()) * 82.0 + pain * 0.35
+	if adrenaline > 0.0:
+		bpm += 22.0
+	if bleeding:
+		bpm += float(bleed_tier) * 9.0
+	bpm += _side_bpm
+	return clampf(bpm, 42.0, 178.0)
 
 
 ## 心跳相位（0..1），HUD 用它让红色边缘和心跳声同拍。
@@ -2369,6 +2668,31 @@ func heartbeat_pulse() -> float:
 	if not bleeding:
 		return 0.0
 	return clampf(cos(_heartbeat_phase), 0.0, 1.0)
+
+
+# ================================================================ 生理状态快照
+
+## 生理状态快照：医疗菜单的心电波形和 HUD 的七部位人形都读这一份，UI 不再各自算一套。
+## 除 bpm 外全部归一化到 0..1；工程里没有来源的量一律给 0。
+func physio_state() -> Dictionary:
+	# 出血强度：当前档位速率 × 抑制系数，再除以最高一档（动脉 95 cc/s）。
+	var bleed := 0.0
+	if bleeding:
+		var top: float = float(BLEED_RATE_BY_TIER[BLEED_RATE_BY_TIER.size() - 1])
+		bleed = clampf(bleed_rate_of_tier() * bleed_rate / top, 0.0, 1.0)
+	# 呼吸幅度：体力见底时每 4 秒一声粗喘，剧痛时再叠六成。
+	var breath := clampf(maxf(1.0 - stamina_ratio(), pain * 0.006), 0.0, 1.0)
+	return {
+		"bpm": pulse_bpm(),
+		"pulse": heartbeat_pulse(),
+		"pain": clampf(pain / 100.0, 0.0, 1.0),
+		"stamina": stamina_ratio(),
+		"speed": clampf(velocity.length() / 8.0, 0.0, 1.0),
+		"bleed": bleed,
+		# adrenaline 存的是剩余秒数（最多 ADRENALINE_TIME 秒），按窗口长度归一才落进 0..1。
+		"adrenaline": clampf(adrenaline / ADRENALINE_TIME, 0.0, 1.0),
+		"breath": breath,
+	}
 
 
 # ================================================================ 压制
@@ -2434,8 +2758,42 @@ func _camera_sway() -> Vector2:
 
 # ================================================================ 医疗
 
+## 这一支药能不能用在这个部位上：能用返回 ""，不能用返回给玩家看的那句话。
+## 医疗菜单把它直接写在药名后面，玩家不用点了才知道白费。
+func medical_blocked_reason(item_id: String, zone := "") -> String:
+	if not is_alive() or downed:
+		return "当前无法治疗"
+	if healing:
+		return "正在治疗"
+	var item := Items.consumable(item_id)
+	if item.is_empty():
+		return "不是医疗品"
+	if GameState.item_count(item_id) <= 0:
+		return "没有库存"
+	if bool(item.get("morphine", false)) and _morphine_od > 0.0:
+		return "心跳已失控 — 这时不能再打吗啡"
+	var stop_bleed := bool(item.get("stop_bleed", false))
+	var fix := bool(item.get("fix_fracture", false))
+	# 止血类不拦「没有出血」：没伤口照样能包扎，只是白花一件物品（收益在 _finish_medical 结算）。
+	# 这里只剩「出血在别的部位」这条选错部位的提示，不是「不能用药」。
+	if stop_bleed and bleeding and zone != "" and bleed_zone != "" and zone != bleed_zone:
+		return "出血不在此部位"
+	# 纯固定类（夹板）同样不拦「没有骨折」：无伤也能固定，只是没有收益。
+	# 剩下的只有一条结构性限制——夹板只能绑四肢。急救包不接骨，不在此列。
+	var pure_fix := fix and not item.has("heal") and not item.has("blood") \
+			and not item.has("stop_pain") and not item.has("stop_bleed")
+	if pure_fix:
+		if zone != "" and not is_limb_zone(zone):
+			return "夹板只能固定四肢"
+		if zone != "" and fracture_zone != "" and zone != fracture_zone:
+			return "骨折不在此部位"
+	return ""
+
+
 ## 结算一次医疗物品。库存不足、已死亡、倒地或正在治疗时返回 false。
-func use_medical(item_id: String) -> bool:
+## zone 是医疗菜单选中的部位：给了就只治这一段（出血点、骨折点要对得上）。
+## 没有伤也能用：无出血/无骨折照样走完读条、扣掉物品，只是拿不到收益，不报错。
+func use_medical(item_id: String, zone := "") -> bool:
 	# 倒地时 is_alive() 仍为真（HP 被抬到 1 以上给 HUD 用），所以倒地要单独挡：
 	# 否则倒地状态下还能吃药，吗啡过量判定会被重新播种一轮计数。
 	if not is_alive() or downed or healing:
@@ -2444,7 +2802,7 @@ func use_medical(item_id: String) -> bool:
 	if item.is_empty():
 		return false
 	# 手雷/烟雾弹也在消耗品表里，但没有医疗字段，不能当药吃。
-	if not (item.has("heal") or item.has("stop_bleed")
+	if not (item.has("heal") or item.has("blood") or item.has("stop_bleed")
 			or item.has("fix_fracture") or item.has("stop_pain")
 			or item.has("adrenaline") or item.has("pain_block")
 			or item.has("stamina")):
@@ -2457,11 +2815,17 @@ func use_medical(item_id: String) -> bool:
 	if bool(item.get("morphine", false)) and _morphine_od > 0.0:
 		heal_failed.emit("心跳已失控 — 这时不能再打吗啡")
 		return false
+	# 部位对不上就别浪费这支药：菜单会把同样的原因写在按钮上。
+	var blocked := medical_blocked_reason(item_id, zone)
+	if blocked != "":
+		heal_failed.emit(blocked)
+		return false
 
 	# 只登记 pending，库存等进度条走完才在 _finish_medical 里扣除：
 	# 被打断或取消时物品仍留在背包。
 	_pending_medical = item.duplicate(true)
 	_pending_medical_id = item_id
+	_pending_medical_zone = zone
 	healing = true
 	# 每种药有自己的使用时长：止痛药最快，夹板最慢。数据没配就退回默认 2 秒。
 	_healing_total = maxf(0.1, float(item.get("use_time", HEAL_TIME)))
@@ -2472,8 +2836,8 @@ func use_medical(item_id: String) -> bool:
 	return true
 
 
-## 按"先止血、再固定、再止痛、最后补血"的优先级自动用药。
-## 每一档都保留备用方案：旧版补血只认 medkit，玩家手里全是绷带时毫无反应。
+## 按"先止血、再固定、再止痛"的优先级自动用药。
+## 包扎/接骨都只是处置伤口，不补血容量，所以这里没有「补血」一档。
 func auto_heal() -> bool:
 	if not is_alive():
 		return false
@@ -2488,18 +2852,12 @@ func auto_heal() -> bool:
 		if use_medical("bandage") or use_medical("medkit"):
 			return true
 	if fracture:
-		if use_medical("splint") or use_medical("medkit"):
+		if use_medical("splint"):
 			return true
 	if pain > 50.0 and use_medical("painkiller"):
 		return true
-	if health < MAX_HEALTH:
-		# 轻伤先用便宜的绷带，把急救包留给重伤；没绷带才动急救包。
-		if health >= MAX_HEALTH * 0.5 and use_medical("bandage"):
-			return true
-		if use_medical("medkit") or use_medical("bandage"):
-			return true
 
-	if bleeding or fracture or pain > 50.0 or health < MAX_HEALTH:
+	if bleeding or fracture or pain > 50.0:
 		heal_failed.emit("没有可用的医疗品")
 	else:
 		heal_failed.emit("没有需要处理的伤")
@@ -2520,63 +2878,72 @@ func _finish_medical() -> void:
 	_healing = 0.0
 	_healing_total = 0.0
 	_healing_move_mult = HEAL_MOVE_MULT
-	var item := _pending_medical
+	# 拷一份再改：库存表里的条目是 const 字典，直接写它会报只读。
+	var item: Dictionary = _pending_medical.duplicate(true)
 	var item_id := _pending_medical_id
+	var zone := _pending_medical_zone
 	_pending_medical = {}
 	_pending_medical_id = ""
+	_pending_medical_zone = ""
 	if item.is_empty():
 		return
 	# 读条期间库存可能被其它系统改动；没货就不结算药效。
 	if GameState.item_count(item_id) <= 0:
 		heal_failed.emit("医疗品已不在背包")
 		return
-	GameState.remove_item(item_id, 1)
+	# 从库存里挑「最破」的那一件：敌人掉落的残破品会先被用掉，不用玩家自己分辨。
+	var dmg_tier: String = GameState.take_item_for_use(item_id)
+	# 读条前登记的那份副本没有词条，这里补上：实际生效的是这一次拿出来的那一件。
+	item["damage_tier"] = dmg_tier
 	# 读条走完、物品真的扣掉了才算"使用医疗品"；中途取消的不记。
 	GameState.daily.report("heals", 1, GameState._daily_ctx())
 	GameState.career_bump("medkit", 1)
-	var heal := float(item.get("heal", 0))
-	if heal > 0.0:
-		health = minf(MAX_HEALTH, health + heal)
-	# 血袋补的是隐藏血容量，不回 HP。
-	var blood_gain := float(item.get("blood", 0))
+	# 从敌人身上扒下来的医疗品带损坏词条：完好/磕碰/残破按 1.0/0.55/0.2 衰减药效。
+	# 出发前在部署台买的都是完好品，没有词条，倍率 1.0，行为不变。
+	var effect: float = GearDamageScript.effect_mult(String(item.get("damage_tier", "")))
+	# 血袋补的是大剂量血容量。
+	var blood_gain: float = float(item.get("blood", 0)) * effect
 	if blood_gain > 0.0:
 		blood = minf(MAX_BLOOD, blood + blood_gain)
-	# 绷带只能压住一部分失血，止血粉/急救包才是全止。
-	if bool(item.get("stop_bleed", false)) and bleeding:
-		var stop_ratio := float(item.get("bleed_stop_ratio", 1.0))
-		if stop_ratio >= 1.0:
+	# 止血按分级：绷带只能处理渗血、把喷血压弱；止血粉压到喷血；止血带/急救包连动脉一起止。
+	# 标了部位时只认那一段的伤口：左腿在喷血，对右臂撒止血粉没有意义。
+	var wound_here := zone == "" or bleed_zone == "" or zone == bleed_zone
+	if bool(item.get("stop_bleed", false)) and bleeding and wound_here:
+		var stop_tier := int(item.get("stop_tier", 1))
+		# 止血比例也按损坏档打折：残破绷带压不住那么干净的伤口。
+		var stop_ratio := float(item.get("bleed_stop_ratio", 1.0)) * effect
+		if bleed_tier <= stop_tier:
 			bleeding = false
+			bleed_tier = 0
+			bleed_zone = ""
 			bleed_rate = 1.0
 		else:
 			bleed_rate = maxf(0.0, bleed_rate * (1.0 - stop_ratio))
-			# 压到 0.25 点/秒以下视为已止住，免得玩家被一条几乎不掉血的伤口永久拖着。
+			# 压到 0.25 以下视为已止住，免得玩家被一条几乎不掉血的伤口永久拖着。
 			if bleed_rate <= 0.25:
 				bleeding = false
+				bleed_tier = 0
+				bleed_zone = ""
 				bleed_rate = 1.0
-	if bool(item.get("fix_fracture", false)):
+	# 夹板只固定点中的那条腿/那只手。
+	var bone_here := zone == "" or fracture_zone == "" or zone == fracture_zone
+	if bool(item.get("fix_fracture", false)) and fracture and bone_here:
 		fracture = false
+		fracture_zone = ""
 		# 夹板固定后清零累计腿伤，否则下次擦伤会立刻再次骨折。
 		_leg_damage_total = 0.0
 	# 夹板刚绑好腿还发麻：7 秒内降速且不能冲刺（使用结束后才开始计时）。
-	var recovery := float(item.get("splint_recovery", 0.0))
+	var recovery := float(item.get("splint_recovery", 0.0)) * effect
 	if recovery > 0.0:
 		splint_debuff = maxf(splint_debuff, recovery)
-	# 肢体血：急救包直接回满两条，绷带每次各回一点，都各自封顶。
-	if bool(item.get("limb_heal", false)):
-		limb_arm = LIMB_MAX
-		limb_leg = LIMB_MAX
-	var limb_gain := float(item.get("limb_heal_amount", 0.0))
-	if limb_gain > 0.0:
-		limb_arm = minf(LIMB_MAX, limb_arm + limb_gain)
-		limb_leg = minf(LIMB_MAX, limb_leg + limb_gain)
 	if bool(item.get("stop_pain", false)):
 		pain = 0.0
 	# 止血带：彻底止血之外还锁住肢体 4 秒（开火/冲刺禁用，移速略降）。
-	var lock := float(item.get("limb_lock", 0.0))
+	var lock := float(item.get("limb_lock", 0.0)) * effect
 	if lock > 0.0:
 		limb_lock = maxf(limb_lock, lock)
 	# 吗啡：7 秒完全无痛，且不进 HUD。记账在窗口内超过两支就过量。
-	var block := float(item.get("pain_block", 0.0))
+	var block := float(item.get("pain_block", 0.0)) * effect
 	if block > 0.0:
 		pain_block = maxf(pain_block, block)
 		pain = 0.0
@@ -2590,6 +2957,24 @@ func _finish_medical() -> void:
 	if stamina_gain > 0.0:
 		stamina = minf(max_stamina, stamina + stamina_gain)
 		_stamina_delay = STAMINA_DELAY
+	# 副作用：真实药品不是纯增益。血压/心率的短期偏移与失血加速各自按秒衰减，
+	# 药效越猛副作用越明显（数据在 items.gd 的医疗条目里配）。
+	var side_bp := float(item.get("side_bp", 0.0))
+	if not is_zero_approx(side_bp):
+		_side_bp = clampf(_side_bp + side_bp, -60.0, 60.0)
+		_side_bp_left = maxf(_side_bp_left, float(item.get("side_time", 40.0)))
+	var side_bpm := float(item.get("side_bpm", 0.0))
+	if not is_zero_approx(side_bpm):
+		_side_bpm = clampf(_side_bpm + side_bpm, -50.0, 70.0)
+		_side_bpm_left = maxf(_side_bpm_left, float(item.get("side_time", 40.0)))
+	var side_bleed := float(item.get("side_bleed", 0.0))
+	if side_bleed > 0.0:
+		_side_bleed = clampf(_side_bleed + side_bleed, 0.0, 2.0)
+		_side_bleed_left = maxf(_side_bleed_left, float(item.get("side_bleed_time", 25.0)))
+	# 药物过量的钝痛：有些药停药后反而更疼，pain 会回弹到这一截。
+	var rebound := float(item.get("side_rebound_pain", 0.0))
+	if rebound > 0.0:
+		pain = clampf(pain + rebound, 0.0, 100.0)
 	heal_used.emit(String(item.get("name", item_id)))
 
 
@@ -2603,6 +2988,7 @@ func interrupt_healing(reason := "治疗被打断") -> void:
 	_healing_move_mult = HEAL_MOVE_MULT
 	_pending_medical = {}
 	_pending_medical_id = ""
+	_pending_medical_zone = ""
 	heal_failed.emit(reason)
 
 
@@ -2615,6 +3001,9 @@ func heal_progress() -> float:
 
 # ================================================================ 受击
 
+## 玩家受击的唯一入口：先打断包扎，再走盾牌与插板的概率格挡，没挡下才累计疼痛、
+## 断腿判定与出血，最后把伤害交给 take_damage。
+## 被挡下的命中提前返回，不产生疼痛和出血；from_dir 是子弹来向，缺省按挡不住处理。
 func take_hit(amount: float, part: String, ammo_id := "", armor_part := "", from_dir := Vector3.ZERO) -> void:
 	# 被命中（哪怕被护甲挡下）都会打断包扎，玩家不能边挨打边打药。
 	interrupt_healing()
@@ -2634,10 +3023,9 @@ func take_hit(amount: float, part: String, ammo_id := "", armor_part := "", from
 
 	# 只有真正打穿的命中才留下疼痛和后遗症。
 	var on_head := _is_head_part(part)
+	var zone := _zone_for_part(part)
 	if pain_block <= 0.0:
 		pain = minf(100.0, pain + amount * 0.8 * (1.5 if on_head else 1.0))
-	# 四肢被打穿会掉肢体血：手残端不稳枪，腿残走不快、扛不住体力。
-	damage_limb(limb_kind_for(part), amount)
 
 	# 敌人走 Loadout.resolve_part，传进来的是胸/大腿/膝等细部位；
 	# 武器控制器也可能传 head/legs/torso，两套命名都要认。
@@ -2646,6 +3034,7 @@ func take_hit(amount: float, part: String, ammo_id := "", armor_part := "", from
 		_leg_damage_total += amount
 		if amount > 40.0 or _leg_damage_total > 80.0:
 			fracture = true
+			fracture_zone = zone
 
 	# 任何部位被打穿都可能出血，头部/躯干概率更高、四肢低一些；
 	# 伤害越大越容易打穿血管。被护甲挡下的那发在上面已经 return，不会触发。
@@ -2662,17 +3051,27 @@ func take_hit(amount: float, part: String, ammo_id := "", armor_part := "", from
 			bleed_chance = 0.14
 		bleed_chance = clampf(bleed_chance * (0.55 + amount / 45.0), 0.05, 0.62)
 		if randf() < bleed_chance:
-			_start_bleeding(amount)
+			_start_bleeding(amount, zone)
 
 	_bleed_roll_done = true
-	take_damage(amount)
+	take_damage(amount, false, zone)
 	_bleed_roll_done = false
 
 
-## 开始/加重失血。持续时间越久越难止，HUD 按心跳与红边表现。
-func _start_bleeding(amount: float) -> void:
+## 开始/加重失血。分级由伤害量和部位决定：渗血 14、喷血 38、动脉 95 cc/秒。
+func _start_bleeding(amount: float, zone := "") -> void:
+	var tier := 1
+	if amount >= 40.0 or zone == "thorax" or zone == "abdomen":
+		tier = 2
+	if amount >= 60.0 and (zone == "thorax" or zone == "abdomen") and randf() < 0.35:
+		tier = 3
+	if tier < bleed_tier:
+		return
+	if tier > bleed_tier:
+		bleed_rate = 1.0
+	bleed_tier = tier
+	bleed_zone = zone
 	bleeding = true
-	bleed_rate = maxf(bleed_rate, clampf(0.8 + amount * 0.025, 0.8, 2.6))
 
 
 func _is_head_part(part: String) -> bool:
@@ -2728,11 +3127,16 @@ func damage_limb(kind: String, amount: float) -> void:
 
 ## ignore_invincible：越界判叛徒这类"规则惩罚"必须无视无敌/作弊面板，
 ## 否则计时读完玩家还活着，看起来就是"越界不死"的 bug。
-func take_damage(amount: float, ignore_invincible := false) -> void:
+func take_damage(amount: float, ignore_invincible := false, zone := "") -> void:
 	if not is_alive():
 		return
 	took_damage_session = true
 	if GameState.test_invincible and not ignore_invincible:
+		return
+	# 训练合同（前 4 张）零死亡：给受击反馈，但不扣血、不流血、不进倒地。
+	if GameState.career_training_safe() and not ignore_invincible:
+		damaged.emit(amount)
+		GamepadSupport.pulse("hurt")
 		return
 	# 手雷等直接走 take_damage 的伤害同样打断治疗。
 	interrupt_healing()
@@ -2747,25 +3151,34 @@ func take_damage(amount: float, ignore_invincible := false) -> void:
 		if downed_hp <= 0.0:
 			_die()
 		return
+	# 伤害落点：没传部位（爆炸/摔落）就按人体投影随机。
+	var hit_zone := zone if zone != "" else _random_zone()
 	# 爆炸/摔落没有部位信息，按伤害量单独滚一次失血。
 	if not _bleed_roll_done and amount >= 18.0 and not bleeding:
 		if randf() < clampf(0.08 + amount / 160.0, 0.08, 0.45):
-			_start_bleeding(amount)
-	health = maxf(0.0, health - amount)
+			_start_bleeding(amount, hit_zone)
 	# 挨打给一次重振：护甲挡下来的也会震（挡下的那一瞬间才是最重要的反馈）。
 	GamepadSupport.pulse("hurt")
-	# 每一发打穿都会流失血容量；血量归零也是死亡，和 HP 归零独立判定。
-	blood = maxf(0.0, blood - amount * BLOOD_PER_DAMAGE)
+	# 受击音：按伤害量给轻重，重伤才叠闷哼。走 take_damage 这一个出口，不会和 take_hit 双播。
+	Sfx.play_hurt(clampf(amount / 60.0, 0.15, 1.0))
+	# 唯一的伤害出口：先扣部位耐久，再按部位倍率换算成失血。
+	var zone_mult: float = float(PART_DAMAGE_MULT.get(hit_zone, 1.0))
+	_damage_part(hit_zone, amount * zone_mult)
+	if not is_alive():
+		damaged.emit(amount)
+		return
+	blood = maxf(0.0, blood - amount * BLOOD_PER_DAMAGE * zone_mult)
+	damage_serial += 1
 	damaged.emit(amount)
-	# 重伤状态下再挨打有概率晕倒。判定放在扣血之后，
-	# 所以同一次伤害既可能把血打空、也可能直接把人放倒（放倒优先于死亡）。
-	if health < DOWNED_HEALTH_BELOW or blood < MAX_BLOOD * DOWNED_BLOOD_RATIO:
+	# 休克判定：血压掉到临界以下（或血容量低于 52%）时再挨打有概率晕倒。
+	var shock := systolic_bp() < BP_DOWNED or blood < MAX_BLOOD * DOWNED_BLOOD_RATIO
+	if shock:
 		# downed_disabled 只给自检用：冒烟测试里会被反复打伤，
 		# 35% 的随机倒地会把"肢体血量"这类断言搅成随机失败。
 		if not downed_disabled and randf() < DOWNED_CHANCE:
 			_enter_downed()
 			return
-	if health <= 0.0 or blood <= 0.0:
+	if blood <= 0.0 or systolic_bp() < BP_DEATH:
 		_die()
 
 
@@ -2780,13 +3193,13 @@ func _enter_downed() -> void:
 	downed = true
 	downed_hp = DOWNED_HP_MAX
 	downed_life = DOWNED_LIFE
-	# HP 不能留在 0：is_alive() 还要为真，否则 HUD 会按死亡结算。
-	health = maxf(1.0, health)
+	# 倒地时血容量不能归零：is_alive() 还要为真，否则 HUD 会按死亡结算。
 	blood = maxf(1.0, blood)
 	healing = false
 	_healing = 0.0
 	_pending_medical = {}
 	_pending_medical_id = ""
+	_pending_medical_zone = ""
 	throwing = false
 	_throw_charging = false
 	if _downed_rect != null:
@@ -2822,9 +3235,10 @@ func _leave_downed(revive_health := 30.0) -> void:
 	downed = false
 	downed_life = 0.0
 	downed_hp = 0.0
-	health = clampf(revive_health, 1.0, MAX_HEALTH)
+	# 旧参数是"起来后多少 HP"，换算成血容量：30 HP ≈ 1500cc。
+	blood = clampf(revive_health * BLOOD_PER_DAMAGE, 1.0, MAX_BLOOD)
 	# 血容量给个下限，否则刚爬起来又立刻满足倒地条件。
-	blood = maxf(blood, MAX_BLOOD * 0.25)
+	blood = maxf(blood, MAX_BLOOD * 0.34)
 	if _downed_rect != null:
 		_downed_rect.color = Color(0.02, 0.02, 0.03, 0.0)
 	_set_downed_blur(false)
@@ -3045,10 +3459,13 @@ func _clear_revive() -> void:
 ## 死亡竞赛重生：清掉全部伤情/失血/致盲并回到指定点，不重建玩家对象。
 func revive_at(pos: Vector3) -> void:
 	took_damage_session = false
-	health = MAX_HEALTH
 	blood = MAX_BLOOD
 	bleeding = false
+	bleed_tier = 0
+	bleed_zone = ""
 	bleed_rate = 1.0
+	damage_serial = 0
+	_reset_parts()
 	downed = false
 	downed_life = 0.0
 	downed_hp = 0.0
@@ -3062,9 +3479,13 @@ func revive_at(pos: Vector3) -> void:
 	# 重生可能直接从倒地状态跳过来（没有走 _leave_downed），姿态也要复位。
 	_restore_downed_pose()
 	fracture = false
+	fracture_zone = ""
 	_leg_damage_total = 0.0
-	limb_arm = LIMB_MAX
-	limb_leg = LIMB_MAX
+	_reset_parts()
+	bleeding = false
+	bleed_tier = 0
+	bleed_zone = ""
+	bleed_rate = 1.0
 	splint_debuff = 0.0
 	limb_lock = 0.0
 	pain_block = 0.0
@@ -3083,6 +3504,7 @@ func revive_at(pos: Vector3) -> void:
 	_healing = 0.0
 	_pending_medical = {}
 	_pending_medical_id = ""
+	_pending_medical_zone = ""
 	velocity = Vector3.ZERO
 	global_position = pos
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -3093,11 +3515,11 @@ func revive_at(pos: Vector3) -> void:
 
 func _die() -> void:
 	GameState.career_bump("deaths", 1)
-	# 失血死亡时 health 可能仍是满的；不归零会让 is_alive() 继续为真，
-	# 下一帧 _update_bleeding 再次触发 _die()，形成每帧死亡/爆装的死循环。
-	health = 0.0
+	# 血容量必须归零：否则 is_alive() 继续为真，下一帧又触发一次 _die()。
 	blood = 0.0
 	bleeding = false
+	bleed_tier = 0
+	bleed_zone = ""
 	bleed_rate = 1.0
 	# 倒地中死亡（倒计时走完或被补掉）要一并清掉倒地态。
 	downed = false
@@ -3115,6 +3537,7 @@ func _die() -> void:
 	_healing_move_mult = HEAL_MOVE_MULT
 	_pending_medical = {}
 	_pending_medical_id = ""
+	_pending_medical_zone = ""
 	adrenaline = 0.0
 	limb_lock = 0.0
 	pain_block = 0.0
@@ -3138,4 +3561,4 @@ func _die() -> void:
 
 
 func is_alive() -> bool:
-	return health > 0.0
+	return blood > 0.0

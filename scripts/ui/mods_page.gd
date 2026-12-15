@@ -18,6 +18,7 @@ extends Control
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const LoadoutWorkshopScript := preload("res://scripts/ui/loadout_workshop.gd")
 const MatchPresetWorkshopScript := preload("res://scripts/ui/match_preset_workshop.gd")
+const DlcManagerScript := preload("res://scripts/game/dlc_manager.gd")
 
 const MODS_DIR := "user://mods"
 const LOADOUT_DIR := "user://mods/loadouts"
@@ -200,6 +201,7 @@ func _ensure_dirs() -> void:
 	DirAccess.make_dir_recursive_absolute(MODS_DIR)
 	DirAccess.make_dir_recursive_absolute(LOADOUT_DIR)
 	DirAccess.make_dir_recursive_absolute(MATCH_PRESET_DIR)
+	DirAccess.make_dir_recursive_absolute("user://dlc")
 
 
 func _open_mods_folder() -> void:
@@ -224,9 +226,81 @@ func _refresh() -> void:
 		_list_box.remove_child(child)
 		child.queue_free()
 
+	# 上半：剧情 DLC（每个包一行，开关立刻生效）。
+	_list_box.add_child(_list_header("剧情 DLC"))
+	for pack: Dictionary in DlcManagerScript.all_packs():
+		_list_box.add_child(_make_dlc_row(pack))
+
+	# 下半：配装文件。
+	_list_box.add_child(_list_header("配装文件"))
 	var files := _list_loadout_files()
 	for file_name in files:
 		_list_box.add_child(_make_file_row(file_name))
+
+
+func _list_header(title_text: String) -> Control:
+	var label := Label.new()
+	label.text = title_text
+	label.add_theme_font_size_override("font_size", 13)
+	label.add_theme_color_override("font_color", TacticalUI.TEXT_MUTED)
+	return label
+
+
+## 一个 DLC 一行：名称/版本/来源目录 + 启用开关。被停用的包整行压暗。
+func _make_dlc_row(pack: Dictionary) -> Control:
+	var id := String(pack.get("id", ""))
+	var enabled := bool(pack.get("enabled", false))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	row.custom_minimum_size = Vector2(0, 44)
+
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.add_theme_constant_override("separation", 2)
+	row.add_child(info)
+
+	var name_label := Label.new()
+	var version := String(pack.get("version", ""))
+	name_label.text = String(pack.get("name", id)) + ("" if version == "" else "  " + version)
+	name_label.add_theme_font_size_override("font_size", 15)
+	name_label.add_theme_color_override("font_color",
+			TacticalUI.TEXT_PRIMARY if enabled else TacticalUI.TEXT_MUTED)
+	info.add_child(name_label)
+
+	var sub := Label.new()
+	var chapters: Array = pack.get("chapters", [])
+	var where := "内置" if String(pack.get("source", "")) == "res://dlc" else "玩家"
+	var error := String(pack.get("error", ""))
+	if error != "":
+		sub.text = error
+	elif chapters.is_empty():
+		sub.text = "%s · 不含剧情" % where
+	else:
+		sub.text = "%s · %d 章" % [where, chapters.size()]
+	sub.add_theme_font_size_override("font_size", 12)
+	sub.add_theme_color_override("font_color", TacticalUI.TEXT_MUTED)
+	info.add_child(sub)
+
+	var toggle := Button.new()
+	toggle.name = "Dlc_" + id
+	toggle.text = "停用" if enabled else "启用"
+	toggle.focus_mode = Control.FOCUS_NONE
+	toggle.custom_minimum_size = Vector2(88, 32)
+	toggle.add_theme_font_size_override("font_size", 14)
+	TacticalUI.style_choice_button(toggle, false)
+	toggle.pressed.connect(_toggle_dlc.bind(id))
+	row.add_child(toggle)
+	return row
+
+
+func _toggle_dlc(id: String) -> void:
+	var pack := DlcManagerScript.find_pack(id)
+	if pack.is_empty():
+		return
+	var on := not bool(pack.get("enabled", false))
+	DlcManagerScript.set_enabled(id, on)
+	_set_status("%s：%s" % [String(pack.get("name", id)), "已启用" if on else "已停用"])
+	_refresh()
 
 
 func _list_loadout_files() -> Array[String]:

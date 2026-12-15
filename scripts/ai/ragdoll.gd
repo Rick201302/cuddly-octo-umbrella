@@ -137,6 +137,14 @@ func _make_chunk(info: Dictionary, dir: Vector3, strength: float, phys_mat: Phys
 	mesh_inst.material_override = source.material_override
 	if source.material_overlay != null:
 		mesh_inst.material_overlay = source.material_overlay
+	# 士兵 GLB 的阵营配色是挂在 surface override 上的（enemy.gd 的
+	# _attach_glb_soldier_mesh 逐面 set_surface_override_material），
+	# 只搬 material_override 会让碎块全部退回网格默认材质 —— 那就是尸体整具发白的原因。
+	if source.mesh != null:
+		for s_idx in source.mesh.get_surface_count():
+			var surf_mat := source.get_surface_override_material(s_idx)
+			if surf_mat != null:
+				mesh_inst.set_surface_override_material(s_idx, surf_mat)
 	body.add_child(mesh_inst)
 
 	add_child(body)

@@ -380,11 +380,6 @@ func _refresh_visible() -> void:
 			or (_cutter != null and _cutter.visible)
 
 
-## 是否正挡在镜头前（玩家用它决定要不要藏手/藏枪）。
-func is_showing() -> bool:
-	return _shield_shown or _rf.visible or _cutter.visible
-
-
 # ================================================================ 盾牌模型
 
 func _build_shield() -> void:

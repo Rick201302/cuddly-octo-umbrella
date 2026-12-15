@@ -120,15 +120,21 @@ var objectives: Array = []
 var _plan: Dictionary = {}
 ## 战役强制目标：非空时忽略随机洗牌，按这张表 + 标题生成计划。
 var _forced_kinds: Array[String] = []
+## 其中算「可选」的类型：不打也能撤离（生涯情报目标用它，避免顺路白送）。
+var _forced_optional_kinds: Array[String] = []
 var _forced_title := ""
 var _forced_extraction := true
+## 终局专用：必做目标全部完成后不自动收尾/开撤离，交给 main.gd 弹三选一面板决定。
+var manual_extraction := false
+## 训练合同：没有目标，开局直接进撤离阶段（枪都不用开，走过去就算过关）。
+var _forced_empty := false
 var _markers: Array[Node3D] = []
 var _rng := RandomNumberGenerator.new()
 
 # 按住 F 的当前目标与进度；换目标或松手就清零。
 var _hold_index := -1
 var _hold_elapsed := 0.0
-var _hold_start_health := 0.0
+var _hold_start_serial := 0.0
 
 # 撤离区状态。
 var _extraction_pos := Vector3.ZERO
@@ -136,6 +142,9 @@ var _extraction_need := 0.0
 var _extraction_elapsed := 0.0
 ## 撤离区是否已经在地图上生成（开局就生成，必做完成前只是"集结点"）。
 var _extraction_placed := false
+## 训练封场：撤离点由外部钉死在围栏里，不走按目标距离挑点的逻辑。
+var _extraction_override := Vector3.ZERO
+var _extraction_override_set := false
 
 ## QTE 小游戏层（接线 / 剪线）。
 var _qte: Node
@@ -172,15 +181,35 @@ func setup(level_ref: LevelBuilder, player_ref: Player, squad_ref: Squad, hud_re
 
 
 ## 战役用：固定目标顺序、HUD 标题、是否需要撤离。必须在 start() 之前调用。
-func set_forced_plan(kinds: Array[String], title: String, extraction: bool) -> void:
+## optional_kinds 里的目标类型算「可选」：不打也能撤离，但完成时照常发奖励、算进度。
+## 生涯合同的情报目标就走这里——情报必须是自己绕过去拿的，不能顺路自动到手。
+func set_forced_plan(kinds: Array[String], title: String, extraction: bool,
+		optional_kinds: Array[String] = []) -> void:
 	_forced_kinds = kinds.duplicate()
+	_forced_optional_kinds = optional_kinds.duplicate()
+	_forced_empty = false
 	_forced_title = title
 	_forced_extraction = extraction
 
 
+## 训练封场用：把撤离点钉在指定位置，围栏里的专用撤离区。
+func set_extraction_override(pos: Vector3) -> void:
+	_extraction_override = pos
+	_extraction_override_set = true
+
+
+## 训练合同用：不摆任何目标、不要求击杀，开局直接去撤离区。
+func set_extraction_only(title: String) -> void:
+	_forced_kinds = []
+	_forced_optional_kinds = []
+	_forced_empty = true
+	_forced_title = title
+	_forced_extraction = true
+
+
 ## 启动任务。必须自己检查 GameState.mission_op，避免误调用改变默认清剿模式。
 func start() -> bool:
-	if not GameState.mission_op:
+	if not GameState.mission_op and not GameState.career_training_safe():
 		return false
 	if state != State.IDLE:
 		return false
@@ -207,9 +236,14 @@ func start() -> bool:
 				str(dbg.get("pos", Vector3.ZERO))])
 	mission_started.emit(_plan)
 	_refresh_hud()
+	# 空目标（训练）没有可供 _complete_objective 触发的时机，开局直接转撤离。
+	if objectives.is_empty() and _forced_extraction:
+		_begin_extraction()
 	if hud != null and is_instance_valid(hud):
 		if _forced_title != "":
-			if _forced_extraction:
+			if _forced_empty:
+				hud.show_banner("%s — 前往撤离区" % _forced_title, 3.5)
+			elif _forced_extraction:
 				hud.show_banner("%s — 完成目标后撤离" % _forced_title, 3.5)
 			else:
 				hud.show_banner("%s — 完成目标" % _forced_title, 3.5)
@@ -230,6 +264,7 @@ func reset() -> void:
 	_carrying.clear()
 	_pending_objective = -1
 	_extraction_placed = false
+	_extraction_override_set = false
 	if _qte != null and is_instance_valid(_qte):
 		_qte.stop()
 	objectives = []
@@ -338,7 +373,10 @@ func _place_objectives() -> void:
 func _place_extraction(used: Array[Vector3]) -> void:
 	if _extraction_placed:
 		return
-	_extraction_pos = _pick_point(used, 0.0, POINT_MIN_FROM_PLAYER, objectives.size() + 1)
+	if _extraction_override_set:
+		_extraction_pos = _extraction_override
+	else:
+		_extraction_pos = _pick_point(used, 0.0, POINT_MIN_FROM_PLAYER, objectives.size() + 1)
 	used.append(_extraction_pos)
 	_markers.append(_make_marker(_extraction_pos, "撤离区", true))
 	_extraction_placed = true
@@ -568,13 +606,13 @@ func _update_hold_objective(delta: float) -> void:
 	if index != _hold_index:
 		_hold_index = index
 		_hold_elapsed = 0.0
-		_hold_start_health = player.health
+		_hold_start_serial = float(player.damage_serial)
 
 	# 1) 道具前置：破坏要 C4、侦察要相机，都得先去装备箱拿。
 	var need := String(NEEDS_ITEM.get(kind, ""))
 	if need != "" and GameState.mission_item_count(need) <= 0:
 		player.mission_interacting = false
-		_hint("需要 %s — 先去旁边的装备箱拿" % String(Items.mission_item(need).get("name", need)))
+		_hint("需要 %s" % String(Items.mission_item(need).get("name", need)))
 		return
 
 	# 2) 侦察：必须在 15~45 米外、面向目标、且中间没有遮挡。
@@ -583,11 +621,11 @@ func _update_hold_objective(delta: float) -> void:
 		var d := player.global_position.distance_to(target_pos)
 		if d < RECON_MIN_DISTANCE or d > RECON_MAX_DISTANCE:
 			player.mission_interacting = false
-			_hint("侦察距离 15~45 米（当前 %.0f 米）" % d)
+			_hint("距离不对 — 15~45 米")
 			return
 		if not _has_sight(target_pos + Vector3(0, 1.0, 0)):
 			player.mission_interacting = false
-			_hint("目标被遮挡 — 换个能看见的角度")
+			_hint("目标被遮挡")
 			return
 
 	# 3) QTE 型：按一下 F 进小游戏，不再靠"按住等进度条"。
@@ -614,9 +652,9 @@ func _update_hold_objective(delta: float) -> void:
 	var holding := Input.is_action_pressed("interact") and not player.healing
 	if holding:
 		# 中弹即打断：护甲挡下的命中不扣血，所以按血量有没有掉判断。
-		if player.health < _hold_start_health - 0.01:
+		if float(player.damage_serial) > _hold_start_serial + 0.5:
 			_hold_elapsed = 0.0
-			_hold_start_health = player.health
+			_hold_start_serial = float(player.damage_serial)
 			player.mission_interacting = false
 			_hint("%s被打断 — 重新按住 F" % String(obj.get("label", "交互")))
 			return
@@ -915,6 +953,9 @@ func _complete_objective(index: int) -> void:
 		_refresh_hud()
 		return
 	obj["status"] = "completed"
+	# 生涯情报：情报目标（按住 F 拷贝资料）转 completed 才算收到；它不搬箱子。
+	if kind == "intel":
+		GameState.career_run_intel = true
 	var node: Variant = obj.get("node", null)
 	if node != null and is_instance_valid(node) and node.has_method("complete"):
 		node.call("complete")
@@ -930,10 +971,12 @@ func _complete_objective(index: int) -> void:
 	_refresh_hud()
 	if hud != null and is_instance_valid(hud):
 		if reward > 0:
-			hud.show_banner("%s 完成 +¥%d" % [String(obj.get("label", "目标")), reward], 2.4)
+			hud.show_banner("%s 完成 +$%d" % [String(obj.get("label", "目标")), reward], 2.4)
 		else:
 			hud.show_banner("%s 完成" % String(obj.get("label", "目标")), 2.0)
 	if _required_remaining() == 0:
+		if manual_extraction:
+			return
 		if not _forced_extraction:
 			_finish(true)
 		else:
@@ -1058,6 +1101,14 @@ func _required_remaining() -> int:
 
 
 # ---- 撤离 ----
+
+## 公开接口：终局里玩家选了撤离/展示情报后由 main.gd 直接叫船。
+## 只从 ACTIVE 切进撤离流程，重复调用无副作用。
+func force_extraction() -> void:
+	if state != State.ACTIVE:
+		return
+	_begin_extraction()
+
 
 func _begin_extraction() -> void:
 	if state != State.ACTIVE:
@@ -1345,15 +1396,27 @@ func _enemies_within(center: Vector3, radius: float) -> int:
 ## Phase A 只做确定性计划：不调用全局随机数，避免扰动敌人生成与 AI 的随机流。
 ## 类型按 MissionDefs 的插入顺序取；类型少于必做数量时循环复用。
 func _build_plan() -> Dictionary:
+	if _forced_empty:
+		return {
+			"objectives": [], "required_count": 0, "optional_count": 0,
+			"extraction_radius": MissionDefsScript.EXTRACTION_RADIUS,
+			"extraction_hold_min": MissionDefsScript.EXTRACTION_HOLD_MIN,
+			"extraction_hold_max": MissionDefsScript.EXTRACTION_HOLD_MAX,
+			"extraction_hold": (MissionDefsScript.EXTRACTION_HOLD_MIN + MissionDefsScript.EXTRACTION_HOLD_MAX) * 0.5,
+		}
 	var kinds := MissionDefsScript.types_for_phase("B")
 	var objectives_out: Array = []
 	if not _forced_kinds.is_empty():
+		var required_count := 0
 		for kind in _forced_kinds:
-			objectives_out.append(_objective_entry(String(kind), true))
+			var need := not _forced_optional_kinds.has(String(kind))
+			if need:
+				required_count += 1
+			objectives_out.append(_objective_entry(String(kind), need))
 		return {
 			"objectives": objectives_out,
-			"required_count": objectives_out.size(),
-			"optional_count": 0,
+			"required_count": required_count,
+			"optional_count": objectives_out.size() - required_count,
 			"extraction_radius": MissionDefsScript.EXTRACTION_RADIUS,
 			"extraction_hold_min": MissionDefsScript.EXTRACTION_HOLD_MIN,
 			"extraction_hold_max": MissionDefsScript.EXTRACTION_HOLD_MAX,

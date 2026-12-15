@@ -22,6 +22,7 @@ var squad: Squad
 
 var _health_bar: ProgressBar
 var _health_label: Label
+var _body_panel: BodyPanel
 ## 血条上方的伤情标识：骨折 / 流血 / 疼痛 / 手脚伤 / 体力见底。
 var _status_icons: StatusIconRow
 ## 血条当前档位（0 绿 / 1 黄 / 2 红），只在跨档时重建 StyleBox，避免每帧新建资源。
@@ -200,6 +201,8 @@ var _smoke_rect: ColorRect
 # 隐藏血量的去饱和层：低血量时整屏渐灰，不显示数字。
 var _desat_rect: ColorRect
 var _desat_material: ShaderMaterial
+## 已应用的后处理档位（读 GameState.aa_mode）。-1 = 还没写过着色器参数。
+var _post_applied := -1
 
 # 两张全屏后处理层。放在 HUD 最底层：先染整个 3D 画面，
 # 准星、血量、弹药、受伤反馈再画在上面，保证 HUD 始终清晰可读。
@@ -232,6 +235,8 @@ var _thermal_env: Environment
 var _thermal_glow_saved := false
 # 开枪瞬间的热像过曝计时，倒数到 0 恢复正常画面。
 var _thermal_flash := 0.0
+## 音频/音乐状态推送节流：0.25 秒一次就够，逐帧写 AudioServer 会掉帧。
+var _audio_tick := 0.0
 ## 联机改地图/敌人数时会再次 bind()，HUD 节点和信号只能建/接一次。
 var _bound := false
 
@@ -566,7 +571,7 @@ func _build_status(root: Control) -> void:
 	vitals_card.offset_bottom = -28
 	root.add_child(vitals_card)
 
-	# HP 仍然显示；隐藏的是"血容量"（cc），只靠画面去饱和表现。
+	# 血容量条：0..100 对应 0..MAX_BLOOD cc；旁边是七部位人形图。
 	_health_bar = ProgressBar.new()
 	_health_bar.max_value = 100.0
 	_health_bar.value = 100.0
@@ -597,9 +602,19 @@ func _build_status(root: Control) -> void:
 	_health_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_health_label.offset_left = 32
 	_health_label.offset_top = -90
-	_health_label.offset_right = 220
+	_health_label.offset_right = 268
 	_health_label.offset_bottom = -66
 	root.add_child(_health_label)
+
+	# 七部位人形图：竖在血条左边，一眼看出哪条胳膊/腿被打废。
+	_body_panel = BodyPanel.new()
+	_body_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_body_panel.offset_left = 20
+	_body_panel.offset_top = -286
+	_body_panel.offset_right = 116
+	_body_panel.offset_bottom = -136
+	_body_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_body_panel)
 
 	# 低血量去饱和层：压在 3D 与 HUD 之间，取样屏幕纹理做灰度。
 	_desat_rect = ColorRect.new()
@@ -611,6 +626,7 @@ func _build_status(root: Control) -> void:
 	_desat_material.shader = load("res://scripts/ui/shaders/desat.gdshader")
 	_desat_material.set_shader_parameter("amount", 0.0)
 	_desat_rect.material = _desat_material
+	_apply_post_fx()
 	root.add_child(_desat_rect)
 	# 去饱和层压到最底：先处理 3D 画面，夜视/热成像滤镜再叠在上面，
 	# 否则低血量时会把夜视绿/热像灰一起洗成黑白。
@@ -847,7 +863,7 @@ func _hide_shockwave() -> void:
 
 
 func _on_leader_killed() -> void:
-	show_banner("敌方指挥链断裂 — 敌人失去协调", 2.5)
+	show_banner("敌方指挥链断裂", 2.5)
 
 
 func _on_damaged(_amount: float) -> void:
@@ -859,8 +875,6 @@ func _on_weapon_fired() -> void:
 	_thermal_flash = THERMAL_FLASH_TIME
 
 
-## 玩家站在烟里时用全屏灰雾挡住视线。3D 粒子负责"远处能看到一团烟"，
-## 这里负责"走进去就真的看不见"——粒子永远填不满第一人称视野。
 ## PVP/死亡竞赛常驻计分板。主机广播的 Net.scores 是唯一数据源。
 func _refresh_scoreboard() -> void:
 	if _score_label == null:
@@ -895,6 +909,8 @@ func _refresh_scoreboard() -> void:
 	_score_label.text = "\n".join(lines)
 
 
+## 玩家站在烟里时用全屏灰雾挡住视线。3D 粒子负责"远处能看到一团烟"，
+## 这里负责"走进去就真的看不见"——粒子永远填不满第一人称视野。
 func _update_smoke_overlay() -> void:
 	if _smoke_rect == null:
 		return
@@ -958,6 +974,20 @@ func _toggle_device() -> void:
 			return
 		# 只在"本局还没戴任何设备"时补戴一次；之后绝不自动换。
 		GameState.equipped_device = device
+	elif not _is_deathmatch_mode() and not GameState.device_owned(device):
+		# 上一局（射击场/死斗）全解锁时留下的佩戴记录可能不归你：摘掉，换一件真正买过的。
+		GameState.sanitize_equipped_device()
+		device = ""
+		for candidate in ["nvg_standard", "nvg_mono", "nvg_highgain", "nvg_wide"]:
+			if GameState.device_owned(String(candidate)):
+				device = String(candidate)
+				break
+		if device == "" and GameState.device_owned("thermal"):
+			device = "thermal"
+		if device == "":
+			_note("未佩戴光学设备")
+			return
+		GameState.equipped_device = device
 	# 只允许开关佩戴的这件：夜视或热成像，二选一。
 	if not (device.begins_with("nvg_") or device == "thermal"):
 		_note("光学设备无效")
@@ -979,6 +1009,12 @@ func _set_optic_device(device: String) -> void:
 	# 夜视与热成像共用一个字段，写入即自动互斥，不需要额外的关闭流程。
 	GameState.optic_device = device
 	Sfx.play("switch", -12.0)
+	# 夜视/热像决定整个世界环境用白天基准还是夜间压暗，必须在同一帧重算：
+	# 只等 main._process 的下一帧检测或 LightControl 的每秒轮询，黑天会先亮一下。
+	var root := get_tree().current_scene
+	if root != null and root.has_method("apply_time_of_day"):
+		root.call("apply_time_of_day")
+	LightControl.apply_now()
 	# 热成像下 3D 烟团也变淡：范围不变，浓度降低。
 	_apply_smoke_density(GameState.optic_device == "thermal")
 	_update_optics()
@@ -1539,6 +1575,50 @@ func _update_minimap() -> void:
 	_minimap.visible = _minimap.level != null
 
 
+## 把伤情/交火状态推给音频层：濒死心跳音量、音乐分层权重。
+## 交火判定用压制值：被子弹擦过或被压制就切战斗层，清场后自动回探索层。
+func _push_audio_state(delta: float, blood_ratio: float) -> void:
+	_audio_tick += delta
+	if _audio_tick < 0.25:
+		return
+	_audio_tick = 0.0
+	var downed := player != null and bool(player.downed)
+	Sfx.set_vitals(blood_ratio, downed)
+	var music := get_tree().get_first_node_in_group("music_director")
+	if music == null:
+		return
+	var in_combat := player != null and (float(player.suppression) > 0.0 or not player.is_alive())
+	# 紧张度只算真正跟玩家交上火的敌人。整场存活敌人数在大多数地图上恒定 ≥5，
+	# 拿它当输入会让战斗层从第一秒就锁死、探索层永远出不来（实测开局 8 个敌人）。
+	var engaged := 0
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		if not is_instance_valid(enemy):
+			continue
+		if enemy.has_method("is_alive") and not bool(enemy.call("is_alive")):
+			continue
+		var state_raw: Variant = enemy.get("state")
+		var alert_raw: Variant = enemy.get("alertness")
+		# State.COMBAT == 2（scripts/ai/enemy.gd:7）；警戒度 0~100，60 以上算咬着玩家。
+		var engaged_now: bool = (state_raw != null and int(state_raw) == 2) \
+				or (alert_raw != null and float(alert_raw) > 60.0)
+		if engaged_now:
+			engaged += 1
+	music.call("set_state", engaged, blood_ratio, in_combat)
+
+
+## HUD 的血压只显示量过的读数：没量过就是「—」，袖带估算标「约」，过期标「旧」。
+func _vitals_text() -> String:
+	if player == null or not player.vitals_available():
+		return "—"
+	var reading: Dictionary = player.vitals_reading()
+	var text := "%d/%d" % [int(reading.get("sys", 0)), int(reading.get("dia", 0))]
+	if not bool(reading.get("exact", true)):
+		text = "约 %s" % text
+	if bool(reading.get("stale", false)):
+		text = "%s（旧）" % text
+	return text
+
+
 func _process(delta: float) -> void:
 	# 小地图在早期 return 之前刷新：玩家还没武器时就该能看地图。
 	_update_minimap()
@@ -1547,6 +1627,8 @@ func _process(delta: float) -> void:
 	_update_smoke_overlay()
 	# 手持道具面板同理：没有武器时道具状态照样要显示。
 	_update_gear_ui()
+	# 计分板同样要早于武器检查：死亡竞赛/PVP 里手上没枪也得看 K/D。
+	_refresh_scoreboard()
 	_thermal_flash = maxf(0.0, _thermal_flash - delta)
 
 	if _note_timer > 0.0:
@@ -1554,17 +1636,22 @@ func _process(delta: float) -> void:
 		if _note_timer <= 0.0 and _note_label:
 			_note_label.visible = false
 
+	_apply_post_fx()
+
 	if player == null or player.weapon == null:
 		return
 
 	var w := player.weapon
-	_health_bar.value = player.health
-	_health_label.text = "HP %d" % int(round(player.health))
-	_update_health_visual(player.health)
+	var blood_ratio := player.blood_ratio()
+	_health_bar.value = blood_ratio * 100.0
+	_health_label.text = "血压 %s · 血 %d%%" % [
+		_vitals_text(), int(round(blood_ratio * 100.0))]
+	_update_health_visual(blood_ratio)
+	_push_audio_state(delta, blood_ratio)
 	_update_status_icons(player)
-	# 隐藏血容量（cc）：不显示数字，只在低于满值时把屏幕往黑白推。
+	if _body_panel != null:
+		_body_panel.update_parts(player)
 	if _desat_material != null:
-		var blood_ratio := clampf(player.blood / Player.MAX_BLOOD, 0.0, 1.0)
 		_desat_material.set_shader_parameter("amount", pow(1.0 - blood_ratio, 1.35))
 	# 弹药显示改成"当前弹夹余弹 / 备用弹夹数"；霰弹枪是管式装填，仍显示散装弹数。
 	if w.def.shell_reload:
@@ -1721,8 +1808,8 @@ func _set_scope_fill(on: bool) -> void:
 ## 射击模式图标：单发画 1 个子弹，连发画 3 个。
 ## 每个子弹是一个长方形弹壳加一个三角形弹头，不依赖贴图。
 ## 血条三档变色：绿 → 黄 → 红。只在跨档时重建 StyleBox，避免每帧新建资源。
-func _update_health_visual(health: float) -> void:
-	var ratio := clampf(health / Player.MAX_HEALTH, 0.0, 1.0)
+func _update_health_visual(ratio: float) -> void:
+	ratio = clampf(ratio, 0.0, 1.0)
 	var tier := 0
 	if ratio < 0.3:
 		tier = 2
@@ -1749,6 +1836,142 @@ func _update_status_icons(p: Player) -> void:
 	var limb := maxf(p.limb_severity(p.limb_arm), p.limb_severity(p.limb_leg))
 	_status_icons.set_status(
 		p.fracture, p.bleeding, p.pain > 50.0, limb > 0.35, p.stamina < 30.0)
+
+
+## 七部位人形图：纯 _draw 用椭圆拼一个正面人体（头圆、胸腹椭圆、四肢细椭圆），按部位耐久上色。
+## 绿(>=66%) → 黄(33%~66%) → 红(>0) → 近黑(0，黑肢)。
+class BodyPanel extends Control:
+	const OK := Color(0.30, 0.78, 0.42, 1.0)
+	const WARN := Color(0.93, 0.76, 0.20, 1.0)
+	const BAD := Color(0.88, 0.24, 0.22, 1.0)
+	const DEAD := Color(0.16, 0.16, 0.17, 0.95)
+	const BLOOD_DROP := Color(0.88, 0.24, 0.22, 0.95)
+	const ZONES := ["head", "thorax", "abdomen", "arm_l", "arm_r", "leg_l", "leg_r"]
+	var ratios: Dictionary = {}
+	var bleeding := false
+	var _dirty := true
+	## 生理微动分量（0~1）：来自 player.physio_state()，没有这个方法就一直为 0，人形静止。
+	var _pulse: float = 0.0
+	var _breath: float = 0.0
+
+	func update_parts(p: Player) -> void:
+		var changed := false
+		for zone: String in ZONES:
+			var r := p.part_ratio(zone)
+			if absf(float(ratios.get(zone, -1.0)) - r) > 0.005:
+				ratios[zone] = r
+				changed = true
+		if p.bleeding != bleeding:
+			bleeding = p.bleeding
+			changed = true
+		# 生理微动：跟着本函数的调用频率（HUD 每帧调）走，不另开 _process 计时器。
+		var physio: Vector2 = _read_physio(p)
+		if not is_equal_approx(physio.x, _pulse):
+			_pulse = physio.x
+			changed = true
+		if not is_equal_approx(physio.y, _breath):
+			_breath = physio.y
+			changed = true
+		# 有脉搏或呼吸时每帧都要重绘，微动才看得出来；静止时仍只按耐久变化重绘。
+		if _pulse > 0.0 or _breath > 0.0:
+			changed = true
+		if changed or _dirty:
+			_dirty = false
+			queue_redraw()
+
+	## 读脉搏 / 呼吸强度（0~1）：player 有 physio_state() 才调，返回 Dictionary 里取 pulse、breath。
+	## 没有这个方法、或者返回格式不对，就当 0，人形保持静止。
+	func _read_physio(p: Player) -> Vector2:
+		if not p.has_method("physio_state"):
+			return Vector2.ZERO
+		var st: Variant = p.call("physio_state")
+		if not (st is Dictionary):
+			return Vector2.ZERO
+		var d: Dictionary = st as Dictionary
+		return Vector2(
+			clampf(float(d.get("pulse", 0.0)), 0.0, 1.0),
+			clampf(float(d.get("breath", 0.0)), 0.0, 1.0))
+
+	func _color_for(r: float) -> Color:
+		if r <= 0.0:
+			return DEAD
+		if r < 0.33:
+			return BAD
+		if r < 0.66:
+			return WARN
+		return OK
+
+	func _draw() -> void:
+		# 底盘：半透明黑，和血条卡片同风格。
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.45), true)
+		# 微动：心跳给躯干 <=1.5% 缩放，呼吸给躯干 <=0.5px 上下位移。
+		# 相位直接取系统时间，不攒计时器；pulse/breath 为 0 时下面几项都是不动值。
+		var t: float = Time.get_ticks_msec() / 1000.0
+		var beat: float = 0.5 + 0.5 * sin(t * TAU * (0.9 + 0.9 * _pulse))
+		var breathe: float = sin(t * TAU * 0.25)
+		var torso_scale: float = 1.0 + 0.015 * _pulse * beat
+		var torso_shift: float = 0.5 * _breath * breathe
+		var cx: float = size.x * 0.5
+		var torso := Vector2(cx, 44.5 + torso_shift)
+		# 腿：大腿、小腿各一根细椭圆，膝弯断开；只改外观，耐久仍按整条腿算。
+		# 大腿根部压进腹下、小腿顶端压进大腿末端，接缝才不会被两个尖头掐出一道缝。
+		var leg_l_color: Color = _color_for(float(ratios.get("leg_l", 1.0)))
+		var leg_r_color: Color = _color_for(float(ratios.get("leg_r", 1.0)))
+		_draw_ellipse(Vector2(cx - 9.0, 95.0), Vector2(6.2, 17.0), leg_l_color)
+		_draw_ellipse(Vector2(cx - 10.0, 124.0), Vector2(5.2, 16.0), leg_l_color)
+		_draw_ellipse(Vector2(cx + 9.0, 95.0), Vector2(6.2, 17.0), leg_r_color)
+		_draw_ellipse(Vector2(cx + 10.0, 124.0), Vector2(5.2, 16.0), leg_r_color)
+		# 腹：比胸小一圈的椭圆。
+		_draw_ellipse(torso + Vector2(0.0, 24.0), Vector2(12.0, 11.5) * torso_scale, _color_for(float(ratios.get("abdomen", 1.0))))
+		# 胸：躯干主体，微动只作用在胸和腹上。
+		_draw_ellipse(torso, Vector2(17.0, 19.5) * torso_scale, _color_for(float(ratios.get("thorax", 1.0))))
+		# 双臂：上臂、前臂各一根细椭圆；同一侧两条手臂共用该侧耐久色。
+		var arm_l_color: Color = _color_for(float(ratios.get("arm_l", 1.0)))
+		var arm_r_color: Color = _color_for(float(ratios.get("arm_r", 1.0)))
+		_draw_ellipse(Vector2(cx - 23.0, 46.0), Vector2(4.6, 14.0), arm_l_color)
+		_draw_ellipse(Vector2(cx - 23.5, 70.0), Vector2(3.8, 13.5), arm_l_color)
+		_draw_ellipse(Vector2(cx + 23.0, 46.0), Vector2(4.6, 14.0), arm_r_color)
+		_draw_ellipse(Vector2(cx + 23.5, 70.0), Vector2(3.8, 13.5), arm_r_color)
+		# 头：正圆，压在胸上沿。
+		_draw_ellipse(Vector2(cx, 16.5), Vector2(8.6, 8.6), _color_for(float(ratios.get("head", 1.0))))
+		# 在流血：胸口叠三道 45° 斜纹（出血部位），右上角再留一滴红点做提示。
+		if bleeding:
+			_draw_blood_stripes(torso, Vector2(17.0, 19.5) * torso_scale)
+			draw_circle(Vector2(size.x - 9.0, 9.0), 4.0, BLOOD_DROP)
+
+	## 椭圆：Godot 没有 draw_ellipse，用 28 边形近似；radii 两个分量相等时就是正圆。
+	## 纯色填充 + 1px 描边，描边按填充亮度自动压暗 / 提亮，黑肢也看得见轮廓。
+	func _draw_ellipse(c: Vector2, radii: Vector2, fill: Color) -> void:
+		var seg: int = 28
+		var pts := PackedVector2Array()
+		for i: int in seg:
+			var a: float = TAU * float(i) / float(seg)
+			pts.append(c + Vector2(cos(a) * radii.x, sin(a) * radii.y))
+		draw_colored_polygon(pts, fill)
+		var edge: Color = fill.darkened(0.45) if fill.v > 0.30 else fill.lightened(0.20)
+		var line := PackedVector2Array(pts)
+		line.append(pts[0])
+		draw_polyline(line, edge, 1.0, true)
+
+	## 出血斜纹：沿 45° 方向采样，只保留落在椭圆内的点，等于用椭圆把线裁掉。
+	func _draw_blood_stripes(c: Vector2, radii: Vector2) -> void:
+		var dir := Vector2(0.7071, 0.7071)
+		# 比 BLOOD_DROP 压暗一档：胸腹已经变红时，红条纹仍能看出是叠上去的。
+		var stripe: Color = BLOOD_DROP.darkened(0.28)
+		# 采样长度取 rx+ry，保证斜线两端都能顶到椭圆边界，不会在边界前被截断。
+		var span: float = radii.x + radii.y
+		for k: int in 3:
+			var x_off: float = (float(k) - 1.0) * radii.x * 0.5
+			var pts := PackedVector2Array()
+			for i: int in 33:
+				var t: float = (float(i) / 32.0 * 2.0 - 1.0) * span
+				var p: Vector2 = c + Vector2(x_off, 0.0) + dir * t
+				var dx: float = (p.x - c.x) / radii.x
+				var dy: float = (p.y - c.y) / radii.y
+				if dx * dx + dy * dy <= 1.0:
+					pts.append(p)
+			if pts.size() >= 2:
+				draw_polyline(pts, stripe, 1.6, true)
 
 
 ## 血条上方的伤情图标行：纯 _draw 画，不依赖字体与贴图，没有状态就不占位。
@@ -2537,3 +2760,18 @@ func _refresh_support_label() -> void:
 	else:
 		_support_label.text = "支援 %s ×%d" % [name, left]
 		_support_label.add_theme_color_override("font_color", Color(0.90, 0.78, 0.52))
+
+
+## 后处理档位：与抗锯齿共用 GameState.aa_mode 这一档（关 / TAA / TAA+MSAA）。
+## 低档一个像素都不多算，中档只给很轻的一层，高档才把暗角与颗粒推明显。
+## 参数写在去饱和那张全屏层上：同一次整屏取样里把暗角、颗粒、分离色调一起做完。
+func _apply_post_fx() -> void:
+	if _desat_material == null:
+		return
+	var mode := clampi(GameState.aa_mode, 0, 2)
+	if mode == _post_applied:
+		return
+	_post_applied = mode
+	_desat_material.set_shader_parameter("post_amount", 1.0 if mode >= 1 else 0.0)
+	_desat_material.set_shader_parameter("vignette", 0.56 if mode >= 2 else 0.34)
+	_desat_material.set_shader_parameter("grain", 0.030 if mode >= 2 else 0.016)

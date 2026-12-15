@@ -8,6 +8,8 @@ extends CanvasLayer
 ## 左侧是三个专属枪位（两个主武器位 + 一个手枪位），右侧是 8×7 背包网格。
 ## 网格里的附件 / 消耗品 / 弹药可以左键拖动、按 R 或右键旋转 90°，
 ## 布局记在 _layout 里，刷新时优先沿用旧格子。背包打开时按 G 丢弃悬停物品。
+## 卡片顶部色条区分类别；拖拽时网格实时预览落点可否放置；
+## 「一键整理」按类别重排；手动布局存 user://inventory_layout.json，重启不丢。
 
 const DROPPED_ITEM_SCRIPT := preload("res://scripts/items/dropped_item.gd")
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
@@ -20,6 +22,26 @@ var _grid_scroll: ScrollContainer
 const CELL := 56
 const GAP := 2
 const DRAG_THRESHOLD := 6.0
+const LAYOUT_PATH := "user://inventory_layout.json"
+
+## 卡片顶部色条：按类别着色，扫一眼就能分出医疗/弹药/配件。
+const KIND_COLOR := {
+	"attachment": Color(0.42, 0.55, 0.72, 1.0),
+	"optic": Color(0.30, 0.68, 0.75, 1.0),
+	"mag": Color(0.58, 0.62, 0.68, 1.0),
+	"shell": Color(0.78, 0.62, 0.30, 1.0),
+	"ammo": Color(0.78, 0.62, 0.30, 1.0),
+	"consumable": Color(0.75, 0.32, 0.32, 1.0),
+	"mission": Color(0.96, 0.71, 0.24, 1.0),
+	"equipment": Color(0.38, 0.62, 0.42, 1.0),
+	"deployable": Color(0.38, 0.62, 0.42, 1.0),
+}
+## 一键整理的类别顺序：配件/瞄具在前，任务道具压底。
+const KIND_ORDER := {
+	"attachment": 0, "optic": 1, "mag": 2, "shell": 3, "ammo": 4,
+	"consumable": 5, "equipment": 6, "deployable": 7, "mission": 8,
+}
+var _sort_next := false
 
 ## 三个配装位：两个主武器位 + 一个手枪位，与 Player.loadout_ids 的下标一一对应。
 const LOADOUT_KEYS := ["large1", "large2", "sidearm"]
@@ -75,6 +97,7 @@ func _ready() -> void:
 	_ensure_inventory_action()
 	_strip_tab_focus()
 	_build()
+	_load_layout()
 
 
 # ================================================================ 输入
@@ -105,6 +128,8 @@ func _input(event: InputEvent) -> void:
 			if event is InputEventMouseMotion:
 				_ghost.position = (event as InputEventMouseMotion).position \
 					- _ghost.size * 0.5
+				if _grid != null:
+					_grid.queue_redraw()
 				return
 			if event is InputEventMouseButton:
 				var drag_click := event as InputEventMouseButton
@@ -375,6 +400,12 @@ func _build() -> void:
 	grid_head.add_theme_constant_override("separation", 10)
 	right.add_child(grid_head)
 	grid_head.add_child(_section_label("背包"))
+	var tidy := Button.new()
+	tidy.text = "一键整理"
+	tidy.custom_minimum_size = Vector2(76, 24)
+	tidy.add_theme_font_size_override("font_size", 11)
+	tidy.pressed.connect(_auto_arrange)
+	grid_head.add_child(tidy)
 	var grid_scale := Label.new()
 	grid_scale.text = "%d×%d" % [_cols, _rows]
 	grid_scale.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -478,8 +509,10 @@ func _refresh() -> void:
 	if _selected_key != "" and _card_by_key(_selected_key).is_empty():
 		_selected_key = ""
 
+	# 用能真正显示出来的堆数：inventory.size() 把目录里查不到的孤儿 id 也算进去了，
+	# 于是副标题写着「物资 7」、网格里只有 5 张卡。
 	_subtitle.text = "配件 %d　·　物资 %d" % [
-		GameState.equipped_attachments.size(), GameState.inventory.size()]
+		GameState.equipped_attachments.size(), GameState.inventory_stack_count()]
 	var prefix: String = "%s　·　" % _feedback if _feedback != "" else ""
 	_footer.text = prefix + "拖拽整理 · R 旋转 · G 丢弃 · %s 医疗菜单 · %s / ESC 关闭" % [
 		_action_key("medical_menu", "H"), _action_key("inventory", "TAB")]
@@ -753,13 +786,6 @@ func _plate_part_short(part: String) -> String:
 	return part
 
 
-func _gear_name_at_level(slot: String, level: int) -> String:
-	var gear := Items.gear_by_level(slot, level)
-	if gear.is_empty():
-		return "无"
-	return String(gear.get("name", "无"))
-
-
 ## 按配装下标取武器定义：优先读玩家实际携带的 id，读不到再退回默认三把。
 ## 注意：部署时"无"会被过滤，loadout_ids 可能只有 1-2 把；
 ## 超过实际数量的下标必须返回 null，不能退回默认名单里"凑"一把出来。
@@ -821,33 +847,33 @@ func _refresh_grid() -> void:
 			continue
 		var active := current_id != "" and GameState.get_attachment(current_id, slot) == aid
 		var mark := "●" if active else ""
+		var asize := _item_size("attachment", aid, attach)
 		cards.append({
 			"key": "att:%d:%s" % [attach_index, aid],
 			"id": aid,
 			"kind": "attachment",
 			"name": String(attach.get("name", aid)),
-			"base_w": 1, "base_h": 1,
+			"base_w": asize.x, "base_h": asize.y,
 			"text": String(attach.get("name", "")).substr(0, 3) + mark,
 			"color": attach_col,
 			"action": _on_attachment.bind(aid),
 		})
 
 	# 手持道具与部署物：已经在背包里就直接当格子物品，点一下切换到它/设为默认。
-	# 尺寸按实际手感给：盾牌最大（2×2），钳子和铁丝网各占两格，其余 1×1。
+	# 尺寸统一由 _item_size 决定：盾牌 2×2、断线钳 2×1、测距仪 1×1。
 	for item_id in GearDefs.equipment_ids():
 		var gid := String(item_id)
 		var gcount := GameState.item_count(gid)
 		if gcount <= 0:
 			continue
 		var gname := GearDefs.display_name(gid)
-		var gwide := 2
-		var gtall := 2 if gid == "ballistic_shield" else 1
+		var gsize := _item_size("equipment", gid)
 		cards.append({
 			"key": "gear:%s" % gid,
 			"id": gid,
 			"kind": "equipment",
 			"name": gname,
-			"base_w": gwide, "base_h": gtall,
+			"base_w": gsize.x, "base_h": gsize.y,
 			"text": "%s ×%d" % [gname, gcount],
 			"color": Color(0, 0, 0),
 			"mark": GameState.equipped_equipment == gid,
@@ -859,12 +885,13 @@ func _refresh_grid() -> void:
 		if dcount <= 0:
 			continue
 		var dname := GearDefs.display_name(did)
+		var dsize := _item_size("deployable", did)
 		cards.append({
 			"key": "deploy:%s" % did,
 			"id": did,
 			"kind": "deployable",
 			"name": dname,
-			"base_w": 2 if did == "wire_obstacle" else 1, "base_h": 1,
+			"base_w": dsize.x, "base_h": dsize.y,
 			"text": "%s ×%d" % [dname, dcount],
 			"color": Color(0, 0, 0),
 			"action": _select_deployable.bind(did),
@@ -877,12 +904,13 @@ func _refresh_grid() -> void:
 		var optic := Items.attachment_in_slot("optic", oid)
 		if optic.is_empty():
 			continue
+		var osize := _item_size("optic", oid)
 		cards.append({
 			"key": "optic:%s" % oid,
 			"id": oid,
 			"kind": "optic",
 			"name": String(optic.get("name", oid)),
-			"base_w": 2, "base_h": 1,
+			"base_w": osize.x, "base_h": osize.y,
 			"text": String(optic.get("name", oid)),
 			"color": optic_col,
 			"action": _on_carried_optic.bind(oid),
@@ -897,12 +925,13 @@ func _refresh_grid() -> void:
 			var mag_rounds := int(mag.get("rounds", 0))
 			var mag_cap := int(mag.get("capacity", 0))
 			var loaded_mark := "●" if bool(mag.get("loaded", false)) else ""
+			var msize := _item_size("mag", "", {"capacity": mag_cap})
 			cards.append({
 				"key": "mag:%d" % mag_uid,
 				"id": "mag_%d" % mag_uid,
 				"kind": "mag",
 				"name": "%s 弹夹" % mag_name,
-				"base_w": 2, "base_h": 1,
+				"base_w": msize.x, "base_h": msize.y,
 				"text": "%s%s 弹夹 %d/%d" % [loaded_mark, mag_name, mag_rounds, mag_cap],
 				"color": Color(0, 0, 0),
 				"action": _select_mag.bind(mag),
@@ -919,12 +948,13 @@ func _refresh_grid() -> void:
 			if shells <= 0:
 				continue
 			var shell_ammo := String(Items.ammo_def(sdef.ammo_id).get("name", "散弹"))
+			var ssize := _item_size("shell", sdef.ammo_id)
 			cards.append({
 				"key": "shell:%d" % i,
 				"id": sdef.ammo_id,
 				"kind": "shell",
 				"name": "%s 散弹" % sdef.display_name,
-				"base_w": 2, "base_h": 1,
+				"base_w": ssize.x, "base_h": ssize.y,
 				"text": "%s ×%d" % [shell_ammo, shells],
 				"color": ammo_col,
 				"action": Callable(),
@@ -936,12 +966,13 @@ func _refresh_grid() -> void:
 		var mcount := GameState.mission_item_count(mid)
 		if mcount <= 0:
 			continue
+		var misize := _item_size("mission", mid)
 		cards.append({
 			"key": "mission:%s" % mid,
 			"id": mid,
 			"kind": "mission",
 			"name": String(item.get("name", mid)),
-			"base_w": 2, "base_h": 1,
+			"base_w": misize.x, "base_h": misize.y,
 			"text": "%s ×%d" % [item.get("name", mid), mcount],
 			"color": mission_col,
 			"action": Callable(),
@@ -952,12 +983,13 @@ func _refresh_grid() -> void:
 		var count := GameState.item_count(id)
 		if count <= 0:
 			continue
+		var csize := _item_size("consumable", id, item)
 		cards.append({
 			"key": "use:%s" % id,
 			"id": id,
 			"kind": "consumable",
 			"name": String(item.get("name", id)),
-			"base_w": 2, "base_h": 1,
+			"base_w": csize.x, "base_h": csize.y,
 			"text": "%s ×%d" % [item.get("name", id), count],
 			"color": medical_col,
 			"action": _use_consumable.bind(id),
@@ -968,18 +1000,22 @@ func _refresh_grid() -> void:
 		var count := GameState.item_count(id)
 		if count <= 0:
 			continue
+		var am_size := _item_size("ammo", id, item)
 		cards.append({
 			"key": "ammo:%s" % id,
 			"id": id,
 			"kind": "ammo",
 			"name": String(item.get("name", id)),
-			"base_w": 2, "base_h": 1,
+			"base_w": am_size.x, "base_h": am_size.y,
 			"text": "%s ×%d" % [item.get("name", id), count],
 			"color": ammo_col,
 			"action": Callable(),
 		})
 
 	# 先回到胸挂决定的基准行数；放不下的卡片靠向下扩行解决，而不是让它们消失。
+	if _sort_next:
+		_sort_next = false
+		cards.sort_custom(_compare_cards)
 	_rows = _base_rows
 	_layout_items(cards)
 	var grow_guard := 0
@@ -1068,6 +1104,79 @@ func _dims_for(base_w: int, base_h: int, rot: int) -> Vector2i:
 	return Vector2i(base_w, base_h)
 
 
+## 格位尺寸统一入口：按物品真实体积 / 定义差异化，不再一刀切 2×1。
+## 医疗随 carry_size（与医疗携带预算、手册「占用格位」一致）；弹药随口径、
+## 弹匣随容量、配件随槽位，其余按 id 查表。info 传定义字典或额外字段。
+func _item_size(kind: String, id: String, info: Dictionary = {}) -> Vector2i:
+	match kind:
+		"consumable":
+			var cs := int(info.get("carry_size", 1))
+			if cs >= 4:
+				return Vector2i(2, 2)
+			if cs >= 2:
+				return Vector2i(cs, 1)
+			return Vector2i.ONE
+		"ammo":
+			var cal := String(info.get("caliber_id", ""))
+			if cal in ["9mm", "45", "46", "50ae"]:
+				return Vector2i.ONE
+			if cal in ["127x99", "127x55"]:
+				return Vector2i(2, 2)
+			return Vector2i(2, 1)
+		"mag":
+			var cap := int(info.get("capacity", 30))
+			if cap <= 20:
+				return Vector2i.ONE
+			if cap <= 45:
+				return Vector2i(2, 1)
+			return Vector2i(2, 2)
+		"shell":
+			return Vector2i(2, 1)
+		"optic":
+			if id == "reddot_micro" or id.begins_with("iron_"):
+				return Vector2i.ONE
+			if id in ["prism_thermal", "scope6x", "flip_1_3", "stack_1_6"]:
+				return Vector2i(3, 1)
+			return Vector2i(2, 1)
+		"attachment":
+			var slot := String(info.get("slot", ""))
+			match slot:
+				"muzzle":
+					if id in ["suppressor", "muzzle_supp_heavy"]:
+						return Vector2i(2, 1)
+					return Vector2i.ONE
+				"stock", "barrel":
+					return Vector2i(2, 1)
+				"mag":
+					if id in ["drum_45", "drum_60"]:
+						return Vector2i(2, 2)
+					if id == "extended":
+						return Vector2i(2, 1)
+					return Vector2i.ONE
+				"armor", "rig":
+					return Vector2i(2, 2)
+				"helmet":
+					return Vector2i(2, 1)
+			return Vector2i.ONE
+		"mission":
+			if id == "intel_case":
+				return Vector2i(2, 2)
+			if id == "c4_charge":
+				return Vector2i(2, 1)
+			return Vector2i.ONE
+		"equipment":
+			if id == "ballistic_shield":
+				return Vector2i(2, 2)
+			if id == "bolt_cutter":
+				return Vector2i(2, 1)
+			return Vector2i.ONE
+		"deployable":
+			if id == "wire_obstacle":
+				return Vector2i(2, 1)
+			return Vector2i.ONE
+	return Vector2i.ONE
+
+
 func _mark_used(used: Array, cell: Vector2i, w: int, h: int) -> void:
 	for dr in h:
 		for dc in w:
@@ -1126,6 +1235,9 @@ func _draw_card(node: Control, card: Dictionary) -> void:
 		border = TacticalUIScript.BORDER
 	node.draw_rect(rect, bg)
 	node.draw_rect(Rect2(Vector2(0.5, 0.5), rect.size - Vector2.ONE), border, false, 1.0)
+	var kind_color: Color = KIND_COLOR.get(String(card.get("kind", "")),
+		TacticalUIScript.BORDER)
+	node.draw_rect(Rect2(Vector2(1.0, 1.0), Vector2(rect.size.x - 2.0, 3.0)), kind_color)
 	var font := node.get_theme_default_font()
 	if font == null:
 		return
@@ -1248,7 +1360,7 @@ func _detail_meta_text(card: Dictionary) -> String:
 			bits.append(String(Items.SLOT_NAME.get(String(attach.get("slot", "")), "配件")))
 			var price := int(attach.get("price", 0))
 			if price > 0:
-				bits.append("¥%d" % price)
+				bits.append("$%d" % price)
 		"optic":
 			bits.append("携行瞄具")
 		"mag":
@@ -1261,7 +1373,7 @@ func _detail_meta_text(card: Dictionary) -> String:
 			bits.append("不可丢弃")
 		"consumable":
 			var use := Items.consumable(id)
-			bits.append("医疗/投掷物　¥%d" % int(use.get("price", 0)))
+			bits.append("医疗/投掷物　$%d" % int(use.get("price", 0)))
 			if use.has("use_time"):
 				bits.append("使用耗时 %.1f 秒" % float(use.get("use_time", 0.0)))
 		"ammo":
@@ -1275,7 +1387,7 @@ func _detail_meta_text(card: Dictionary) -> String:
 			bits.append("手持道具　%.1f kg" % GearDefs.weight(id))
 			var gprice := GearDefs.price(id)
 			if gprice > 0:
-				bits.append("¥%d" % gprice)
+				bits.append("$%d" % gprice)
 		"deployable":
 			bits.append("部署物　%.1f kg" % GearDefs.weight(id))
 			bits.append("剩余 %d" % GameState.deployable_left(id))
@@ -1335,6 +1447,8 @@ func _begin_drag() -> void:
 	_drag_base_h = int(card.get("base_h", 1))
 	_ghost.visible = true
 	_refresh_ghost()
+	if _grid != null:
+		_grid.queue_redraw()
 
 
 func _rotate_drag() -> void:
@@ -1345,6 +1459,8 @@ func _rotate_drag() -> void:
 		return
 	_drag_rot = 1 - (_drag_rot % 2)
 	_refresh_ghost()
+	if _grid != null:
+		_grid.queue_redraw()
 
 
 func _drag_dims() -> Vector2i:
@@ -1378,6 +1494,7 @@ func _finish_drag() -> void:
 	if cell.x >= 0 and cell.y >= 0 and _can_drop_at(cell, dims):
 		_layout[key] = {"cell": cell, "rot": _drag_rot % 2}
 		_feedback = ""
+		_save_layout()
 	else:
 		_feedback = "放不下，已退回原位"
 	_end_drag_state()
@@ -1417,6 +1534,8 @@ func _end_drag_state() -> void:
 	_drag_base_h = 1
 	if _ghost != null:
 		_ghost.visible = false
+	if _grid != null:
+		_grid.queue_redraw()
 
 
 func _cell_at_pointer() -> Vector2i:
@@ -1844,6 +1963,29 @@ func _draw_grid() -> void:
 			var rect := Rect2(float(c * CELL), float(r * CELL), float(CELL), float(CELL))
 			_grid.draw_rect(rect, TacticalUIScript.SURFACE_DISABLED)
 			_grid.draw_rect(rect.grow(-0.5), TacticalUIScript.BORDER_SUBTLE, false, 1.0)
+	# 拖拽落点预览：绿=可放，红=放不下，琥珀=弹药拖到弹夹上（装填）。
+	if not _dragging:
+		return
+	var cell := _cell_at_pointer()
+	if cell.x < 0 or cell.y < 0:
+		return
+	var dims := _drag_dims()
+	var preview := Rect2(float(cell.x * CELL), float(cell.y * CELL),
+		float(dims.x * CELL), float(dims.y * CELL))
+	var dragged := _card_by_key(_drag_key)
+	var target := _card_at_cell(cell)
+	var fill := Color(0.85, 0.30, 0.30, 0.22)
+	var edge := Color(0.85, 0.30, 0.30, 0.85)
+	if String(dragged.get("kind", "")) == "ammo" \
+			and String(target.get("kind", "")) == "mag":
+		fill = Color(TacticalUIScript.ACCENT.r, TacticalUIScript.ACCENT.g,
+			TacticalUIScript.ACCENT.b, 0.22)
+		edge = TacticalUIScript.ACCENT
+	elif _can_drop_at(cell, dims):
+		fill = Color(0.35, 0.75, 0.45, 0.20)
+		edge = Color(0.35, 0.75, 0.45, 0.85)
+	_grid.draw_rect(preview, fill)
+	_grid.draw_rect(preview.grow(-0.5), edge, false, 1.5)
 
 
 ## 简易货架式装箱：从左到右、从上到下找第一个放得下的位置。
@@ -1864,3 +2006,63 @@ func _pack(used: Array, w: int, h: int) -> Vector2i:
 						used[(r + dr) * _cols + (c + dc)] = true
 				return Vector2i(c, r)
 	return Vector2i(-1, -1)
+
+
+# ================================================================ 整理与布局持久化
+
+func _compare_cards(a: Dictionary, b: Dictionary) -> bool:
+	var ka := int(KIND_ORDER.get(String(a.get("kind", "")), 9))
+	var kb := int(KIND_ORDER.get(String(b.get("kind", "")), 9))
+	if ka != kb:
+		return ka < kb
+	var area_a := int(a.get("base_w", 1)) * int(a.get("base_h", 1))
+	var area_b := int(b.get("base_w", 1)) * int(b.get("base_h", 1))
+	if area_a != area_b:
+		return area_a > area_b
+	return String(a.get("name", "")) < String(b.get("name", ""))
+
+
+## 一键整理：清掉手动布局，按类别 + 面积重新装箱。
+func _auto_arrange() -> void:
+	_layout.clear()
+	_sort_next = true
+	_feedback = "已按类别整理"
+	_refresh()
+	_save_layout()
+
+
+func _save_layout() -> void:
+	var items := {}
+	for key in _layout.keys():
+		var entry: Dictionary = _layout[key]
+		var cell: Vector2i = entry.get("cell", Vector2i(-1, -1))
+		items[key] = {"cell": [cell.x, cell.y], "rot": int(entry.get("rot", 0))}
+	var file := FileAccess.open(LAYOUT_PATH, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(JSON.stringify({"cols": _cols, "rows": _base_rows, "items": items}))
+
+
+func _load_layout() -> void:
+	if not FileAccess.file_exists(LAYOUT_PATH):
+		return
+	var file := FileAccess.open(LAYOUT_PATH, FileAccess.READ)
+	if file == null:
+		return
+	var parsed: Variant = JSON.parse_string(file.get_as_text())
+	if not (parsed is Dictionary):
+		return
+	var data: Dictionary = parsed
+	_cols = int(data.get("cols", _cols))
+	_base_rows = int(data.get("rows", _base_rows))
+	_rows = _base_rows
+	var items: Dictionary = data.get("items", {})
+	for key in items.keys():
+		var entry: Dictionary = items[key]
+		var cell: Array = entry.get("cell", [])
+		if cell.size() != 2:
+			continue
+		_layout[String(key)] = {
+			"cell": Vector2i(int(cell[0]), int(cell[1])),
+			"rot": int(entry.get("rot", 0)) % 2,
+		}

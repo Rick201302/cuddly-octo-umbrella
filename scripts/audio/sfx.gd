@@ -17,6 +17,9 @@ var world_muted := false
 var world_volume := 0.85
 ## 枪械音效（0.0-1.0）：只作用于枪声，默认与世界音效分开调。
 var gun_volume := 1.0
+## 音乐音量（0.0-1.0）：只作用于 Music 总线上的背景音乐，界面音与枪声不受影响。
+## 音乐本身由 music_director / lobby_music 播，它们每次同步总线音量时读这个值。
+var music_volume := 0.8
 # 闪光弹期间的总音量压低倍率；1.0 正常，0.1 = 其他声音只剩 10%。
 # 这是最终生效值 = min(_flash_duck, _shock_duck)：两个声源各存一份，谁先结束都不会把另一方顶掉。
 var duck_linear := 1.0
@@ -64,6 +67,51 @@ var _gunshot_pitch_base: Dictionary = {
 	"m9": 1.0, "g17": 1.05, "mp5": 0.92,
 }
 
+## ---- 真实枪声样本（res://assets/audio/guns/<名称>.wav）----
+## 每把枪只对应一条录音：连发时听到的永远是同一个波形，音色稳定。
+## 微差交给 play_shot/play_shot_at 里的 ±2.5% 音高、±1dB 音量，不再换另一条录音。
+## 池子保留成数组只是为了让以后给同型号补第二条时不用改加载逻辑。
+## 素材全部是可商用的 CC0 现场录音，逐条来源/许可见 tools/fetch_gun_sounds.md。
+const GUN_SAMPLE_DIR := "res://assets/audio/guns/"
+const GUN_SAMPLE_POOLS := {
+	"ak47": ["ak47"],
+	"ak74m": ["ak74m"],
+	"ak12": ["ak12"],
+	"qbz95": ["qbz95"],
+	"qjb95": ["qjb95"],
+	"qbz191": ["qbz191"],
+	"qbz192": ["qbz192"],
+	"qbu191": ["qbu191"],
+	"vector": ["vector"],
+	"ump45": ["ump45"],
+	"m4a1": ["m4a1"],
+	"scar": ["scar"],
+	"g36": ["g36"],
+	"m14": ["m14"],
+	"svd": ["svd"],
+	"m24": ["m24"],
+	"m249": ["m249"],
+	"akm": ["akm"],
+	"mp5": ["mp5"],
+	"mp7": ["mp7"],
+	"m870": ["m870"],
+	"m9": ["m9"],
+	"g17": ["g17"],
+	"m1911": ["m1911"],
+	"p320": ["p320"],
+	"deagle": ["deagle"],
+}
+## weapon_defs.gd 里的 sfx 字符串 → 实际出声的枪名。声音层只拿得到 sfx 字符串，
+## 所以共用同一个 id 的几把枪必然听到同一把枪的录音（例：ak74m / ak12 / qbz95 都是 "ak74"）。
+## 一个 id 只对应一把枪，不给同一把枪准备第二条备胎录音——那正是"每发换音色"的来源。
+const GUN_SFX_ALIAS := {
+	"ak74": "ak74m",
+	"ump45": "ump45",
+}
+
+## 已载入真实样本的 sfx id：这些 id 直接使用素材原始音高，不再乘合成音的补偿系数。
+var _gun_sample_ids: Dictionary = {}
+
 var _streams: Dictionary = {}
 var _real: Dictionary = {}
 var _pool3d: Array[AudioStreamPlayer3D] = []
@@ -71,12 +119,45 @@ var _pool2d: Array[AudioStreamPlayer] = []
 var _idx3d := 0
 var _idx2d := 0
 
+# ---- 脚步材质分层（新增接口，不改 play/play_at 的旧签名）----
+# cloth：布鞋/草地/地毯；boot：混凝土/沥青/木地板/碎石；metal：钢板/格栅。
+# 素材在 audio/raw/steps/footsteps/，每组 4 条轮播；缺失的材质回退到 _real["step"]。
+const STEP_MATERIAL_DIR := "res://audio/raw/steps/footsteps/"
+const STEP_MATERIAL_FILES: Dictionary = {
+	"cloth": ["step_cloth1.ogg", "step_cloth2.ogg", "step_cloth3.ogg", "step_cloth4.ogg"],
+	"boot": ["step_lth1.ogg", "step_lth2.ogg", "step_lth33.ogg", "step_lth4.ogg"],
+	"metal": ["step_metal.ogg", "step_metal (2).ogg", "step_metal (3).ogg", "step_metal (4).ogg"],
+}
+# 地面材质名 → 上表的三组。地图脚本给什么名字都行，查不到就走通用脚步。
+const STEP_MATERIAL_ALIASES: Dictionary = {
+	"cloth": "cloth", "grass": "cloth", "dirt": "cloth", "sand": "cloth",
+	"carpet": "cloth", "mud": "cloth", "foliage": "cloth",
+	"boot": "boot", "leather": "boot", "concrete": "boot", "asphalt": "boot",
+	"wood": "boot", "gravel": "boot", "stone": "boot", "tile": "boot",
+	"water": "boot", "puddle": "boot",
+	"metal": "metal", "steel": "metal", "grate": "metal", "iron": "metal",
+	"container": "metal", "car": "metal",
+}
+
+# 3D 池的统一衰减基线：audio_director 按空间（街道/室内/厂房）改写，默认值 = 旧硬编码。
+var _world_bus: String = "Master"
+var _atten_unit_size: float = 8.0
+var _atten_max_distance: float = 80.0
+var _atten_model: int = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+var _step_materials: Dictionary = {}
+# 濒死心跳：_heartbeat_intensity > 0 时才按 BPM 定时重播；由 set_vitals 或
+# start_near_death_heartbeat 开启，stop_near_death_heartbeat 关闭。
+var _heartbeat_left: float = 0.0
+var _heartbeat_intensity: float = 0.0
+
 
 func _ready() -> void:
 	_load_master_volume()
 	_build_synth()
 	_load_real()
+	_load_gun_samples()
 	_load_suppressed()
+	_load_step_materials()
 
 
 func has_real(name: String) -> bool:
@@ -91,6 +172,9 @@ func stream_for(name: String) -> AudioStream:
 
 
 func _process(delta: float) -> void:
+	# 心跳必须在下面那个 return 之前：冲击波恢复结束时 _shock_left 归零，
+	# 若把心跳放在后面，濒死玩家在闪光/爆炸之后心跳就永远不再触发。
+	_update_near_death_heartbeat(delta)
 	# 冲击波压低音量后的线性恢复。用 _process 而不是 await：sfx 是 autoload，
 	# await 会把调用方协程挂起来，而且节点被释放时协程定时器没人收。
 	if _shock_left <= 0.0:
@@ -123,7 +207,7 @@ func play(name: String, volume_db := 0.0, pitch := 1.0) -> void:
 	p.set_meta("sfx_name", name)
 	p.volume_db = _volume_for(p, name)
 	# 枪声叠乘基准音高；非枪声 id（脚步/换弹/爆炸等）查不到，乘 1.0 不产生影响。
-	var base_pitch: float = float(_gunshot_pitch_base.get(name, 1.0))
+	var base_pitch: float = _pitch_for(name)
 	p.pitch_scale = pitch * base_pitch
 	p.play()
 
@@ -139,7 +223,7 @@ func play_at(name: String, world_pos: Vector3, volume_db := 0.0, pitch := 1.0) -
 	p.set_meta("base_db", volume_db)
 	p.set_meta("sfx_name", name)
 	p.volume_db = _volume_for(p, name)
-	var base_pitch: float = float(_gunshot_pitch_base.get(name, 1.0))
+	var base_pitch: float = _pitch_for(name)
 	p.pitch_scale = pitch * base_pitch
 	p.global_position = world_pos
 	p.play()
@@ -157,9 +241,9 @@ func play_shot(name: String, volume_db := 0.0, pitch := 1.0, suppressed := false
 	p.stream = stream
 	p.set_meta("base_db", volume_db)
 	p.set_meta("sfx_name", name)
-	p.volume_db = _volume_for(p, name)
-	var base_pitch: float = float(_gunshot_pitch_base.get(name, 1.0))
-	p.pitch_scale = pitch * base_pitch
+	p.volume_db = _volume_for(p, name) + _shot_db_jitter(name)
+	var base_pitch: float = _pitch_for(name)
+	p.pitch_scale = _shot_pitch(name, pitch) * base_pitch
 	p.play()
 
 
@@ -175,9 +259,9 @@ func play_shot_at(name: String, world_pos: Vector3, volume_db := 0.0,
 	p.stream = stream
 	p.set_meta("base_db", volume_db)
 	p.set_meta("sfx_name", name)
-	p.volume_db = _volume_for(p, name)
-	var base_pitch: float = float(_gunshot_pitch_base.get(name, 1.0))
-	p.pitch_scale = pitch * base_pitch
+	p.volume_db = _volume_for(p, name) + _shot_db_jitter(name)
+	var base_pitch: float = _pitch_for(name)
+	p.pitch_scale = _shot_pitch(name, pitch) * base_pitch
 	p.global_position = world_pos
 	p.play()
 
@@ -198,7 +282,7 @@ var _supp_of: Dictionary = {}
 func _load_suppressed() -> void:
 	var buckets := {
 		"rifle": ["supp_rifle_1", "supp_rifle_2"],
-		"smg": ["supp_smg_1", "supp_smg_2"],
+		"smg": ["supp_smg_1", "supp_smg_2", "supp_smg_3"],
 		"pistol": ["supp_pistol_1", "supp_pistol_2", "supp_pistol_3"],
 		"sniper": ["supp_sniper_1", "supp_sniper_2"],
 		"shotgun": ["supp_shotgun_1"],
@@ -238,6 +322,160 @@ func gunshot_volume(id: String) -> float:
 	return float(_gunshot_db.get(id, -7.0))
 
 
+# ============================ 演出与音频层新增接口 ============================
+# 以下函数只做新增，不改变 play()/play_at() 等既有签名，旧调用方无需改动。
+
+## 该材质是否有真实分层样本（false 时 play_step 会走通用脚步）。
+func has_step_material(material: String) -> bool:
+	return not _material_streams(material).is_empty()
+
+
+## 按地面材质放一声脚步（2D/近场），material 见 STEP_MATERIAL_ALIASES。
+## 找不到材质样本时退回 _real["step"] 的通用脚步，绝不静默丢失声音。
+func play_step(material: String, volume_db: float = 0.0, pitch: float = 1.0) -> void:
+	if world_muted:
+		return
+	var arr: Array = _material_streams(material)
+	if arr.is_empty():
+		play("step", volume_db, pitch)
+		return
+	var p: AudioStreamPlayer = _get_player2d()
+	p.stream = arr[randi() % arr.size()] as AudioStream
+	p.set_meta("base_db", volume_db)
+	p.set_meta("sfx_name", "step")
+	p.volume_db = _volume_for(p, "step")
+	p.pitch_scale = pitch
+	p.play()
+
+
+## 世界坐标里的材质脚步：地面是什么就播什么，衰减走统一的 3D 池基线。
+func play_step_at(material: String, world_pos: Vector3, volume_db: float = 0.0,
+		pitch: float = 1.0) -> void:
+	if world_muted:
+		return
+	var arr: Array = _material_streams(material)
+	if arr.is_empty():
+		play_at("step", world_pos, volume_db, pitch)
+		return
+	var p: AudioStreamPlayer3D = _get_player3d()
+	p.stream = arr[randi() % arr.size()] as AudioStream
+	p.set_meta("base_db", volume_db)
+	p.set_meta("sfx_name", "step")
+	p.volume_db = _volume_for(p, "step")
+	p.pitch_scale = pitch
+	p.global_position = world_pos
+	p.play()
+
+
+## 受击音：severity 0..1（0=擦伤，1=致命）。轻伤只有肉声，重伤叠一声闷哼。
+func play_hurt(severity: float = 0.5) -> void:
+	if world_muted:
+		return
+	var sev: float = clampf(severity, 0.0, 1.0)
+	play("flesh_hit", lerpf(-11.0, -5.0, sev), lerpf(1.08, 0.92, sev))
+	if sev >= 0.55:
+		play("grunt", lerpf(-19.0, -11.0, sev), randf_range(0.94, 1.04))
+
+
+## 世界坐标版受击音（敌人中弹，让声音从弹着点方向来）。
+func play_hurt_at(world_pos: Vector3, severity: float = 0.5) -> void:
+	if world_muted:
+		return
+	var sev: float = clampf(severity, 0.0, 1.0)
+	play_at("flesh_hit", world_pos, lerpf(-11.0, -5.0, sev), lerpf(1.08, 0.92, sev))
+	if sev >= 0.55:
+		play_at("grunt", world_pos, lerpf(-19.0, -11.0, sev), randf_range(0.94, 1.04))
+
+
+## 濒死心跳入口：intensity 0..1，越接近 1 心跳越快越响。
+## 与 player.gd 里倒地状态的 _update_heartbeat 是两条路径，接线时只选一条。
+func start_near_death_heartbeat(intensity: float = 0.5) -> void:
+	_heartbeat_intensity = clampf(intensity, 0.0, 1.0)
+	if _heartbeat_left <= 0.0:
+		_heartbeat_left = 0.01  # 下一帧立刻打第一下，不用等一个完整周期
+
+
+func stop_near_death_heartbeat() -> void:
+	_heartbeat_intensity = 0.0
+	_heartbeat_left = 0.0
+
+
+## 血量驱动：blood_ratio 小于 0.3 才起心跳，downed 交给 player.gd 原有的倒地心跳，
+## 避免两条心跳叠在一起。hud 每 0.25 秒调一次即可。
+func set_vitals(blood_ratio: float, downed: bool = false) -> void:
+	var blood: float = clampf(blood_ratio, 0.0, 1.0)
+	if downed or blood >= 0.3:
+		stop_near_death_heartbeat()
+		return
+	start_near_death_heartbeat(clampf((0.3 - blood) / 0.3, 0.15, 1.0))
+
+
+## 3D 池的统一衰减基线。audio_director 在空间切换时调一次，不逐帧写。
+func set_world_attenuation(unit_size: float, max_distance: float,
+		model: int = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE) -> void:
+	_atten_unit_size = clampf(unit_size, 0.1, 64.0)
+	_atten_max_distance = clampf(max_distance, 5.0, 500.0)
+	_atten_model = model
+	for p: AudioStreamPlayer3D in _pool3d:
+		_configure_world_player(p)
+
+
+## 把 3D 池整体切到某条总线（audio_director 建好混响总线后调用）。
+## 总线不存在时退回 Master，避免声音发到不存在的总线上直接消失。
+func set_world_bus(bus_name: String) -> void:
+	var wanted: String = bus_name.strip_edges()
+	if wanted.is_empty() or AudioServer.get_bus_index(wanted) < 0:
+		wanted = "Master"
+	if wanted == _world_bus:
+		return
+	_world_bus = wanted
+	for p: AudioStreamPlayer3D in _pool3d:
+		p.bus = _world_bus
+
+
+func _configure_world_player(p: AudioStreamPlayer3D) -> void:
+	p.bus = _world_bus
+	p.unit_size = _atten_unit_size
+	p.max_distance = _atten_max_distance
+	p.attenuation_model = _atten_model
+
+
+func _load_step_materials() -> void:
+	_step_materials.clear()
+	for key: Variant in STEP_MATERIAL_FILES.keys():
+		var material: String = String(key)
+		var names: Array = STEP_MATERIAL_FILES[material]
+		var arr: Array = []
+		for file_name: Variant in names:
+			var path: String = STEP_MATERIAL_DIR + String(file_name)
+			if ResourceLoader.exists(path):
+				var stream: Resource = load(path)
+				if stream != null:
+					arr.append(stream)
+		if not arr.is_empty():
+			_step_materials[material] = arr
+
+
+func _material_streams(material: String) -> Array:
+	var id: String = String(STEP_MATERIAL_ALIASES.get(material.to_lower(), ""))
+	if id.is_empty():
+		return []
+	var arr: Array = _step_materials.get(id, [])
+	return arr
+
+
+func _update_near_death_heartbeat(delta: float) -> void:
+	if _heartbeat_intensity <= 0.0:
+		return
+	_heartbeat_left = maxf(0.0, _heartbeat_left - delta)
+	if _heartbeat_left > 0.0:
+		return
+	var bpm: float = lerpf(62.0, 118.0, _heartbeat_intensity)
+	_heartbeat_left = 60.0 / bpm
+	play("heartbeat", lerpf(-19.0, -9.0, _heartbeat_intensity),
+			lerpf(0.92, 1.06, _heartbeat_intensity))
+
+
 ## 设置主音量并实时作用到所有正在播放的 2D/3D 播放器。
 func set_master_volume(v: float) -> void:
 	master_volume = clampf(v, 0.0, 1.0)
@@ -249,6 +487,12 @@ func set_master_volume(v: float) -> void:
 func set_world_volume(v: float) -> void:
 	world_volume = clampf(v, 0.0, 1.0)
 	_refresh_all_volumes()
+	_save_volumes()
+
+
+## 音乐音量：音乐总线由 music_director / lobby_music 自己按这个值同步，这里只存不改。
+func set_music_volume(v: float) -> void:
+	music_volume = clampf(v, 0.0, 1.0)
 	_save_volumes()
 
 
@@ -344,6 +588,7 @@ func _load_master_volume() -> void:
 	master_volume = clampf(float(cfg.get_value("audio", "master_volume", 1.0)), 0.0, 1.0)
 	world_volume = clampf(float(cfg.get_value("audio", "world_volume", 0.85)), 0.0, 1.0)
 	gun_volume = clampf(float(cfg.get_value("audio", "gun_volume", 1.0)), 0.0, 1.0)
+	music_volume = clampf(float(cfg.get_value("audio", "music_volume", 0.8)), 0.0, 1.0)
 
 
 func _save_volumes() -> void:
@@ -353,14 +598,68 @@ func _save_volumes() -> void:
 	cfg.set_value("audio", "master_volume", master_volume)
 	cfg.set_value("audio", "world_volume", world_volume)
 	cfg.set_value("audio", "gun_volume", gun_volume)
+	cfg.set_value("audio", "music_volume", music_volume)
 	cfg.save(SETTINGS_PATH)
 
 
 func _pick(name: String) -> AudioStream:
 	if _real.has(name):
 		var arr: Array = _real[name]
+		if arr.is_empty():
+			return _streams.get(name)
+		# 一把枪一条录音：单元素池直接取第 0 条，不再随机轮换（连发音色才稳定）。
+		if arr.size() == 1:
+			return arr[0]
 		return arr[randi() % arr.size()]
 	return _streams.get(name)
+
+
+## 载入 assets/audio/guns/ 下的真实单发音。文件缺失就跳过，对应 id 保留
+## _load_real() 里的通用录音、再缺就退回 _build_synth() 的合成音。
+func _load_gun_samples() -> void:
+	for gun: String in GUN_SAMPLE_POOLS:
+		var names: Variant = GUN_SAMPLE_POOLS[gun]
+		var paths: Array[String] = []
+		for n: Variant in names:
+			paths.append(GUN_SAMPLE_DIR + str(n) + ".wav")
+		var arr: Array = _load_streams(paths)
+		if arr.is_empty():
+			continue
+		_real[gun] = arr
+		_gun_sample_ids[gun] = true
+	# sfx 字符串直接指向那把枪的同一条录音（引用同一个数组，不复制、不额外占内存）。
+	for id: String in GUN_SFX_ALIAS:
+		var gun := str(GUN_SFX_ALIAS[id])
+		if not _real.has(gun):
+			continue
+		_real[id] = _real[gun]
+		_gun_sample_ids[id] = true
+
+
+## 真实样本已经是实录音高，直接用 1.0；只有合成音才用查表补偿口径差异。
+func _pitch_for(name: String) -> float:
+	if _gun_sample_ids.has(name):
+		return 1.0
+	return float(_gunshot_pitch_base.get(name, 1.0))
+
+
+## 同一把枪反复开火时用的都是同一条录音，听感微差只靠这两项：
+## 音高收窄到 ±2.5%、音量 ±1dB。调用方（weapon_controller）传的是 ±6% 音高，
+## 对真实样本在这里夹一下，避免同一波形被拉得太离谱听出破绽。
+const GUN_SAMPLE_PITCH_RANGE := 0.025
+const GUN_SAMPLE_DB_RANGE := 1.0
+
+
+func _shot_pitch(name: String, pitch: float) -> float:
+	if not _gun_sample_ids.has(name):
+		return pitch
+	return clampf(pitch, 1.0 - GUN_SAMPLE_PITCH_RANGE, 1.0 + GUN_SAMPLE_PITCH_RANGE)
+
+
+func _shot_db_jitter(name: String) -> float:
+	if not _gun_sample_ids.has(name):
+		return 0.0
+	return randf_range(-GUN_SAMPLE_DB_RANGE, GUN_SAMPLE_DB_RANGE)
 
 
 func _load_real() -> void:
@@ -564,14 +863,15 @@ func _get_player2d() -> AudioStreamPlayer:
 
 func _get_player3d() -> AudioStreamPlayer3D:
 	if _pool3d.size() < 16:
-		var p := AudioStreamPlayer3D.new()
-		p.max_distance = 80.0
-		p.unit_size = 8.0
+		var p: AudioStreamPlayer3D = AudioStreamPlayer3D.new()
+		_configure_world_player(p)
 		add_child(p)
 		_pool3d.append(p)
 		return p
-	var p := _pool3d[_idx3d]
+	var p: AudioStreamPlayer3D = _pool3d[_idx3d]
 	_idx3d = (_idx3d + 1) % _pool3d.size()
+	# 池里旧播放器可能是在改总线/衰减之前建的，复用前统一对齐当前基线。
+	_configure_world_player(p)
 	return p
 
 

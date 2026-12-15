@@ -58,8 +58,15 @@ func _launch(id: String) -> Node:
 	_check(GameState.start_campaign_chapter(id), "第 %s 章应能开始" % id)
 	var main := MainScene.instantiate()
 	add_child(main)
-	for i in 40:
+	# 冷启动第一次要等导航烘焙 + Squad.activate + 任务 start，固定 40 帧不够；
+	# 轮询到敌人上齐、任务已启动为止（最多 15 秒）。
+	var deadline := Time.get_ticks_msec() + 15000
+	while Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
+		var ready_squad: bool = main.squad != null and main.squad.enemies.size() > 0
+		var ready_director: bool = main.mission_director != null and main.mission_director.state != 0
+		if ready_squad and ready_director:
+			break
 	await get_tree().create_timer(0.2).timeout
 	return main
 

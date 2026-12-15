@@ -53,7 +53,7 @@ func _process(delta: float) -> void:
 		_outside = false
 		# 伤害取当前血量 +1，护甲由 take_damage 自己处理；
 		# ignore_invincible = true：越界是规则惩罚，不能被无敌/作弊免疫。
-		player.take_damage(player.health + 1.0, true)
+		player.take_damage(player.MAX_BLOOD + 1.0, true)
 
 
 func _reset() -> void:

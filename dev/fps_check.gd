@@ -24,9 +24,25 @@ func _ready() -> void:
 	# 压力档位用环境变量给，不改场景文件：
 	#   TS_FPS_TIME=day|night   TS_FPS_ENEMIES=32   TS_FPS_SIZE=large
 	#   TS_FPS_QUALITY=0..3     TS_FPS_VSYNC=1
+	#   TS_FPS_SHADOW/GI/FOG/AA=0..2   TS_FPS_GPU=0|1   单项光影，配合 QUALITY 拆开销
 	var quality := OS.get_environment("TS_FPS_QUALITY")
 	if quality != "":
 		GameState.quality_level = clampi(int(quality), 0, 3)
+	var shadow := OS.get_environment("TS_FPS_SHADOW")
+	if shadow != "":
+		GameState.shadow_quality = clampi(int(shadow), 0, 2)
+	var gi := OS.get_environment("TS_FPS_GI")
+	if gi != "":
+		GameState.gi_mode = clampi(int(gi), 0, 2)
+	var fog := OS.get_environment("TS_FPS_FOG")
+	if fog != "":
+		GameState.fog_quality = clampi(int(fog), 0, 2)
+	var aa := OS.get_environment("TS_FPS_AA")
+	if aa != "":
+		GameState.aa_mode = clampi(int(aa), 0, 2)
+	var gpu := OS.get_environment("TS_FPS_GPU")
+	if gpu != "":
+		GameState.gpu_accel = gpu == "1"
 	var time_mode := OS.get_environment("TS_FPS_TIME")
 	if time_mode != "":
 		GameState.set_time_mode(time_mode)

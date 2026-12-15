@@ -21,9 +21,14 @@ const ADS_SCOPE_PULL := 0.85
 const ADS_FLAT_FOV := 50.0
 ## 倍镜开镜时枪模朝相机推近的距离（米）：让目镜镜片占屏一半左右，镜内画面才有放大感。
 ## 镜筒越长（高倍镜）同样推近量会让镜片占屏更大，所以按倍率分档收一点，别把镜片顶出屏幕。
+const SCOPE_APERTURE := 0.96
 const SCOPE_PULL_IN := 0.12
-const SCOPE_PULL_IN_MID := 0.10
-const SCOPE_PULL_IN_FAR := 0.08
+const SCOPE_PULL_IN_MID := 0.12
+const SCOPE_PULL_IN_FAR := 0.10
+## 举镜聚焦放大：抵肩贴腮时人眼会对焦，画面轻微收紧，不是光学放大。
+## 机瞄/红点这类无放大瞄具取 1.12 倍；装了任何放大瞄具的一律 2 倍，压枪时看得更清。
+const ADS_FOCUS_MAG := 1.12
+const ADS_SCOPED_MAG := 2.0
 ## 热像棱镜每击发一发的镜内白屏时长（秒）。热像仪被枪口焰/后坐冲击冲白，
 ## 只是镜片里的画面过曝，玩家自己的视野不动。
 const SCOPE_THERMAL_FLASH_TIME := 0.7
@@ -192,7 +197,7 @@ var _mag_fill_active := false
 var _mag_fill_uid := -1
 var _mag_fill_total := 1.0
 var _mag_fill_elapsed := 0.0
-var _mag_fill_start_health := 0.0
+var _mag_fill_start_serial := 0.0
 var _mag_fill_message := ""
 var _mag_fill_message_timer := 0.0
 
@@ -203,7 +208,7 @@ var _optic_swap_target := ""
 var _optic_swap_weapon := ""
 var _optic_swap_total := 2.2
 var _optic_swap_elapsed := 0.0
-var _optic_swap_start_health := 0.0
+var _optic_swap_start_serial := 0.0
 var _optic_swap_message := ""
 var _optic_swap_message_timer := 0.0
 const OPTIC_SWAP_BASE_TIME := 1.8
@@ -973,10 +978,12 @@ func _process(delta: float) -> void:
 		delta * 9.0 * _attachment_mult("ads_speed_mult") * def.ergonomics
 				* _attachment_ergo_mult() * _carry_ergo_mult())
 
-	# 只有隐藏枪身的高倍镜需要锁住枪身位移：整把枪隐藏后只剩目镜镜片在屏幕上，
-	# 任何位移都会把圆形镜片从屏幕中心推开，和 HUD 遮罩/分划错位。
-	# 棱镜保留枪身，正常摆动才看得出手感；相机后坐（player.add_recoil）两者都保留。
-	var scope_lock: float = _ads_blend if scope_hides_gun() else 0.0
+	# 倍镜满镜时锁住枪身位移：目镜在屏幕上只有一两百像素，后坐每发顶开几厘米，
+	# 镜片离眼睛的距离就跟着抖，镜片直径、镜内 fov、HUD 分划会逐发抽动，看起来像穿模。
+	# 所有倍镜镜片都是独立的 3D 目镜（optics.gd 里 hidden_gun 全是 false，scope_hides_gun()
+	# 恒为假），所以这里按「是否在倍镜满镜」判断，不再依赖是否隐藏枪身。
+	# 棱镜（is_scope_optic 为假）保留正常摆动才看得出手感；相机后坐（player.add_recoil）两者都保留。
+	var scope_lock: float = _ads_blend if is_scoped() else 0.0
 
 	var target_pos: Vector3 = def.hip_pos.lerp(def.ads_pos, _ads_blend)
 	# 叠装瞄具的红点比主光轴高：开镜到那一档时把枪整体下压，红点才落在屏幕中心。
@@ -1119,19 +1126,12 @@ func _process(delta: float) -> void:
 	rotation.x = draw_pitch + wall_lift * (1.0 - scope_lock) + sprint_lift
 
 	if camera:
-		# 倍镜开镜时主视角也往回收一档（约 1.5 倍拉近）：镜片只有几十到一百多像素，
-		# 光靠镜片内渲染撑不起"被拉近"的感觉，主视角跟着收，整体才有倍镜的压迫感。
-		var ads_target: float = def.ads_fov
-		if Optics.is_scope_optic(def.optic) and scope_mode_active():
-			ads_target *= ADS_SCOPE_PULL
-		# 热像棱镜不该被武器自带的举镜视野带着走：狙击/sniper style 的 ads_fov 只有 26°，
-		# 乘完 0.85 就是 22°，同一块镜挂上去看着像又放大了两倍。这类设备统一按步枪那档
-		# （50° × 0.85 = 42.5°）算基准，再除以自身倍率，把主视角和镜片里的放大对齐，
-		# 玩家自然少看到镜片外的画面。
-		if Optics.is_thermal(def.optic):
-			var tzoom: float = maxf(1.0, effective_zoom())
-			ads_target = ADS_FLAT_FOV * ADS_SCOPE_PULL / tzoom
-		camera.fov = lerpf(_base_fov, ads_target, _ads_blend)
+		# 举镜只做"聚焦"这一档小收紧，不再是原来那种 80°→50° 的整档缩放。
+		# 无放大瞄具 1.12 倍，带放大瞄具 2 倍（ADS_FOCUS_MAG / ADS_SCOPED_MAG），
+		# 倍镜镜内倍率由 _update_scope_mode() 按这个视野反推，所以镜片里的倍率不受影响。
+		# hud.gd 的夜视加视角仍接在同一个值上。
+		var focus: float = lerpf(1.0, _ads_focus_mag(), clampf(_ads_blend, 0.0, 1.0))
+		camera.fov = _base_fov / maxf(focus, 0.01)
 
 	_recoil = lerpf(_recoil, 0.0, delta * 7.0)
 
@@ -1158,6 +1158,13 @@ func is_scoped() -> bool:
 	if def == null:
 		return false
 	return _ads_blend > SCOPE_BLEND and Optics.is_scope_optic(def.optic) and scope_mode_active()
+
+
+## 举镜聚焦倍率：无放大瞄具轻微对焦，带放大瞄具收紧到 2 倍。
+func _ads_focus_mag() -> float:
+	if effective_zoom() > 1.05:
+		return ADS_SCOPED_MAG
+	return ADS_FOCUS_MAG
 
 
 ## 倍镜开镜时是否隐藏枪身。高倍镜隐藏，棱镜保留。
@@ -1194,6 +1201,15 @@ func scope_screen_radius() -> float:
 ## 目镜镜片在屏幕上的真实投影半径（0.5 = 屏幕半高），不做观感放大。
 ## 分划缩放必须用这个值：用带放大的 scope_screen_radius 会让准星比镜片大出两三倍，画出镜口。
 func scope_lens_screen_radius() -> float:
+	if camera == null:
+		return 0.0
+	return _lens_radius_at(camera.fov)
+
+
+## 按给定竖直 fov（度）把目镜镜片投影成屏幕归一化半径。
+## 倍镜的镜内 fov 要用旧的举镜视野折算，所以投影也必须在同一 fov 下算，
+## 否则镜片尺寸一变，镜内每像素角度和倍率就跟着漂。
+func _lens_radius_at(fov_deg: float) -> float:
 	if camera == null or _scope_lens == null:
 		return 0.0
 	var lens_r: float = float(Optics.window_of(def.optic)["radius"])
@@ -1202,11 +1218,13 @@ func scope_lens_screen_radius() -> float:
 	var dist: float = camera.global_position.distance_to(_scope_lens.global_position)
 	if dist < 0.02:
 		dist = 0.02
-	var tan_half: float = tan(deg_to_rad(camera.fov) * 0.5)
+	var tan_half: float = tan(deg_to_rad(fov_deg) * 0.5)
 	if tan_half < 0.0001:
 		return 0.0
 	# 小角度下 tan(视角) ≈ 镜片半径/距离；屏幕半高对应 0.5 UV，所以乘 0.5。
-	return 0.5 * (lens_r / dist) / tan_half
+	# 镜片四边形里只有 aperture(=0.48) 以内是透光的（scope_lens.gdshader），
+	# 半径按可见圆收 4%，分划与遮罩才不会越出玻璃。
+	return 0.5 * (lens_r / dist) / tan_half * SCOPE_APERTURE
 
 
 ## 目镜镜片中心投影到屏幕的 UV 坐标。开镜过渡时镜片还没完全移到屏幕中心，
@@ -1364,16 +1382,19 @@ func _update_scope_mode(delta: float = 0.0) -> void:
 		_scope_camera.global_transform = camera.global_transform
 		var zoom: float = maxf(1.0, effective_zoom())
 		# 镜片若只占屏幕一小块，直接 fov/zoom 会让镜内每像素角度比屏幕大好几倍 ——
-		# 看起来是被缩小成广角窗。开镜时枪已推到眼前（SCOPE_PULL_IN），镜片占到半屏以上，
-		# 这里再按"镜片每像素角度"折算，让镜内物体正好比裸眼大 feel(=zoom) 倍。
+		# 看起来是被缩小成广角窗。开镜时枪已推到眼前（SCOPE_PULL_IN），
+		# 这里按"镜片每像素角度"折算，让镜内物体正好比裸眼大 feel(=zoom) 倍。
 		var vs: Vector2 = get_viewport().get_visible_rect().size
-		var lens_px: float = scope_lens_screen_radius() * vs.y * 2.0
+		# 主视野不再缩放（始终是腰射 fov），密度基准必须是真实 camera.fov：
+		# 拿旧的举镜 fov 折算会让镜片随主视野一起缩小，有效倍率掉到 3.07 倍。
+		var view_fov: float = maxf(1.0, camera.fov)
+		var lens_px: float = _lens_radius_at(view_fov) * vs.y * 2.0
 		var feel: float = zoom
 		if lens_px > 4.0 and vs.y > 0.0:
 			# Camera3D.fov 下限是 1°，再小会报 "p_fov < 1"。
-			_scope_camera.fov = clampf(camera.fov * lens_px / (vs.y * feel), 1.0, camera.fov)
+			_scope_camera.fov = clampf(view_fov * lens_px / (vs.y * feel), 1.0, view_fov)
 		else:
-			_scope_camera.fov = camera.fov / zoom
+			_scope_camera.fov = view_fov / zoom
 		_scope_camera.near = camera.near
 		# 画中画相机只需要看清准星附近的目标，没必要跟着主相机渲到 1km 外：
 		# 远处物体在镜内也就几个像素，收短 far 能少提交大量远景几何和阴影。
@@ -1848,6 +1869,9 @@ func _probe_wall() -> void:
 	_wall_blocked = _wall_penetration > 0.01
 
 
+## 开火前的门禁：贴墙、冲刺、双手被占、掏出中、冷却、换弹、换镜、治疗与止血带锁定
+## 都在这里挡下；弹匣空则放空枪音并自动换弹，否则交给 _fire。
+## 只做判断，不扣弹药也不推进冷却；真正的扣弹、散布与命中判定都在 _fire 里。
 func try_fire() -> void:
 	# 每帧探测之外，真正开火前再探一次：玩家先按开火、后跑 _process 的那一帧也不能漏。
 	_probe_wall()
@@ -1900,7 +1924,11 @@ func try_fire() -> void:
 ## 每发子弹的体力消耗：基础值 × 所有槽位的 stamina_mult。
 ## 制退器把反冲导向侧面和后方，枪身不再吸收那么多，扣的是射手的体力。
 func shot_stamina_cost() -> float:
-	return 0.5 * _attachment_mult("stamina_mult")
+	# 巨口径后坐全靠人扛：ASH-12 每发 1.8 点，打空一匣十发就掉 18 点体力。
+	var base := 0.5
+	if def != null and def.id == "ash12":
+		base = 1.8
+	return base * _attachment_mult("stamina_mult")
 
 
 ## 配件数值倍率：遍历当前武器已装的配件，把所有同名字段乘起来。
@@ -3073,7 +3101,7 @@ func begin_mag_fill(mag: Dictionary) -> bool:
 	_mag_fill_uid = int(mag.get("uid", -1))
 	_mag_fill_total = clampf(0.7 + float(mini(need, stock)) * 0.09, 1.0, 4.0)
 	_mag_fill_elapsed = 0.0
-	_mag_fill_start_health = player.health if player != null else 0.0
+	_mag_fill_start_serial = float(player.damage_serial) if player != null else 0.0
 	_mag_fill_message = ""
 	_mag_fill_message_timer = 0.0
 	Sfx.play("reload_out", -8.0)
@@ -3122,7 +3150,7 @@ func _update_mag_fill(delta: float) -> void:
 		cancel_mag_fill("装填中断")
 		return
 	# 掉血=被打断；护甲挡下的命中不扣血，不会误判。
-	if player.health < _mag_fill_start_health - 0.01:
+	if float(player.damage_serial) > _mag_fill_start_serial + 0.5:
 		cancel_mag_fill("中弹，装填中断")
 		return
 	_mag_fill_elapsed += delta
@@ -3159,7 +3187,7 @@ func begin_optic_swap(optic_id: String) -> String:
 	_optic_swap_total = clampf(OPTIC_SWAP_BASE_TIME + zoom * OPTIC_SWAP_ZOOM_TIME,
 		2.0, 4.0)
 	_optic_swap_elapsed = 0.0
-	_optic_swap_start_health = player.health if player != null else 0.0
+	_optic_swap_start_serial = float(player.damage_serial) if player != null else 0.0
 	_optic_swap_message = ""
 	_optic_swap_message_timer = 0.0
 	set_aiming(false)
@@ -3218,7 +3246,7 @@ func _update_optic_swap(delta: float) -> void:
 	if def == null or def.id != _optic_swap_weapon:
 		cancel_optic_swap("更换中断")
 		return
-	if player.health < _optic_swap_start_health - 0.01:
+	if float(player.damage_serial) > _optic_swap_start_serial + 0.5:
 		cancel_optic_swap("中弹，更换中断")
 		return
 	_optic_swap_elapsed += delta
@@ -3458,6 +3486,9 @@ func _reserve_for_slot(index_in_loadout: int, d: WeaponDef) -> int:
 	return mags * _mag_capacity_for(d)
 
 
+## 切到第 new_index 把武器：先把当前枪的弹药、弹匣与射击模式存回各自的槽位，
+## 再读出目标枪的存档状态、重建镜座绑定并播放收枪与掏出动画。
+## 越界、索引相同或正在换镜都会提前返回；索引与 def 在本函数内一起换，结尾发 weapon_changed。
 func switch_to(new_index: int) -> void:
 	if new_index < 0:
 		return
@@ -3588,14 +3619,6 @@ func _cancel_retreat_for(i: int) -> void:
 	_kill_retreat()
 	if i >= 0 and i < models.size() and is_instance_valid(models[i]):
 		models[i].visible = true
-
-
-## 按武器 id 切换。部署台、背包等以 id 为准的调用点走这里。
-func switch_to_id(weapon_id: String) -> void:
-	for i in defs.size():
-		if defs[i].id == weapon_id:
-			switch_to(i)
-			return
 
 
 func cycle(direction: int) -> void:

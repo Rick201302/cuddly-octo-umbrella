@@ -94,6 +94,8 @@ func pick_up() -> bool:
 		loadout.plate_durability.clear()
 		loadout.fill_plates()
 	elif Items.is_rig(item_id):
+		if not GameState.gear_available(item_id):
+			return false
 		GameState.player_loadout.set_rig(item_id)
 	elif item_id == "optic_nvg":
 		# 死亡竞赛的夜视/热像只认空投，不继承仓库里的设备；一次只能戴一件。
@@ -122,7 +124,8 @@ func pick_up() -> bool:
 		var have := GameState.item_count(item_id)
 		if cap <= 0 or have >= cap:
 			return false
-		GameState.add_item(item_id, mini(count, cap - have))
+		# 走 add_loot_item：地上捡到的可能是残破/磕碰件，别一律当完好品发。
+		GameState.add_loot_item(item_id, mini(count, cap - have))
 		if GameState.equipped_deployable == "":
 			GameState.equipped_deployable = item_id
 	elif Items.is_attachment(item_id):
@@ -137,7 +140,7 @@ func pick_up() -> bool:
 		if is_optic:
 			GameState.carry_optic(item_id)
 	else:
-		GameState.add_item(item_id, count)
+		GameState.add_loot_item(item_id, count)
 	queue_free()
 	return true
 

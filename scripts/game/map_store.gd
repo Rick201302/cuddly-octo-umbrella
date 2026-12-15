@@ -41,10 +41,6 @@ static func is_preset(name: String) -> bool:
 	return FileAccess.file_exists(preset_path(name))
 
 
-static func has_named(name: String) -> bool:
-	return FileAccess.file_exists(path_for(name)) or is_preset(name)
-
-
 ## 写命名布局；失败返回 false 并 push_warning，不抛异常。
 static func save_named(layout: Dictionary, name: String) -> bool:
 	ensure_dir()

@@ -297,10 +297,6 @@ func _click(button: int) -> void:
 	Input.parse_input_event(up)
 
 
-func _first_joypad() -> int:
-	return active_pad()
-
-
 ## 让玩家用右摇杆转视角：把摇杆量换算成鼠标位移交给玩家现有的灵敏度曲线。
 static func look_delta(pad: int, delta: float) -> Vector2:
 	if pad < 0:

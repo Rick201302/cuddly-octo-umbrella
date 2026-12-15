@@ -78,6 +78,10 @@ var _rebind_buttons: Dictionary = {}
 var _rebinding := ""
 var _is_open := false
 
+## 外部场景的闸门：返回 false 时按 ESC 不会打开菜单。
+## 基地里终端/军火库打开时把 ESC 让给它们关窗，别同时弹暂停菜单。
+var open_guard := Callable()
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -91,6 +95,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if GameState.deploying or _rebinding != "":
 		return
 	if event.is_action_pressed("pause"):
+		if not _is_open and open_guard.is_valid() and not bool(open_guard.call()):
+			return
 		toggle()
 		get_viewport().set_input_as_handled()
 
@@ -390,6 +396,8 @@ func _build_settings_audio(page: VBoxContainer) -> void:
 	_slider_row(page, "主音量", 0.0, 100.0, 1.0,
 			Sfx.master_volume * 100.0, _on_volume_changed)
 	# 世界音效只压 3D 声源（枪声/脚步/爆炸），界面提示音不受影响。
+	_slider_row(page, "音乐", 0.0, 100.0, 1.0,
+			Sfx.music_volume * 100.0, _on_music_volume_changed)
 	_slider_row(page, "世界音效", 0.0, 100.0, 1.0,
 			Sfx.world_volume * 100.0, _on_world_volume_changed)
 	_slider_row(page, "枪械音效", 0.0, 100.0, 1.0,
@@ -440,6 +448,10 @@ func _on_display_mode(index: int) -> void:
 
 func _refresh_display_buttons() -> void:
 	_refresh_choice(_display_buttons, GameState.display_mode)
+
+
+func _on_music_volume_changed(value: float) -> void:
+	Sfx.set_music_volume(value / 100.0)
 
 
 func _on_world_volume_changed(value: float) -> void:
@@ -537,8 +549,8 @@ func _slider_row(parent: VBoxContainer, label_text: String, min_value: float,
 
 
 func _value_text(label_text: String, value: float) -> String:
-	if label_text == "主音量" or label_text == "世界音效" or label_text == "枪械音效" \
-			or label_text == "手柄震动":
+	if label_text == "主音量" or label_text == "音乐" or label_text == "世界音效" \
+			or label_text == "枪械音效" or label_text == "手柄震动":
 		return "%d%%" % int(round(value))
 	return "%.2fx" % value
 
@@ -687,7 +699,7 @@ func _refresh_slots() -> void:
 		var exists := bool(info["exists"])
 		var text := "%d 号槽" % slot
 		if exists:
-			text += "   ¥%d · 击杀 %d · 任务 %d" % [
+			text += "   $%d · 击杀 %d · 任务 %d" % [
 				int(info["credits"]), int(info["kills"]), int(info["missions"])]
 		else:
 			text += "   空"
@@ -710,6 +722,8 @@ func _on_pick_slot(slot: int) -> void:
 		else:
 			_set_status("保存失败，详见输出日志")
 	else:
+		# 成长数据也按槽：读档前先把等级/许可/军火库/生涯切过去。
+		SaveSystem.select_slot(slot)
 		if SaveSystem.load(slot):
 			_set_status("存档已读取，配装立即生效")
 		else:
@@ -894,7 +908,7 @@ func _set_status(text: String) -> void:
 
 func _update_labels() -> void:
 	if _credits_label:
-		_credits_label.text = "资金 ¥%d" % GameState.credits
+		_credits_label.text = "资金 $%d" % GameState.credits
 	if _volume_slider:
 		# 用 no_signal 同步，避免打开菜单时触发一次多余的 set_master_volume。
 		_volume_slider.set_value_no_signal(Sfx.master_volume * 100.0)
@@ -978,6 +992,8 @@ func _load_bindings() -> void:
 
 
 func _on_return_to_lobby() -> void:
+	# 暂停菜单直接回大厅也算中途退出：局内拾取与缴获的枪不能带走。
+	GameState.career_abort()
 	get_tree().paused = false
 	GameState.deploying = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE

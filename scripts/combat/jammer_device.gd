@@ -95,11 +95,6 @@ func is_jammer_active() -> bool:
 	return active and health > 0.0
 
 
-## 给自检用：不真死，直接扣到指定血量。
-func set_health(value: float) -> void:
-	health = clampf(value, 0.0, MAX_HEALTH)
-
-
 func _destroy() -> void:
 	active = false
 	JammerFieldScript.unregister(self)

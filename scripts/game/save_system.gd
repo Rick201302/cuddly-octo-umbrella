@@ -8,6 +8,9 @@ extends Node
 ## 以后新增字段不会让旧存档失效。
 
 ## 存档槽数量。每个槽一个文件 user://save_<n>.json，互不覆盖。
+const ProgressStoreScript := preload("res://scripts/game/progress_store.gd")
+const GearDamageScript := preload("res://scripts/game/gear_damage.gd")
+
 const SAVE_SLOTS := 3
 const LEGACY_PATH := "user://save.json"
 const SAVE_VERSION := 2
@@ -19,6 +22,31 @@ var stats: Dictionary = {"kills": 0, "missions": 0, "deaths": 0}
 ## 结果"存了也没用、买了的东西下一局全消失"。进对局时先 ensure_slot() 对齐到
 ## 最近写过的槽，之后所有自动存盘（部署台买断、任务结算）都写同一个槽。
 var current_slot := 1
+
+## 主菜单里玩家手工挑的槽。跨场景存活，进局时 main.gd 先取它，
+## 决定读哪个槽；为 -1 时退回"最近写过的槽"。
+var pending_slot := -1
+
+
+## 记下玩家在主菜单选的槽，进局时由 take_pending_slot() 取走。
+func request_slot(slot: int) -> void:
+	pending_slot = clampi(slot, 1, SAVE_SLOTS)
+
+
+## 取走主菜单选的槽并清空；没有选过返回 -1。
+func take_pending_slot() -> int:
+	var slot := pending_slot
+	pending_slot = -1
+	return slot
+
+
+## 切到第 slot 号槽：成长数据（等级/许可、军械库、生涯、每日、战役）整套换掉。
+## 主线存档（save_<n>.json）不在这里读，由 main.gd 决定何时恢复。
+func select_slot(slot: int) -> void:
+	var target := clampi(slot, 1, SAVE_SLOTS)
+	current_slot = target
+	ProgressStoreScript.set_slot(target)
+	GameState.reload_progress_for_slot()
 
 
 ## 把 current_slot 对齐到最近写过的槽；一个存档都没有就留在 1 号槽。
@@ -37,6 +65,12 @@ static func slot_path(slot: int) -> String:
 func _ready() -> void:
 	# 不自动读取：由 main.gd 决定何时恢复，避免覆盖测试或临时状态。
 	_migrate_legacy()
+	# 上一次玩的是哪个槽，这一档的成长数据就还是那一档，别让生涯/大厅退回 1 号槽。
+	ensure_slot()
+	# 老版本成长数据不带槽号：搬进当前这一档，再按槽重读一遍。
+	ProgressStoreScript.migrate_legacy(current_slot)
+	ProgressStoreScript.set_slot(current_slot)
+	GameState.reload_progress_for_slot()
 
 
 ## 老版本只有一个 save.json。第一次跑新版时把它挪进 1 号槽，玩家不丢进度。
@@ -109,6 +143,8 @@ func save(slot := -1) -> bool:
 		"credits": GameState.credits,
 		"difficulty": GameState.difficulty,
 		"inventory": GameState.inventory.duplicate(true),
+		# 损坏档位一并落盘：只存件数的话，读档后残破件会全部变回完好。
+		"damaged_counts": GameState._damaged_counts.duplicate(true),
 		"attachments_by_weapon": GameState.attachments_by_weapon.duplicate(true),
 		"equipped_attachments": GameState.equipped_attachments.duplicate(),
 		"carried_optics": GameState.carried_optics.duplicate(),
@@ -152,6 +188,7 @@ func save(slot := -1) -> bool:
 	file.store_string(text)
 	file.close()
 	current_slot = use
+	ProgressStoreScript.set_slot(use)
 	return true
 
 
@@ -178,17 +215,65 @@ func load(slot := -1) -> bool:
 	var data: Dictionary = parsed
 	_apply(data)
 	current_slot = use
+	ProgressStoreScript.set_slot(use)
 	return true
+
+
+## 删除整档：主线存档 + 这一档的全部成长数据（等级/军械库/生涯/每日/战役）。
+## 删的是当前正在用的槽时，内存也一起回到默认，界面立刻看到新进度。
+func delete_slot(slot := 1) -> bool:
+	var target := clampi(slot, 1, SAVE_SLOTS)
+	if not delete_save(target):
+		return false
+	ProgressStoreScript.erase_slot(target)
+	if target == current_slot:
+		GameState.reset_slot_defaults()
+	return true
+
+
+## 主线存档的备份路径：删档前先复制一份，误删能从「恢复」找回。
+func save_backup_path(slot := 1) -> String:
+	return "user://save_%d.json.bak" % clampi(slot, 1, SAVE_SLOTS)
+
+
+func has_backup(slot := 1) -> bool:
+	var target := clampi(slot, 1, SAVE_SLOTS)
+	return FileAccess.file_exists(save_backup_path(target)) or ProgressStoreScript.has_backup(target)
+
+
+## 把这一档的备份盖回正式文件。返回是否恢复了任何东西。
+func restore_slot(slot := 1) -> bool:
+	var target := clampi(slot, 1, SAVE_SLOTS)
+	var restored := false
+	var bak := save_backup_path(target)
+	if FileAccess.file_exists(bak):
+		var err := DirAccess.copy_absolute(
+				ProjectSettings.globalize_path(bak),
+				ProjectSettings.globalize_path(slot_path(target)))
+		if err == OK:
+			restored = true
+		else:
+			push_warning("SaveSystem: 恢复存档失败（%s）" % error_string(err))
+	if ProgressStoreScript.restore_backup(target) > 0:
+		restored = true
+	if restored and target == current_slot:
+		ProgressStoreScript.set_slot(target)
+		GameState.reload_progress_for_slot()
+	return restored
 
 
 func delete_save(slot := 1) -> bool:
 	if not has_save(slot):
 		return true
+	var target := clampi(slot, 1, SAVE_SLOTS)
+	DirAccess.copy_absolute(
+			ProjectSettings.globalize_path(slot_path(target)),
+			ProjectSettings.globalize_path(save_backup_path(target)))
 	var dir := DirAccess.open("user://")
 	if dir == null:
 		push_warning("SaveSystem: 无法打开用户目录")
 		return false
-	var err := dir.remove("save_%d.json" % clampi(slot, 1, SAVE_SLOTS))
+	var err := dir.remove("save_%d.json" % target)
 	if err != OK:
 		push_warning("SaveSystem: 删除存档失败（%s）" % error_string(err))
 		return false
@@ -214,6 +299,7 @@ func _apply(data: Dictionary) -> void:
 	GameState.inventory = _read_count_dict(data, "inventory", GameState.inventory)
 	# 旧存档把同一弹种拆成 ammo_m43 / ammo_762x39_m43 两堆，读档时合并。
 	GameState.normalize_ammo_stacks()
+	GameState.restore_damaged_counts(_read_tier_dict(data, "damaged_counts"))
 	GameState.attachments_by_weapon = _read_attachment_map(
 		data, "attachments_by_weapon", GameState.attachments_by_weapon)
 	GameState.equipped_attachments = _read_string_array(
@@ -241,7 +327,8 @@ func _apply(data: Dictionary) -> void:
 				GameState.carried_deployables.append(item_id)
 
 	var rig := _read_string(data, "rig_id", GameState.rig_id)
-	if rig != "":
+	# 只认存在的胸挂 id；未解锁 / 未买断的降级交给部署台的 sanitize_gear()。
+	if rig != "" and Items.is_rig(rig):
 		GameState.rig_id = rig
 
 	GameState.player_loadout.armor_level = clampi(
@@ -391,6 +478,37 @@ func _read_count_dict(data: Dictionary, key: String, fallback: Dictionary) -> Di
 		var value: Variant = src[item_key]
 		if typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT:
 			out[String(item_key)] = int(value)
+	return out
+
+
+## 损坏档位表：{档位: {id: 件数}}。只收认得的三档，数字统一转 int。
+func _read_tier_dict(data: Dictionary, key: String) -> Dictionary:
+	if not data.has(key):
+		return {}
+	var raw: Variant = data[key]
+	if typeof(raw) != TYPE_DICTIONARY:
+		return {}
+	var out: Dictionary = {}
+	var src: Dictionary = raw
+	for tier_value in src:
+		if typeof(tier_value) != TYPE_STRING:
+			continue
+		var tier_key := String(tier_value)
+		if not GearDamageScript.TIERS.has(tier_key):
+			continue
+		var inner: Variant = src[tier_value]
+		if typeof(inner) != TYPE_DICTIONARY:
+			continue
+		var counts: Dictionary = {}
+		var inner_dict: Dictionary = inner
+		for item_key in inner_dict:
+			if typeof(item_key) != TYPE_STRING:
+				continue
+			var count: Variant = inner_dict[item_key]
+			if typeof(count) == TYPE_INT or typeof(count) == TYPE_FLOAT:
+				counts[String(item_key)] = int(count)
+		if not counts.is_empty():
+			out[tier_key] = counts
 	return out
 
 

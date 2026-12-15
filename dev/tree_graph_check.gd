@@ -42,11 +42,17 @@ func _ready() -> void:
 			cat_ids.append(id)
 		else:
 			item_ids.append(id)
+	# 支线数按 NODES 里的 kind 去重算，不写死——以后加一条支线不用改这里。
+	var branch_kinds := {}
+	for n: Dictionary in profile.NODES:
+		branch_kinds[String(n.get("kind", ""))] = true
 	_check("节点数 = NODES 条数", item_ids.size() == profile.NODES.size(),
 			"%d / %d" % [item_ids.size(), profile.NODES.size()])
-	_check("10 条支线各有分类节点", cat_ids.size() == 10, str(cat_ids))
-	# 每个子节点一条连线 + 10 条支线接头 + 根→母线 + 母线竖段。
-	_check("连线数 = 节点 + 支线 + 主干", links.size() == profile.NODES.size() + 12,
+	_check("每条支线各有分类节点", cat_ids.size() == branch_kinds.size(),
+			"%d / %d" % [cat_ids.size(), branch_kinds.size()])
+	# 每个子节点一条连线 + 每条支线一个接头 + 根→母线 + 母线竖段。
+	_check("连线数 = 节点 + 支线 + 主干",
+			links.size() == profile.NODES.size() + branch_kinds.size() + 2,
 			"%d" % links.size())
 
 	# 前置覆盖率：用户要求"大部分东西都有前提条件"。
@@ -108,16 +114,16 @@ func _ready() -> void:
 	_check("画布尺寸覆盖所有节点且不超屏", fits and min_size.x > 1300.0 and min_size.x <= 1472.0,
 			"%.0f x %.0f" % [min_size.x, min_size.y])
 
-	# 状态一：0 技能点、1 级 —— 所有节点都点不了。
+	# 状态一：0 美金、1 级 —— 所有节点都点不了。
 	var locked := 0
 	for id in item_ids:
 		if (nodes[id] as Button).disabled:
 			locked += 1
-	_check("技能点不足时全部锁定", locked == item_ids.size(), "%d / %d" % [locked, item_ids.size()])
+	_check("美金不足时全部锁定", locked == item_ids.size(), "%d / %d" % [locked, item_ids.size()])
 
-	# 状态二：给足点数与等级 —— 只有支线根节点可点，后置仍然锁定。
+	# 状态二：给足美金与等级 —— 只有支线根节点可点，后置仍然锁定。
 	profile.level = 30
-	profile.points = 200
+	GameState.credits = 200 * Progression.NODE_PRICE_UNIT
 	profile.quests["boss"] = 1
 	lobby.call("_refresh_tree_graph")
 	await get_tree().process_frame
@@ -145,6 +151,6 @@ func _reset_profile() -> void:
 	var profile = GameState.profile
 	profile.level = 1
 	profile.xp = 0
-	profile.points = 0
+	GameState.credits = 0
 	profile.unlocked.clear()
 	profile.quests.clear()

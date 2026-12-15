@@ -53,8 +53,31 @@ _MAT_COLORS = {
     "od_green": ((0.255, 0.286, 0.170), 0.18, 0.52),
     "skin_dawn": ((0.55, 0.24, 0.10), 0.6, 0.4),
     "skin_hunter": ((0.10, 0.13, 0.07), 0.1, 0.58),
-    "skin_crow": ((0.06, 0.10, 0.20), 0.5, 0.34),
+    "skin_crow": ((0.016, 0.018, 0.024), 0.72, 0.28),
+    "ice": ((0.62, 0.78, 0.86), 0.95, 0.20),
 }
+
+# 特殊武器的配件与枪身用同一套皮肤材质：GLB 里配件节点平时都是通用材质
+# （steel / polymer / carbon），导出前按节点名前缀统一换成皮肤材质名，
+# Godot 侧 weapon_glb.gd 再按材质名套皮肤着色器。
+SPECIAL_SKINS = {
+    "hk416x": "skin_dawn",
+    "dmrx": "skin_hunter",
+    "ump45x": "skin_crow",
+}
+ATTACHMENT_PREFIXES = ("Mag_", "Muzzle_", "Stock_", "Grip_")
+PAINTABLE_MATS = {"steel", "steel_dark", "polymer", "carbon", "wood", "od_green"}
+
+
+def paint_attachments(parts, skin):
+    """把配件的通用材质换成皮肤材质；孔洞(port)、黄铜(brass)、橡胶垫(rubber)保持原样。"""
+    painted = 0
+    for p in parts:
+        if not p.name.startswith(ATTACHMENT_PREFIXES):
+            continue
+        p.mat_names = [skin if m in PAINTABLE_MATS else m for m in p.mat_names]
+        painted += 1
+    print("PAINT %s parts=%d" % (skin, painted))
 
 
 def get_mat(name):
@@ -1324,6 +1347,9 @@ def export_weapon(wid):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     _MATS.clear()
     parts, anchors = BUILDERS[wid]()
+    skin = SPECIAL_SKINS.get(wid)
+    if skin:
+        paint_attachments(parts, skin)
     export_parts(wid, parts, anchors, os.path.join(OUT_DIR, wid + ".glb"))
 
 

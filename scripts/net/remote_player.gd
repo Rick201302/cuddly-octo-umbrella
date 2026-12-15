@@ -1,14 +1,13 @@
 class_name RemotePlayer
 extends StaticBody3D
 
-## 联机队友/对手替身：复用 EnemyAgent 的人形模型 + layer 4 命中胶囊。
+## 联机队友/对手替身：复用玩家的蒙皮视觉组件（骨架 + soldier_body.glb）+ layer 4 命中胶囊。
 ## 不实例化完整 Player，避免把相机、武器、输入和 AI 带进联机同步。
 ## 根节点本身就是被武器射线命中的 StaticBody3D，weapon_controller 直接 call take_hit。
 
 # 用 preload 而不是全局类名：新脚本还没进编辑器类缓存时，headless 也能直接加载。
-const EnemyAgentScript := preload("res://scripts/ai/enemy.gd")
-const FactionsScript := preload("res://scripts/ai/factions.gd")
-const EnemyTypesScript := preload("res://scripts/ai/enemy_types.gd")
+## 与本地玩家共用的视觉组件：同一个骨架/蒙皮方案 + 同一套装备字段。
+const PlayerVisualScript := preload("res://scripts/player/player_visual.gd")
 const WeaponDefsScript := preload("res://scripts/weapons/weapon_defs.gd")
 const WorldWeaponScript := preload("res://scripts/weapons/world_weapon.gd")
 
@@ -52,6 +51,7 @@ var target_position := Vector3.ZERO
 var target_yaw := 0.0
 var target_lean := 0.0
 var target_crouch := 0.0
+## 0..100 的血量比例（不是 HP）：只用来做远端的受伤表现与死亡判定。
 var health := 100.0
 var dead := false
 ## 倒地（被放倒、等救）：模型扑倒、头顶显示救治进度。
@@ -78,6 +78,13 @@ var _gear_cracks: Array[MeshInstance3D] = []
 var _display_name := ""
 var _label: Label3D
 var _visual: Node3D
+## 蒙皮身体（骨架 + 装备层）。外观包变了只重建它，不重建整个替身。
+var _pvis: Node3D
+## 最近一次生效的外观包与签名。
+var _look: Dictionary = {}
+var _look_key := ""
+## 阵亡后留下的整身刚体尸体；重生时回收并重建蒙皮。
+var _corpse: RigidBody3D
 var _gun: Node3D
 var _upper_body: Node3D
 ## 人形骨架（HumanoidRig）。蹲姿靠它做真屈膝。
@@ -138,23 +145,21 @@ func _ready() -> void:
 	_build_laser()
 
 
-## 用 EnemyAgent 当"建模器"：它不进场景树，_ready/_process/AI 都不会跑，
-## 建完人形后立即释放空壳，所有网格都已挂在 _visual 下。
+## 视觉用玩家自己的组件（和本地第三人称身体同一套）：不再是写死的
+## "亡命佣兵 · 步枪兵"，派系/体色/头盔/胸挂/背包/插板都来自对端发来的外观包。
 func _build_visual() -> void:
 	_visual = Node3D.new()
 	_visual.name = "Visual"
 	add_child(_visual)
-	var type_def: Dictionary = FactionsScript.apply_modifiers(
-		"irregular", EnemyTypesScript.by_kind("rifleman"))
-	var builder = EnemyAgentScript.new()
-	var parts: Dictionary = builder.build_proxy_visual(_visual, type_def)
-	builder.free()
-	_gun = parts.get("gun", null) as Node3D
-	_left_leg = parts.get("left_leg", null) as Node3D
-	_right_leg = parts.get("right_leg", null) as Node3D
-	_upper_body = _visual.find_child("UpperBody", true, false) as Node3D
-	# 骨架：蹲姿走真屈膝要用它，没有它就退回旧摆法。
-	_rig = parts.get("rig", null)
+	_pvis = PlayerVisualScript.new()
+	_pvis.name = "PlayerVisual"
+	_visual.add_child(_pvis)
+	# 没收到外观包之前用默认玩家外观，收到后 apply_look 再重建。
+	_pvis.build(PlayerVisualScript.default_cfg() if _look.is_empty() else _look)
+	_pvis.set_first_person(false)
+	_pvis.set_layers(1)
+	_pvis.set_cast_shadow(true)
+	_refresh_visual_refs()
 	# 救治进度条：贴在倒地的替身头顶，只有有人按着 F 时才出现。
 	_revive_bar = MeshInstance3D.new()
 	var bar_mesh := BoxMesh.new()
@@ -167,6 +172,82 @@ func _build_visual() -> void:
 	_revive_bar.position = Vector3(-0.5, 1.9, 0.0)
 	_revive_bar.visible = false
 	_visual.add_child(_revive_bar)
+
+
+## 把视觉引用指向新建好的蒙皮节点。重建枪模之前要把 _built_* 清掉，
+## 否则 _rebuild_gun 会以为"枪没变"而跳过，新身体上就空着手。
+func _refresh_visual_refs() -> void:
+	if _pvis == null or not is_instance_valid(_pvis):
+		return
+	_rig = _pvis.rig
+	_gun = _pvis.gun
+	_upper_body = _pvis.upper
+	_left_leg = _pvis.left_leg
+	_right_leg = _pvis.right_leg
+	_built_weapon = ""
+	_built_optic = ""
+
+
+## 收到对端的外观包：派系/队伍、体色、头盔、胸挂、背包、插板。
+## 字段名和本地玩家 Player.net_look() 完全一致；缺字段（旧客户端）由
+## PlayerVisual.normalize_cfg 逐个回退默认值，不会因为少一个键就报错。
+func apply_look(look: Dictionary) -> void:
+	if look.is_empty():
+		return
+	var key: String = PlayerVisualScript.cfg_key(look)
+	if key == _look_key:
+		return
+	_look_key = key
+	_look = look.duplicate(true)
+	# 已经躺成尸体：只记住外观，等重生时再套上，别在尸体旁边立一具新的。
+	if _corpse != null and is_instance_valid(_corpse):
+		return
+	_rebuild_visual()
+
+
+## 外观变了就地重建蒙皮（保留标签/激光/盾牌这些外壳）。
+func _rebuild_visual() -> void:
+	if _visual == null or not is_instance_valid(_visual):
+		_build_visual()
+		return
+	if _pvis == null or not is_instance_valid(_pvis):
+		_pvis = PlayerVisualScript.new()
+		_pvis.name = "PlayerVisual"
+		_visual.add_child(_pvis)
+	_pvis.build(_look if not _look.is_empty() else PlayerVisualScript.default_cfg())
+	_pvis.set_first_person(false)
+	_pvis.set_layers(1)
+	_pvis.set_cast_shadow(true)
+	_refresh_visual_refs()
+	_rebuild_gun()
+	_refresh_gear_visual()
+
+
+## 阵亡：留一具整身刚体尸体，而不是整具模型凭空消失。
+## 蒙皮网格进不了碎块 ragdoll（Ragdoll._collect_chunks 复制 MeshInstance3D 时不带
+## Skeleton3D，整具身体会变成一块刚体乱飞），所以这里明确降级为整体刚体，
+## 细节说明见 PlayerVisual.spawn_whole_body_ragdoll。
+func _spawn_corpse() -> void:
+	if _pvis == null or not is_instance_valid(_pvis):
+		return
+	var push_dir := -global_transform.basis.z
+	_corpse = _pvis.spawn_whole_body_ragdoll(self, push_dir, 1.0)
+	_pvis = null
+	_rig = null
+	_gun = null
+	_built_weapon = ""
+
+
+## 重生/被救回来：收掉尸体，按最新外观包重建蒙皮。
+func _revive_visual() -> void:
+	if _corpse != null and is_instance_valid(_corpse):
+		_corpse.queue_free()
+	_corpse = null
+	_pvis = null
+	_rig = null
+	_gun = null
+	_built_weapon = ""
+	_rebuild_visual()
 
 
 ## 替身看到的对方激光：可见激光只有准星落点的一个亮点（和本人一致，不画线）；
@@ -243,9 +324,11 @@ func set_display_name(display_name: String) -> void:
 
 ## pos/yaw 每 66ms 到一次，这里只记目标值，_process 做插值。
 ## health/dead/weapon_id/lean/crouch 随同一个包下发；旧调用缺少新参数时保留当前状态。
+## look 是外观包（team/faction/kind/体色/头盔/胸挂/背包/插板），字段缺失按默认值回退。
 func apply_state(pos: Vector3, yaw: float, new_health := -1.0,
 		is_dead := false, new_weapon := "", new_lean := 0.0,
-		new_crouch := 0.0, new_downed := false, laser := {}, new_optic := "") -> void:
+		new_crouch := 0.0, new_downed := false, laser := {}, new_optic := "",
+		look := {}) -> void:
 	# 第一个状态包直接落位，避免替身从世界原点滑过来。
 	if not _has_state:
 		global_position = pos
@@ -267,6 +350,10 @@ func apply_state(pos: Vector3, yaw: float, new_health := -1.0,
 	elif new_optic != "":
 		# 只换镜不换枪：重建世界枪模，替手里的红点/倍镜立刻跟着变。
 		_rebuild_gun()
+	# 外观包（派系/体色/头盔/胸挂/背包/插板）。旧客户端的包没有这个键，
+	# 这里就是空字典，apply_look 直接跳过，替身保持上一次成功套用的外观。
+	if look is Dictionary and not (look as Dictionary).is_empty():
+		apply_look(look as Dictionary)
 	if laser is Dictionary:
 		_laser_state = laser
 	_refresh_death()
@@ -486,7 +573,12 @@ func _tick_footsteps(delta: float) -> void:
 
 func _refresh_death() -> void:
 	if _visual != null:
-		_visual.visible = not dead
+		# 尸体要留在场上（整身刚体），所以死亡不再把模型藏起来。
+		_visual.visible = true
+	if dead and _corpse == null:
+		_spawn_corpse()
+	elif not dead and _corpse != null:
+		_revive_visual()
 	var want_layer := 0 if dead else HIT_LAYER
 	if collision_layer != want_layer:
 		collision_layer = want_layer
@@ -522,6 +614,9 @@ func _refresh_label() -> void:
 ## 15Hz 的粗同步 + 插值：对手看到的是连续移动而不是每帧跳一格。
 func _process(delta: float) -> void:
 	if not _has_state:
+		return
+	# 尸体是刚体自己滚，替身本体停在原地等重生，不再插值/摆姿势。
+	if _corpse != null and is_instance_valid(_corpse):
 		return
 	var weight := clampf(delta * 12.0, 0.0, 1.0)
 	global_position = global_position.lerp(target_position, weight)
@@ -712,7 +807,7 @@ func _end_ghost() -> void:
 ## 没有骨架才退回"上身下沉 + 整条腿前摆"的旧摆法。
 func _apply_pose() -> void:
 	var prone_lift := DOWNED_PRONE_LIFT if downed else 0.0
-	if _rig != null:
+	if _rig != null and is_instance_valid(_rig.skeleton):
 		# 上半身的下沉交给骨架；侧身改成整具模型横移（探头时头和身子一起出去），
 		# 只写 UpperBody 的局部偏移的话，头挂在 spine 骨上不会跟着动。
 		_rig.set_crouch(_crouch * MAX_CROUCH_THETA)

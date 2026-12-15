@@ -50,14 +50,12 @@ func _ready() -> void:
 
 	# 第 2 章锁着；通关第 1 章后才开，且前三章不发钱。
 	var credits_before: int = int(GameState.credits)
-	var points_before: int = int(GameState.profile.points)
 	_check(not GameState.start_campaign_chapter("02"), "第 2 章通关前不应能开始")
 	var first := GameState.complete_campaign_chapter()
 	_check(bool(first.get("first_clear", false)), "第 1 章应记为首通")
 	_check(not bool(first.get("all_clear", false)), "第 1 章不应触发全通")
 	_check(int(first.get("credits", 0)) == 0, "第 1 章不应单独发钱")
 	_check(GameState.credits == credits_before, "第 1 章不应改动余额")
-	_check(GameState.profile.points == points_before, "第 1 章不应改动技能点")
 	_check(GameState.campaign.is_unlocked("02"), "第 1 章通关后第 2 章应解锁")
 
 	# 第 2 章：夜战 + 标准夜视仪。
@@ -90,25 +88,22 @@ func _ready() -> void:
 	_check(String(atts.get("optic", "")) == "scope4x", "第 4 章 M110 应装 4 倍镜")
 	_check(GameState.weapon_available("m110"), "第 4 章应放行 M110")
 
-	# 四章全通：一次性 +5 技能点 / ¥10000。
+	# 四章全通：一次性 ¥20000（技能点已并入美金，REWARD_POINTS = 0）。
 	credits_before = GameState.credits
-	points_before = GameState.profile.points
 	var final := GameState.complete_campaign_chapter()
 	_check(bool(final.get("all_clear", false)), "第 4 章应触发全通")
-	_check(int(final.get("points", 0)) == 5, "全通应发 5 技能点")
-	_check(int(final.get("credits", 0)) == 10000, "全通应发 ¥10000")
-	_check(GameState.profile.points == points_before + 5, "技能点应直接加到 profile.points")
-	_check(GameState.credits == credits_before + 10000, "资金应直接加到 credits")
+	_check(int(final.get("points", 0)) == 0, "全通不应再发技能点")
+	_check(int(final.get("credits", 0)) == 20000, "全通应发 ¥20000")
+	_check(GameState.credits == credits_before + 20000, "资金应直接加到 credits")
 	_check(not GameState.campaign_active(), "结算后战役应结束")
 
 	# 重玩：允许进关，但不再发任何奖励。
 	_check(GameState.start_campaign_chapter("04"), "已通关章节应可重玩")
 	credits_before = GameState.credits
-	points_before = GameState.profile.points
 	var replay := GameState.complete_campaign_chapter()
 	_check(not bool(replay.get("first_clear", false)), "重玩不应算首通")
 	_check(int(replay.get("points", 0)) == 0 and int(replay.get("credits", 0)) == 0, "重玩不应发奖")
-	_check(GameState.credits == credits_before and GameState.profile.points == points_before, "重玩不应改动余额/技能点")
+	_check(GameState.credits == credits_before, "重玩不应改动余额")
 
 	# 任务导演强制计划：目标顺序固定，可关闭撤离。
 	var director := MissionDirectorScript.new()

@@ -106,11 +106,6 @@ func _mat(color: Color, roughness: float) -> StandardMaterial3D:
 	return mat
 
 
-## 摄像头自己的相机变换：镜头稍向前上方看，给界面层当子视口用。
-func view_transform() -> Transform3D:
-	return global_transform * Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-8.0)), Vector3(0.0, 0.07, -0.14))
-
-
 ## 只在视锥内、且没有墙体遮挡的敌方目标。返回的是 Node3D 数组，不做任何 UI。
 func visible_targets() -> Array:
 	var entry := GearDefs.def(def_id)

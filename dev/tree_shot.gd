@@ -7,7 +7,8 @@ func _ready() -> void:
 	GameState.skip_save_load = true
 	var profile = GameState.profile
 	profile.level = 12
-	profile.points = 9
+	# 技能点已删除：树里解锁按档扣美金，给足 9 档的钱让节点处于可点状态。
+	GameState.credits = 9 * Progression.NODE_PRICE_UNIT
 	profile.unlocked.clear()
 	for id in ["gun_ak74", "gun_akm", "opt_reddot", "opt_tube", "med_hemostatic",
 			"med_splint", "att_suppressor", "mag_extended", "dev_nvg_mono", "sup_ir"]:

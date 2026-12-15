@@ -17,7 +17,7 @@ func _ready() -> void:
 	var dm: WeaponDef = WeaponDefs.by_id("dmrx")
 	_expect("MK14·猎手 存在", dm != null and dm.special)
 	var um: WeaponDef = WeaponDefs.by_id("ump45x")
-	_expect("UMP45·寒鸦 存在", um != null and um.special)
+	_expect("UMP45·玄鸦 存在", um != null and um.special)
 	_expect("special_ids 数量 3", WeaponDefs.special_ids().size() == 3)
 
 	var sp: WeaponDef = WeaponDefs.by_id("spas12")
@@ -31,7 +31,8 @@ func _ready() -> void:
 			if d.id == wid:
 				hidden_leak.append(wid)
 	_expect("by_slot 不含隐藏枪", hidden_leak.is_empty())
-	_expect("by_slot(large) 数量 17（原样）", WeaponDefs.by_slot("large").size() == 17)
+	# 主武器位 21 把，其中 3 把特殊枪默认不出现在商店列表 → 18。
+	_expect("by_slot(large) 数量 18（实际 %d）" % WeaponDefs.by_slot("large").size(), WeaponDefs.by_slot("large").size() == 18)
 	var ids: Array[String] = []
 	for d: WeaponDef in WeaponDefs.all():
 		ids.append(d.id)
@@ -47,8 +48,26 @@ func _ready() -> void:
 	_expect("特殊枪拒绝改装", not GameState.equip_attachment("hk416x", "muzzle", "compensator"))
 	_expect("特殊枪预设槽数 6", WeaponDefs.special_attachments("ump45x").size() == 6)
 
-	var enemy_script: Script = load("res://scripts/ai/enemy.gd")
-	var chances: Dictionary = enemy_script.get("SPECIAL_DROP_CHANCE")
+	# 定位：同型量产枪至少三项压过，各带一两项明确代价。
+	var hk_base: WeaponDef = WeaponDefs.by_id("hk416")
+	_expect("破晓 伤害压过量产 HK416", hk.damage > hk_base.damage)
+	_expect("破晓 射速与射程压过", hk.fire_interval < hk_base.fire_interval and hk.max_range > hk_base.max_range)
+	_expect("破晓 更稳", hk.spread_ads < hk_base.spread_ads)
+	_expect("破晓 备弹与量产枪一致", hk.reserve == hk_base.reserve)
+	_expect("破晓 代价：更重 / 换弹更慢 / 举镜更慢",
+		hk.weight > hk_base.weight and hk.reload_time > hk_base.reload_time and hk.ergonomics < hk_base.ergonomics)
+	var dm_base: WeaponDef = WeaponDefs.by_id("dmr")
+	_expect("猎手 单发伤害最高", dm.damage > dm_base.damage)
+	_expect("猎手 射程与精度压过", dm.max_range > dm_base.max_range and dm.spread_ads < dm_base.spread_ads)
+	_expect("猎手 代价：只能半自动 / 更重 / 腰射更散",
+		not dm.automatic and dm.weight > dm_base.weight and dm.spread_hip > dm_base.spread_hip)
+	var smg_base: WeaponDef = WeaponDefs.by_id("smg")
+	_expect("玄鸦 伤害与射速压过量产冲锋枪",
+		um.damage > smg_base.damage and um.fire_interval < smg_base.fire_interval)
+	_expect("玄鸦 更稳", um.spread_ads < smg_base.spread_ads)
+	_expect("玄鸦 代价：备弹更少 / 更重", um.reserve < smg_base.reserve and um.weight > smg_base.weight)
+
+	var chances: Dictionary = GameState.SPECIAL_DROP_CHANCE
 	_expect("塔利班 1%%", is_equal_approx(float(chances.get("taliban", 0.0)), 0.01))
 	_expect("黑杰克 5%%", is_equal_approx(float(chances.get("blackfox", 0.0)), 0.05))
 	_expect("其它兵种不掉", not chances.has("irregular"))

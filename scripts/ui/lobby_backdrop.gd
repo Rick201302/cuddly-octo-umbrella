@@ -418,15 +418,6 @@ func _fade(color: Color, alpha: float) -> Color:
 	return Color(color.r, color.g, color.b, color.a * clampf(alpha, 0.0, 1.0))
 
 
-## 手动切到指定场景（调试 / 截图用）。
-func show_scene(index: int) -> void:
-	_prev_scene = -1
-	_prev_alpha = 0.0
-	_scene = posmod(index, SCENE_COUNT)
-	_held = SCENE_FADE
-	queue_redraw()
-
-
 ## 当前场景编号。
 func current_scene() -> int:
 	return _scene

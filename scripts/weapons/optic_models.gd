@@ -90,7 +90,8 @@ static func _build_flip(b: WeaponModel.Batch, root: Node3D, def: WeaponDef, pos:
 			# 1× 档直接用 WeaponModel 现成的 EOTech 式全息（前窗大、后窗小一圈、
 			# 斜置镜片、QD 扳手、电池仓），不再自己拼方框。
 			# 窗中心仍在光轴上，只是整机往枪口方向让出 HOLO_FWD，给 3× 镜筒让位。
-			WeaponModel._holo_sq(b, root, c + Vector3(0.0, 0.0, -HOLO_FWD), r, def.optic)
+			# stack_1_6 的 1× 档不属于死亡镰刀，保持 steel 外壳；weapon_id 留空。
+			WeaponModel._holo_sq(b, root, c + Vector3(0.0, 0.0, -HOLO_FWD), r, def.optic, "")
 		elif mdl == "tube_dot":
 			_build_tube_dot(b, root, def, c, r)
 		else:

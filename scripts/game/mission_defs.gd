@@ -15,6 +15,8 @@ const OBJECTIVE_RESCUE := "rescue"
 const OBJECTIVE_RECOVER := "recover"
 const OBJECTIVE_RECON := "recon"
 const OBJECTIVE_DEFUSE := "defuse"
+## 终局死守：只在第 60 张 Boss 战里由 main.gd 强制指定，不进随机池（phase F）。
+const OBJECTIVE_HOLDOUT := "holdout"
 
 ## 目标类型表。插入顺序即导演取用顺序。
 ## phase 是该类型开始可生成的阶段：B 单机闭环 / C 扩展目标 / F 打磨。
@@ -133,6 +135,16 @@ const OBJECTIVE_TYPES := {
 		"hold_max": 2.0,
 		"optional_ok": true,
 	},
+	# 终局死守：180 秒。phase 特意放 F，types_for_phase("B"/"C") 都不会抽到它。
+	"holdout": {
+		"label": "死守据点",
+		"brief": "在据点里撑到接应的船靠岸",
+		"phase": "F",
+		"mode": "timer",
+		"hold_min": 180.0,
+		"hold_max": 180.0,
+		"optional_ok": false,
+	},
 }
 
 ## 每局必做目标数量：大型图取 3，其余取 2。
@@ -218,6 +230,8 @@ static func icon_color(kind: String) -> Color:
 			return Color(1.0, 0.95, 0.35)
 		"destroy_radio":
 			return Color(0.85, 0.55, 1.0)
+		"holdout":
+			return Color(1.0, 0.42, 0.25)
 		"extraction":
 			return Color(0.4, 0.95, 1.0)
 		_:
@@ -303,6 +317,12 @@ static func icon_texture(kind: String) -> ImageTexture:
 			_icon_rect(img, 9, 25, 22, 28, c)
 			_icon_line(img, Vector2(19, 10), Vector2(24, 6), 2.0, c)
 			_icon_line(img, Vector2(20, 16), Vector2(26, 12), 2.0, c)
+		"holdout":
+			# 盾 + 中间一道竖线：死守
+			_icon_ring(img, 16.0, 16.0, 10.0, 2.6, c)
+			_icon_line(img, Vector2(16, 9), Vector2(16, 23), 2.6, c)
+			_icon_line(img, Vector2(16, 23), Vector2(11, 19), 2.6, c)
+			_icon_line(img, Vector2(16, 23), Vector2(21, 19), 2.6, c)
 		"extraction":
 			# 门 + 向右的箭头：撤离口
 			_icon_rect(img, 5, 6, 8, 26, c)

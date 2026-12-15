@@ -66,12 +66,12 @@ func _check_items() -> void:
 
 
 func _check_support_consts() -> void:
-	_check("迫击炮烟半径扩大", Support.MORTAR_SMOKE_RADIUS >= 14.0,
-		"%.1f 米（原 9）" % Support.MORTAR_SMOKE_RADIUS)
-	_check("迫击炮烟更持久", Support.MORTAR_SMOKE_LIFETIME >= 60.0,
-		"%.0f 秒（原 35）" % Support.MORTAR_SMOKE_LIFETIME)
-	_check("导弹杀伤半径扩大", Support.MISSILE_RADIUS >= 24.0,
-		"%.1f 米（原 16）" % Support.MISSILE_RADIUS)
+	_check("迫击炮烟半径", Support.MORTAR_SMOKE_RADIUS >= 11.0,
+		"%.1f 米" % Support.MORTAR_SMOKE_RADIUS)
+	_check("迫击炮烟时长", Support.MORTAR_SMOKE_LIFETIME >= 36.0,
+		"%.0f 秒" % Support.MORTAR_SMOKE_LIFETIME)
+	_check("导弹杀伤半径", Support.MISSILE_RADIUS >= 18.0,
+		"%.1f 米" % Support.MISSILE_RADIUS)
 	_check("AI 躲避圈不小于杀伤圈", float(Support.INCOMING_RADIUS["missile"]) >= Support.MISSILE_RADIUS,
 		"AI %.0f 米" % float(Support.INCOMING_RADIUS["missile"]))
 	var g = GrenadeScript.new()

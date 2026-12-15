@@ -12,6 +12,11 @@ uniform sampler2D scope_tex : source_color, filter_linear, repeat_disable;
 uniform float aperture = 0.48;
 uniform float edge_softness = 0.02;
 uniform float rim_opaque = 1.0;
+// 圆外那圈黑色镜筒壁的透明度与衰减宽度（单位是圆半径的倍数）。
+// 旧行为是 1.0 = 圆外纯黑到四边形边；现在留 0.92 的黑，并在 1 + rim_fade 倍半径处淡到透明，
+// 于是举镜时镜筒外还能看到一点环境，圆口边缘是柔和的圆而不是一块黑框。
+uniform float rim_solid = 0.92;
+uniform float rim_fade = 0.12;
 uniform float thermal = 0.0;
 // 镜片四边形的宽高比（宽 / 高）。热像目镜是横向长方屏，1.6 表示宽是高的 1.6 倍；
 // 其它倍镜是正方形四边形容器，保持 1.0。裁剪形状要按这个比例换算成"屏幕上的方形"。
@@ -107,7 +112,14 @@ void fragment() {
 	// 靠近圆边压暗，模拟目镜边缘失光，也让镜片口边界更自然。
 	float vig = mix(1.0, 0.55, smoothstep(aperture * 0.55, aperture, box));
 	vec3 rgb = mix(vec3(0.0), img * vig, inside);
-	float a = mix(inside, 1.0, rim_opaque);
+	// 镜片口的金属环：很淡的一圈冷色高光，暗处也能看出这是个光滑的圆而不是黑块边缘。
+	float rim_line = smoothstep(aperture - 0.008, aperture - 0.001, box)
+			* (1.0 - smoothstep(aperture, aperture + 0.005, box));
+	rgb = mix(rgb, vec3(0.40, 0.45, 0.52), rim_line * inside * 0.45);
+	// 圆外不再是整块死黑：按半径衰减到透明，镜筒外能看到一点真实环境。
+	float r_norm = box / max(aperture, 0.001);
+	float outside_fade = 1.0 - smoothstep(1.0, 1.0 + rim_fade, r_norm);
+	float a = mix(inside, max(inside, outside_fade * rim_solid), rim_opaque);
 	// 不能把 alpha 预乘进 ALBEDO：Godot 默认是普通 alpha 混合，预乘会让整个四边形都发灰、看穿到镜筒内壁。
 	ALBEDO = rgb;
 	ALPHA = a;

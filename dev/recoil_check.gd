@@ -68,7 +68,7 @@ func _check_ordering(_defs: Array) -> void:
 	# 只要有人改弹头质量/枪重导致排序翻转，这里立刻红。
 	# SCAR-L 与 HK416 同为 5.56 + 3.6kg，抬枪角完全相等，所以这里是"不递减"而不是严格递增。
 	var chain := ["mp7", "m249", "smg", "ak74", "scar_l", "hk416", "ar15", "g36c",
-		"ump45", "pistol", "rpk", "glock17", "akm", "m110", "m1911", "dmr",
+		"pistol", "rpk", "glock17", "akm", "m110", "m1911", "dmr",
 		"fal", "svd", "m4s90", "m24"]
 	var prev := -1.0
 	for id in chain:

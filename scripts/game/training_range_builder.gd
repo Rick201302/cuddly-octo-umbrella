@@ -22,6 +22,45 @@ const TARGET_LINES := [
 ]
 const PLATE_COLOR := Color(0.86, 0.42, 0.12)
 
+## 人物展示台：射击线东侧，与西侧挑战台左右对称。生涯训练单不摆。
+const STAND_POS := Vector3(19.0, 0.0, 76.0)
+## 提示只在玩家靠近这个距离内显示（米）。
+const STAND_SHOW_DIST := 3.4
+const CharacterStandScript := preload("res://scripts/game/character_stand.gd")
+const PlayerVisualScript := preload("res://scripts/player/player_visual.gd")
+
+## 生涯训练合同（1–4）：同一块靶场按合同号换靶位与撤离点，不再另建围栏。
+## 玩家站在射击线后 6 米出发，走到线前才开始打，第一张顺带练走位。
+signal career_target_hit(head: bool, target: Node)
+## 玩家在展示台前按 F：builder 不认识界面，交给 main 打开面板。
+signal stand_requested
+
+const CAREER_SPAWN := Vector3(0.0, 0.25, 84.0)
+## 每张训练单的靶位：z 是靶面位置（射击线 z=78），move = [单侧行程 m, 角速度]。
+const CAREER_TARGETS := {
+	1: [
+		{"z": 53.0, "xs": [-5.0, 0.0, 5.0], "size": Vector2(0.5, 0.6)},
+		{"z": 28.0, "xs": [-6.0, 6.0], "size": Vector2(0.55, 0.7)},
+	],
+	2: [
+		{"z": 53.0, "xs": [-5.0, 5.0], "size": Vector2(0.5, 0.6)},
+	],
+	3: [
+		{"z": 28.0, "xs": [-6.0, 6.0], "size": Vector2(0.55, 0.7)},
+		{"z": 3.0, "xs": [-4.0, 4.0], "size": Vector2(0.6, 0.8)},
+	],
+	4: [
+		{"z": 53.0, "xs": [0.0], "size": Vector2(0.5, 0.6)},
+		{"z": 28.0, "xs": [-6.0, 6.0], "size": Vector2(0.55, 0.7), "move": Vector2(4.5, 0.9)},
+		{"z": 3.0, "xs": [-4.0, 4.0], "size": Vector2(0.6, 0.8), "move": Vector2(5.0, 1.1)},
+	],
+}
+## 第 4 张升起的弹出靶数量（其余三张不摆弹出靶）。
+const CAREER_POPUPS := 3
+
+var career_slot := 0
+var _career_count := 0
+
 ## 靶场挑战：射击线西侧的挑战台，按 E 开始 60 秒限时打靶。
 ## 躯干 1 分、爆头 2 分；结束后成绩上报「靶场挑战」两个每日任务。
 const CHALLENGE_SECONDS := 60.0
@@ -65,6 +104,11 @@ var _challenge_near := false
 var _popups: Array = []
 var _timer: Label3D
 var _console_tip: Label3D
+var _stand: Node3D
+var _stand_tip: Label3D
+var _stand_near := false
+## 面板打开期间不再抛出请求，也不再让 F 落到挑战台逻辑上。
+var _stand_open := false
 
 
 func build() -> void:
@@ -74,7 +118,10 @@ func build() -> void:
 	_add_targets()
 	_add_signs()
 	_add_scoreboard()
-	_add_challenge_console()
+	# 生涯训练合同是任务关，不摆靶场挑战台：接单后只能练合同要求的内容。
+	if career_slot <= 0:
+		_add_challenge_console()
+		_add_character_booth()
 	_add_timer()
 	_add_floodlights()
 	# 训练场的静态视觉件也走合并（_add_box 只把视觉件排队，不建 mesh），
@@ -94,7 +141,9 @@ func build_staged(on_step: Callable = Callable()) -> void:
 	_add_targets()
 	_add_signs()
 	_add_scoreboard()
-	_add_challenge_console()
+	if career_slot <= 0:
+		_add_challenge_console()
+		_add_character_booth()
 	await _advance(on_step, 0.62, "正在架设灯架")
 	_add_timer()
 	_add_floodlights()
@@ -121,8 +170,9 @@ func _begin_range_build() -> void:
 	_merge_buffer.clear()
 	play_bounds = Rect2(-RANGE_HALF_W, -RANGE_HALF_D,
 		RANGE_HALF_W * 2.0, RANGE_HALF_D * 2.0)
-	# 射击线在 z=78，面向 -Z。
-	player_spawn = Vector3(0.0, 0.25, 78.0)
+	# 射击线在 z=78，面向 -Z。生涯训练单从线后 6 米出发，先走位再开火。
+	player_spawn = CAREER_SPAWN if career_slot > 0 else Vector3(0.0, 0.25, 78.0)
+	_career_count = 0
 
 
 func _report_range_build() -> void:
@@ -140,10 +190,12 @@ func _add_range_ground() -> void:
 	# 射击线：一条白漆，给玩家一个固定的站位参照。
 	_add_box(Vector3(0.0, 0.02, 78.0), Vector3(RANGE_HALF_W * 1.6, 0.04, 0.25),
 		Color(0.82, 0.82, 0.78))
-	# 射击位矮台：站着靠一下，不挡视线。
-	for x in [-12.0, 0.0, 12.0]:
-		_add_box(Vector3(x, 0.55, 79.6), Vector3(6.0, 1.1, 0.5),
-			Color(0.46, 0.46, 0.45), 1.0, _get_concrete())
+	# 射击位矮台：站着靠一下，不挡视线。生涯训练单从矮台后面走过来，
+	# 这三块台子会把路堵死，训练时只留地面白线。
+	if career_slot <= 0:
+		for x in [-12.0, 0.0, 12.0]:
+			_add_box(Vector3(x, 0.55, 79.6), Vector3(6.0, 1.1, 0.5),
+				Color(0.46, 0.46, 0.45), 1.0, _get_concrete())
 
 
 func _add_berms() -> void:
@@ -159,6 +211,9 @@ func _add_berms() -> void:
 
 
 func _add_targets() -> void:
+	if career_slot > 0:
+		_add_career_targets()
+		return
 	for line: Dictionary in TARGET_LINES:
 		var z: float = float(line["z"])
 		var size: Vector2 = line["size"]
@@ -168,6 +223,25 @@ func _add_targets() -> void:
 	# 弹出靶：只在挑战期间出现，藏在挡墙位置以下。
 	for spot: Array in POPUP_SPOTS:
 		_popups.append(_make_target(spot[0], spot[1], Vector2.ZERO, true))
+
+
+## 生涯训练单只摆本张要打的那几排靶；第 4 张额外升起三个弹出靶。
+func _add_career_targets() -> void:
+	var lines: Array = CAREER_TARGETS.get(career_slot, [])
+	for line: Dictionary in lines:
+		var z: float = float(line["z"])
+		var size: Vector2 = line["size"]
+		var move: Vector2 = line.get("move", Vector2.ZERO)
+		for x: float in line["xs"]:
+			_make_target(Vector3(x, 0.0, z), size, move, false)
+	if career_slot != 4:
+		return
+	for i in mini(CAREER_POPUPS, POPUP_SPOTS.size()):
+		var spot: Array = POPUP_SPOTS[i]
+		var popup := _make_target(spot[0], spot[1], Vector2.ZERO, true)
+		_popups.append(popup)
+		# 普通练习里弹出靶压在挡墙下，训练第 4 张要求一开场就立起来。
+		popup.call("set_stowed", false)
 
 
 func _make_target(pos: Vector3, size: Vector2, move: Vector2, popup: bool) -> Node3D:
@@ -184,10 +258,27 @@ func _make_target(pos: Vector3, size: Vector2, move: Vector2, popup: bool) -> No
 	target.set_meta("range_m", 78.0 - pos.z)
 	target.set_meta("moving", move != Vector2.ZERO)
 	target.set_meta("popup", popup)
+	if career_slot > 0:
+		_career_count += 1
 	target.hit.connect(_on_target_hit.bind(target))
 	if popup:
 		target.call("set_stowed", true)
 	return target
+
+
+## 生涯训练单：由 main 在建好后取靶数、接命中信号。
+func career_target_count() -> int:
+	return _career_count
+
+
+## 生涯训练单的撤离点：出发位右侧 26 米，打完靶走几步就到。
+## 原来钉在靶场纵深（离出生点 114～164 米），训练单变成了折返跑。
+func career_extraction_point() -> Vector3:
+	return Vector3(26.0, 0.0, 84.0)
+
+
+func configure_career(slot: int) -> void:
+	career_slot = clampi(slot, 1, 4)
 
 
 func _add_signs() -> void:
@@ -202,15 +293,28 @@ func _add_signs() -> void:
 		label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 		label.position = Vector3(-RANGE_HALF_W + 7.0, 2.6, float(line["z"]))
 		add_child(label)
-	# 射击线提示牌。
+	# 射击线提示牌：生涯训练单写本张要做的事，练习场写通用说明。
 	var tip := Label3D.new()
-	tip.text = "训练场  ·  击中即倒，1.6 秒复位  ·  部分人形靶左右移动"
+	tip.text = _career_tip_text()
 	tip.font_size = 44
 	tip.pixel_size = 0.010
 	tip.modulate = Color(0.80, 0.86, 0.78)
 	tip.outline_size = 14
 	tip.position = Vector3(0.0, 3.7, 72.5)
 	add_child(tip)
+
+
+func _career_tip_text() -> String:
+	match career_slot:
+		1:
+			return "训练 1/4  ·  走到射击线，击倒 25 米与 50 米全部靶"
+		2:
+			return "训练 2/4  ·  捡起地上的物资，再去右侧撤离区"
+		3:
+			return "训练 3/4  ·  在射击线布置三件部署物，再去右侧撤离区"
+		4:
+			return "训练 4/4  ·  击倒全部靶（含移动靶与弹出靶）"
+	return "训练场  ·  击中即倒，1.6 秒复位  ·  部分人形靶左右移动"
 
 
 ## 靶场照明：阴天底图上钢靶容易糊成暗块，沿射击线补几盏泛光灯。
@@ -244,6 +348,8 @@ func _add_scoreboard() -> void:
 
 ## 射击线西侧的挑战台：靠近按 E 开 60 秒挑战。
 func _add_challenge_console() -> void:
+	if career_slot > 0:
+		return
 	_add_box(CONSOLE_POS + Vector3(0.0, 0.55, 0.0), Vector3(0.9, 1.1, 0.6),
 		Color(0.24, 0.26, 0.24), 1.0)
 	_add_box(CONSOLE_POS + Vector3(0.0, 1.16, 0.0), Vector3(1.0, 0.12, 0.7),
@@ -259,6 +365,59 @@ func _add_challenge_console() -> void:
 	_update_console_tip()
 
 
+## 射击线东侧的展示台：靠近按 F 打开面板，模型与护甲在面板里换。
+func _add_character_booth() -> void:
+	if career_slot > 0:
+		return
+	# 底座：一块方形地台，边缘略高一点，人偶站上去不悬空。
+	_add_box(STAND_POS + Vector3(0.0, 0.09, 0.0), Vector3(1.6, 0.18, 1.6),
+		Color(0.22, 0.23, 0.22), 1.0)
+	_add_box(STAND_POS + Vector3(0.0, 0.22, 0.0), Vector3(1.2, 0.08, 1.2),
+		Color(0.30, 0.31, 0.28), 0.8)
+	_stand = CharacterStandScript.new()
+	_stand.name = "CharacterStand"
+	add_child(_stand)
+	_stand.position = STAND_POS + Vector3(0.0, 0.26, 0.0)
+	# 朝向射击线后方：玩家从 z=78 走过来看到的是正面。
+	_stand.rotation.y = PI
+	_stand.setup(CharacterStandScript.default_showcase_cfg())
+	_stand_tip = Label3D.new()
+	_stand_tip.font_size = 40
+	_stand_tip.pixel_size = 0.0055
+	_stand_tip.modulate = Color(0.96, 0.90, 0.55)
+	_stand_tip.outline_size = 12
+	_stand_tip.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	_stand_tip.position = STAND_POS + Vector3(0.0, 2.06, 0.0)
+	_stand_tip.text = "[F] 人物展示台"
+	_stand_tip.visible = false
+	add_child(_stand_tip)
+
+
+## main 用：人偶实例，用来 setup 面板和重绑。
+func character_stand() -> Node3D:
+	return _stand
+
+
+## main 用：面板开了/关了，开着的期间不再抛请求，也不再处理挑战台的 F。
+func set_stand_open(on: bool) -> void:
+	_stand_open = on
+	_stand_near = false
+	if _stand_tip != null:
+		_stand_tip.visible = false
+
+
+func _update_stand_prompt() -> void:
+	if _stand == null or _stand_tip == null:
+		return
+	var player := get_tree().get_first_node_in_group("player")
+	var near := player != null and not _stand_open \
+		and (player as Node3D).global_position.distance_to(STAND_POS) <= STAND_SHOW_DIST
+	_stand_near = near
+	_stand_tip.visible = near
+	if near and Input.is_action_just_pressed("interact"):
+		stand_requested.emit()
+
+
 func _add_timer() -> void:
 	_timer = Label3D.new()
 	_timer.font_size = 96
@@ -271,11 +430,17 @@ func _add_timer() -> void:
 
 
 func _process(delta: float) -> void:
+	# 生涯训练合同没有挑战台，也不跑挑战计时。
+	if career_slot > 0:
+		return
 	if _challenge_active:
 		_challenge_left = maxf(0.0, _challenge_left - delta)
 		_update_score()
 		if _challenge_left <= 0.0:
 			_finish_challenge()
+		return
+	_update_stand_prompt()
+	if _stand_open:
 		return
 	var player := get_tree().get_first_node_in_group("player")
 	var near := player != null \
@@ -288,7 +453,7 @@ func _process(delta: float) -> void:
 
 
 func _start_challenge() -> void:
-	if _challenge_active:
+	if career_slot > 0 or _challenge_active:
 		return
 	_challenge_active = true
 	_challenge_left = CHALLENGE_SECONDS
@@ -356,6 +521,8 @@ func _on_target_hit(head: bool, target_ref: Node) -> void:
 	_hits += 1
 	_mag_hits += 1
 	_shot_hit = true
+	if career_slot > 0:
+		career_target_hit.emit(head, target_ref)
 	if _challenge_active:
 		_challenge_hits += 1
 		_challenge_score += CHALLENGE_HEAD_POINTS if head else 1

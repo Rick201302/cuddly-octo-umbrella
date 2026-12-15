@@ -6,7 +6,7 @@ class_name Factions
 ## 战术越贵（点数越高），同一笔预算里能养的人越少，所以高难度是"更少、更会打"。
 ## 单发伤害/血量仍由 EnemyTypes 决定，派系不动这两个值。
 
-## 协同战术的点数开销。只有指挥官能组织这些战术，所以土匪没有 commander、预算为 0。
+## 协同战术的点数开销。只有指挥官能组织这些战术，所以铁锈帮没有 commander、预算为 0。
 const TACTIC_COST := {
 	"entry": 2,       # 双人突入
 	"bait": 2,        # 诱饵狙击
@@ -48,12 +48,25 @@ static func can_use_tactic(id: String, tactic: String) -> bool:
 const PLAYER_FACTION := "NATO 联合特遣队"
 const PLAYER_ROLE := "正规军"
 
+## ---- 生涯模式的世界观（老板定的口径）----
+## 玩家所在的组织：灰隼。一家在灰色地带接合同的小公司，接下三流活也敢碰四流的对手。
+## 敌人：暗影小队（faction id 仍沿用 "blackfox"，存档与配装里都靠它认派系）。
+const CONTRACTOR_NAME := "灰隼"
+const CONTRACTOR_TAG := "GREY FALCON"
+const CONTRACTOR_DESC := "灰隼：一家不挂国旗的合同公司。只认交付，不问理由。"
+const ENEMY_ORG_NAME := "暗影小队"
+const ENEMY_ORG_DESC := "暗影小队：全黑装备的雇佣兵精锐，跟灰隼有旧账。"
+
 ## 兵种基础护甲。与 EnemyAgent 的默认配置保持一致，派系只在它之上做增减。
 ## 派系注入 armor_level/helmet_level/armor_parts 后，EnemyAgent 会优先使用注入值。
 const BASE_ARMOR := {
 	"heavy": {"level": 3, "helmet": 2, "parts": ["chest", "back", "shoulders", "thighs"]},
 	"commander": {"level": 2, "helmet": 2, "parts": ["chest", "back", "shoulders"]},
 	"rusher": {"level": 1, "helmet": 0, "parts": ["chest"]},
+	# 刺客走「轻甲 + 高机动」：血量低，但胸背肩都有板，正面换枪不至于一枪就倒。
+	"assassin": {"level": 2, "helmet": 1, "parts": ["chest", "back", "shoulders"]},
+	# 重装突击兵：覆盖与机枪手同级，血量更厚，靠甲而不是靠速度。
+	"juggernaut": {"level": 3, "helmet": 2, "parts": ["chest", "back", "shoulders", "thighs"]},
 	# Boss 从三层甲起步，派系的 armor_delta 再往上叠也会被夹在 0..3。
 	# 覆盖部位按真实重装步兵的插板布局写：胸、背、双肩、上臂、躯干两侧、大腿、
 	# 下服。之前只列了胸/背/肩/大腿，打上臂和身侧完全不挡弹，所以 300 血也显得一碰就碎。
@@ -65,7 +78,7 @@ const BASE_ARMOR := {
 
 
 static func all() -> Array[Dictionary]:
-	return [_bandit(), _irregular(), _taliban(), _blackfox(), _boss_squad()]
+	return [_bandit(), _irregular(), _taliban(), _blackfox(), _boss_squad(), _shadow_final()]
 
 
 static func by_id(id: String) -> Dictionary:
@@ -78,7 +91,7 @@ static func by_id(id: String) -> Dictionary:
 static func composition(id: String) -> Array[String]:
 	var out: Array[String] = []
 	var f: Dictionary = by_id(id)
-	# 未知 id 回退非正规军，避免 UI 传错值导致一个敌人都刷不出来。
+	# 未知 id 回退亡命佣兵，避免 UI 传错值导致一个敌人都刷不出来。
 	if f.is_empty():
 		f = _irregular()
 	var roster: Array = f["composition"]
@@ -117,9 +130,9 @@ static func apply_modifiers(id: String, type_def: Dictionary) -> Dictionary:
 	out["fire_interval"] = float(out.get("fire_interval", 0.35)) * float(f.get("fire_interval_mult", 1.0))
 	out["sight_range"] = float(out.get("sight_range", 34.0)) * float(f.get("sight_mult", 1.0))
 	out["preferred_range"] = float(out.get("preferred_range", 18.0)) * float(f.get("preferred_range_mult", 1.0))
-	# 散布倍率：土匪枪法差，塔利班更稳，直接作用在开火散布上。
+	# 散布倍率：铁锈帮枪法差，曜石保安更稳，直接作用在开火散布上。
 	out["spread_mult"] = float(f.get("spread_mult", 1.0))
-	# 指挥重规划间隔：塔利班更短，被打断后能更快重新分配职责。
+	# 指挥重规划间隔：曜石保安更短，被打断后能更快重新分配职责。
 	out["order_interval"] = float(f.get("order_interval", 5.0))
 
 	_apply_armor(out, f, kind)
@@ -164,21 +177,23 @@ static func _apply_palette(out: Dictionary, f: Dictionary, kind: String) -> void
 		out["headband_color"] = entry["headband"]
 
 
-## 1. 土匪：简单。无指挥链、没有战术点数，靠 10 个人头盲目冲锋。
+## 1. 铁锈帮：简单。无指挥链、没有战术点数，靠 13 个人头盲目冲锋。
 static func _bandit() -> Dictionary:
 	return {
 		"id": "bandit",
-		"label": "土匪",
-		"description": "无组织的武装匪帮，装备杂牌。没有指挥链，不会组织任何协同战术，只能靠人数和冲锋。",
+		"label": "铁锈帮",
+		"description": "盘踞废土的武装帮派，装备杂牌。没有指挥链，不会组织任何协同战术，只能靠人数和冲锋。队伍里跟着一个会包扎的卫生员。",
 		"difficulty": 0,
 		"difficulty_label": "简单",
 		"slot": "easy",
-		# 战术预算 0 → 只能各打各的，所以人数给到 10。
+		# 战术预算 0 → 只能各打各的，所以人数给到 13：
+		# 11 人的杂牌底子 + 一个贴门的霰弹兵 + 一个跑得快的侦察兵。
 		"tactic_budget": 0,
 		"tactics": [],
 		"composition": [
 			"rifleman", "rifleman", "rifleman", "rifleman", "rifleman",
-			"rusher", "rusher", "grenadier", "heavy", "sniper",
+			"rusher", "rusher", "shotgunner", "scout",
+			"grenadier", "heavy", "sniper", "medic",
 		],
 		"reaction_mult": 1.4,
 		"fire_interval_mult": 1.25,
@@ -194,24 +209,33 @@ static func _bandit() -> Dictionary:
 			"heavy": {"body": Color(0.37, 0.31, 0.21), "gear": Color(0.23, 0.19, 0.12)},
 			"sniper": {"body": Color(0.44, 0.36, 0.23), "gear": Color(0.27, 0.22, 0.14)},
 			"commander": {"body": Color(0.48, 0.36, 0.22), "gear": Color(0.30, 0.22, 0.13)},
+			# 新兵种也压在棕土色系里：霰弹兵偏红棕，侦察兵偏灰绿，剪影靠装备区分。
+			"shotgunner": {"body": Color(0.50, 0.35, 0.19), "gear": Color(0.30, 0.21, 0.12)},
+			"scout": {"body": Color(0.42, 0.36, 0.22), "gear": Color(0.26, 0.22, 0.13)},
+			"medic": {
+				"body": Color(0.50, 0.44, 0.32), "gear": Color(0.32, 0.28, 0.19),
+				"headband": Color(0.62, 0.58, 0.46),
+			},
 		},
 	}
 
 
-## 2. 非正规军：普通。有基层指挥，能压制和包夹，但执行不够坚决。
+## 2. 亡命佣兵：普通。有基层指挥，能压制和包夹，但执行不够坚决。
 static func _irregular() -> Dictionary:
 	return {
 		"id": "irregular",
-		"label": "非正规军",
-		"description": "有基本训练的民兵，基层指挥能组织双人突入和诱饵狙击，但打不起围房清剿。",
+		"label": "亡命佣兵",
+		"description": "在灰色地带讨生活的雇佣兵，受过基本训练。基层指挥能组织双人突入和诱饵狙击，但打不起围房清剿。",
 		"difficulty": 1,
 		"difficulty_label": "普通",
 		"slot": "normal",
 		# 2 点预算：只够买双人突入 / 诱饵狙击，围房（4 点）打不起。
 		"tactic_budget": 2,
 		"tactics": ["entry", "bait"],
+		# 8 → 10 人：多一个爆破手（打掩体）和一个霰弹兵（破门）。
 		"composition": [
-			"commander", "rifleman", "rifleman", "rifleman", "rusher", "sniper", "grenadier",
+			"commander", "rifleman", "rifleman", "rifleman", "rusher",
+			"sapper", "shotgunner", "sniper", "grenadier", "medic",
 		],
 		"reaction_mult": 1.0,
 		"fire_interval_mult": 1.0,
@@ -227,24 +251,30 @@ static func _irregular() -> Dictionary:
 			"heavy": {"body": Color(0.20, 0.23, 0.21), "gear": Color(0.13, 0.15, 0.14)},
 			"sniper": {"body": Color(0.25, 0.28, 0.28), "gear": Color(0.16, 0.18, 0.18)},
 			"commander": {"body": Color(0.26, 0.29, 0.26), "gear": Color(0.17, 0.19, 0.17)},
+			# 橄榄色系：爆破手最深，霰弹兵略浅，和步枪兵拉开一档明度。
+			"sapper": {"body": Color(0.27, 0.29, 0.22), "gear": Color(0.17, 0.19, 0.14)},
+			"shotgunner": {"body": Color(0.31, 0.33, 0.25), "gear": Color(0.20, 0.21, 0.16)},
+			"medic": {"body": Color(0.32, 0.33, 0.29), "gear": Color(0.21, 0.22, 0.19)},
 		},
 	}
 
 
-## 3. 塔利班：困难。指挥链完整、狙击手多、反应快、视力好、交战距离更远。
+## 3. 曜石保安：困难。曜石资源雇的合同保安，骨干是退役军警，指挥链完整、狙击手多、
+## 反应快、视力好、交战距离更远。派系 id 仍是 taliban（存档与掉落都靠它认派系）。
 static func _taliban() -> Dictionary:
 	return {
 		"id": "taliban",
-		"label": "塔利班",
-		"description": "有实战经验的有组织武装。指挥链完整，能用围房、突入、诱饵狙击全套战术，但只养得起 5 个人。",
+		"label": "曜石保安",
+		"description": "曜石资源雇的合同保安，骨干是退役军警。指挥链完整，能用围房、突入、诱饵狙击全套战术，但只养得起 8 个人。",
 		"difficulty": 2,
 		"difficulty_label": "困难",
 		"slot": "hard",
-		# 5 点预算：四项协同战术全开，代价是人少（5 人）。
+		# 5 点预算：四项协同战术全开，代价是人少（8 人：6 个骨干 + 爆破手 + 霰弹兵）。
 		"tactic_budget": 5,
 		"tactics": ["entry", "bait", "overwatch", "room_clear"],
 		"composition": [
 			"commander", "sniper", "sniper", "heavy", "grenadier",
+			"sapper", "shotgunner", "medic",
 		],
 		"reaction_mult": 0.75,
 		"fire_interval_mult": 1.0,
@@ -252,9 +282,11 @@ static func _taliban() -> Dictionary:
 		"preferred_range_mult": 1.25,
 		"spread_mult": 0.9,
 		"order_interval": 3.5,
-		# 部分兵种升一级甲：指挥、步枪、狙击、掷弹；重装已经满级，冲锋兵保持轻装。
+		# 部分兵种升一级甲：指挥、步枪、狙击、掷弹、爆破、霰弹；
+		# 重装已经满级，冲锋兵保持轻装。
 		"armor_bonus_by_kind": {
-			"commander": 1, "rifleman": 1, "sniper": 1, "grenadier": 1,
+			"commander": 1, "rifleman": 1, "sniper": 1, "grenadier": 1, "medic": 1,
+			"sapper": 1, "shotgunner": 1,
 		},
 		"armor_delta": 0,
 		"palette": {
@@ -276,18 +308,27 @@ static func _taliban() -> Dictionary:
 				"body": Color(0.34, 0.28, 0.18), "gear": Color(0.22, 0.18, 0.12),
 				"headband": Color(0.10, 0.10, 0.09),
 			},
+			# 沙色系续作：爆破手偏土黄（弹袋多），霰弹兵偏深沙、系深色头巾。
+			"sapper": {
+				"body": Color(0.40, 0.35, 0.22), "gear": Color(0.26, 0.22, 0.14),
+				"headband": Color(0.52, 0.46, 0.34),
+			},
+			"shotgunner": {
+				"body": Color(0.36, 0.30, 0.19), "gear": Color(0.23, 0.19, 0.12),
+				"headband": Color(0.13, 0.12, 0.10),
+			},
 		},
 	}
 
 
-## 4. 黑杰克小队：噩梦。全员热成像、全套战术、顶级护甲与反应速度；
+## 4. 暗影小队：噩梦。全员热成像、全套战术、顶级护甲与反应速度；
 ## 显示名用美式呼号风格（Blackjack）。内部 id 仍沿用 "blackfox"：它是存档与
 ## 配装里已有的值，改 id 会让旧存档的派系失效，只改对玩家可见的名字。
 ## 人少但每一个都是精英，正面硬拼基本打不过，只能靠地形和消耗。
 static func _blackfox() -> Dictionary:
 	return {
 		"id": "blackfox",
-		"label": "黑杰克小队",
+		"label": "暗影小队",
 		"description": "全黑装备的雇佣兵精锐。全员热成像（可透烟）、全套协同战术、顶级护甲与近乎零延迟的反应。几乎无法正面战胜。",
 		"difficulty": 3,
 		"difficulty_label": "噩梦",
@@ -347,5 +388,60 @@ static func _boss_squad() -> Dictionary:
 			"boss": {"body": Color(0.10, 0.10, 0.12), "gear": Color(0.25, 0.08, 0.06)},
 			"rifleman": {"body": Color(0.13, 0.13, 0.15), "gear": Color(0.06, 0.06, 0.07)},
 			"rusher": {"body": Color(0.16, 0.12, 0.13), "gear": Color(0.08, 0.06, 0.07)},
+		},
+	}
+
+
+## 6. 暗影 · 终局（生涯第 60 张合同 / 终局 Boss 战）：全表人最多、甲最厚的一档。
+## 编制 1 Boss + 1 指挥官 + 2 重装 + 1 重装突击 + 2 狙击 + 3 步枪 + 1 刺客 + 1 卫生员，
+## 共 12 人，
+## exact_composition 让 _spawn_plan() 按名单原样出人，不会被"按场地放大"复制成两排 Boss。
+## 可打性靠**放慢开火节奏**换人数：派系不动血量与单发伤害（这两项只归 EnemyTypes），
+## fire_interval_mult 1.2 把 12 个人的总火力压到约 9 个普通人的水平，玩家打的是
+## "更耐久、更密集、但每一枪都更好读"的敌人；护甲靠 armor_delta 2（_apply_armor 夹 0..3）。
+static func _shadow_final() -> Dictionary:
+	return {
+		"id": "shadow_final",
+		"label": "暗影 · 终局",
+		"description": "暗影小队压箱底的家底：一名强化指挥官带着指挥官、两名重装、一名重装突击兵、两名狙击手、一名刺客和一条带卫生员的步兵线。全员满级护甲、全员热成像，靠人数与火力压制，代价是开火节奏比精英小队慢。",
+		"difficulty": 4,
+		"difficulty_label": "终局",
+		"slot": "nightmare",
+		# 8 点预算：四套协同战术全开，人数也是全表最多的 12 人。
+		"tactic_budget": 8,
+		"tactics": ["entry", "bait", "overwatch", "room_clear"],
+		# 12 人编制，但同屏存活上限是 REINFORCE_ALIVE_CAP(8)：开局 8 人，
+		# 多出的 4 人进增援预算，击杀后才补——"人更多"不等于"一开局被十二个人围"。
+		# 刺客藏在增援尾部：他血薄、跑得快，开局就贴脸会让终局战变成纯反应测试。
+		"composition": [
+			"boss", "commander", "heavy", "heavy", "juggernaut",
+			"sniper", "sniper", "rifleman", "rifleman", "rifleman",
+			"assassin", "medic",
+		],
+		"exact_composition": true,
+		# 比 boss_squad(1.0 / 1.0 / 0.85) 略钝：用人数和护甲换，不换单发伤害。
+		"reaction_mult": 1.1,
+		"fire_interval_mult": 1.2,
+		"sight_mult": 1.15,
+		"preferred_range_mult": 1.25,
+		"spread_mult": 0.95,
+		"order_interval": 2.5,
+		# 满级甲：3+2 被夹回 3，原本 1~2 级的兵种（指挥/狙击/步枪/卫生员）一起升满。
+		"armor_delta": 2,
+		"thermal_all": true,
+		# 终局派系只服务生涯第 60 张合同，不该出现在普通部署的势力列表里；
+		# 部署台目前只按 id 过滤 boss_squad，这个键留给 UI 侧后续接。
+		"hidden_in_deploy": true,
+		"palette": {
+			"boss": {"body": Color(0.08, 0.08, 0.10), "gear": Color(0.34, 0.06, 0.05)},
+			"commander": {"body": Color(0.09, 0.09, 0.11), "gear": Color(0.22, 0.05, 0.05)},
+			"heavy": {"body": Color(0.07, 0.07, 0.085), "gear": Color(0.03, 0.03, 0.04)},
+			"sniper": {"body": Color(0.08, 0.085, 0.10), "gear": Color(0.035, 0.035, 0.045)},
+			"rifleman": {"body": Color(0.085, 0.09, 0.10), "gear": Color(0.035, 0.035, 0.045)},
+			"medic": {"body": Color(0.16, 0.17, 0.18), "gear": Color(0.07, 0.075, 0.08)},
+			# 刺客近黑（比步枪兵更暗一档），重装突击兵是没上漆的深灰钢板色，
+			# 远看剪影就是「一个黑点和一块会走的铁」。
+			"assassin": {"body": Color(0.035, 0.035, 0.04), "gear": Color(0.015, 0.015, 0.018)},
+			"juggernaut": {"body": Color(0.24, 0.25, 0.27), "gear": Color(0.13, 0.135, 0.145)},
 		},
 	}

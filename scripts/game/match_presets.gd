@@ -141,14 +141,6 @@ static func allows_gear(preset: Dictionary) -> bool:
 	return bool(preset.get("allow_gear", true))
 
 
-## 这个槽位在预设下第一个能用的枪；一个都没有返回空串。
-static func first_allowed(preset: Dictionary, slot: String) -> String:
-	for def: WeaponDef in WeaponDefs.by_slot(slot):
-		if allows_weapon(preset, def.id):
-			return def.id
-	return ""
-
-
 # ---------------------------------------------------------------- 导入目录
 
 static func ensure_import_dir() -> void:

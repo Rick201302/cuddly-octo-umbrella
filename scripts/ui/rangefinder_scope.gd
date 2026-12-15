@@ -134,10 +134,6 @@ func sync_camera() -> void:
 	_hud.queue_redraw()
 
 
-func set_reading(measure: Dictionary) -> void:
-	_set_reading_label(measure)
-
-
 func _set_reading_label(measure: Dictionary) -> void:
 	if bool(measure.get("ok", false)):
 		_label.text = "%.1f m" % float(measure.get("distance", 0.0))

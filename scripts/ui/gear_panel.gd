@@ -239,8 +239,3 @@ static func cut_reason(reason: String) -> String:
 		return "未知原因"
 	return String(CUT_REASONS.get(reason, reason))
 
-
-static func shield_reason(reason: String) -> String:
-	if reason == "":
-		return "未知原因"
-	return String(SHIELD_REASONS.get(reason, reason))

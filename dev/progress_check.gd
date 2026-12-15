@@ -37,22 +37,20 @@ func _ready() -> void:
 		first["done"], first["progress"], first["target"], credits_after - credits_before])
 	print("PROG: 完成数=%d/%d" % [d.done_count(), d.tasks.size()])
 
-	# 升级与升级树。
+	# 升级与升级树（技能点体系已删除：解锁节点改为花美金）。
 	var p = GameState.profile
 	p.level = 1
 	p.xp = 0
-	p.points = 0
 	p.unlocked.clear()
+	GameState.credits = 0
 	var gained: int = p.add_xp(p.xp_to_next() * 2 + 100)
-	print("PROG: 加经验后 等级=%d 技能点=%d 一次升=%d" % [p.level, p.points, gained])
-	print("PROG: 解锁 body_1=%s" % p.unlock("body_1"))
-	print("PROG: 点不够时 body_2 可解锁=%s" % p.can_unlock("body_2"))
-	p.points = 3
-	print("PROG: 补点后 body_2 可解锁=%s" % p.can_unlock("body_2"))
-	print("PROG: 解锁 body_2=%s 最大生命加成=%.0f 流血倍率=%.2f" % [
-		p.unlock("body_2"), p.bonus("max_health"), p.bonus("bleed_rate")])
-	print("PROG: 未解锁节点加成 后坐=%.2f 换弹=%.2f" % [
-		p.bonus("recoil_mult"), p.bonus("reload_speed")])
+	print("PROG: 加经验后 等级=%d 一次升=%d" % [p.level, gained])
+	print("PROG: 没钱时 gun_ak74 可解锁=%s" % p.can_unlock("gun_ak74"))
+	GameState.credits = 100000
+	var can_before := p.can_unlock("gun_ak74")
+	var unlocked := p.unlock("gun_ak74")
+	print("PROG: 有钱后 gun_ak74 可解锁=%s 解锁=%s 扣钱=%d" % [
+		can_before, unlocked, 100000 - GameState.credits])
 	# 前置条件验证：低等级抽不到高门槛类型，等级够了才出现。
 	var low := {}
 	for i in 30:

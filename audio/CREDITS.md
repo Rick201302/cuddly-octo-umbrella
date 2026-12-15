@@ -22,6 +22,7 @@
 | `supp_sniper_1.wav` | https://freesound.org/people/qubodup/sounds/182815/ | qubodup | 「Silenced Sniper Rifle.flac」 |
 | `supp_sniper_2.wav` | https://freesound.org/people/areniporgen/sounds/737570/ | areniporgen | 「MacMillan Tac-50A1-R2 Suppressed」，消音 .50 狙击枪 |
 | `supp_shotgun_1.wav` | https://freesound.org/people/UnderlinedDesigns/sounds/188499/ | UnderlinedDesigns | 「Silenced shotgun gunshot」 |
+| `supp_smg_3.wav` | (procedurally generated, CC0) | lead | 「Synthesized Silenced SMG」，由 dev/convert_smg.py 以确定性噪声+180Hz thump 合成，44.1kHz/16bit/mono，RMS 归一化至 -3dB；无外部采样、无第三方版权素材，作者放弃全部权利。 |
 
 处理方式：从 CDN HQ 预览 MP3（44.1 kHz）解码，按包络自动定位单发起点、截到衰减结束，统一转成 44.1 kHz / 16 bit / 单声道 WAV，并按 RMS 归一化到同一响度基准（比未消音枪声低约 7.5 dB）。除裁剪与响度归一化外没有做任何音色合成或效果器处理，音色就是原始录音。
 

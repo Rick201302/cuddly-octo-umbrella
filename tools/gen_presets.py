@@ -1064,6 +1064,138 @@ def _prune_sealed(m):
     return removed
 
 
+def _clear_building(m, gx, gy):
+    """整栋拆掉：cells 里删主格，taken 里清掉占格。"""
+    tid, rot = m.cells.pop((gx, gy))
+    w, d = footprint(tid, rot)
+    for i in range(w):
+        for j in range(d):
+            m.taken.pop((gx + i, gy + j), None)
+
+
+def _unreachable_cells(m, reach):
+    """BFS 没走到的开放格：这些就是要拆通道的院子/夹缝。"""
+    blocked = set(m.taken) | _wall_cells(m)
+    out = set()
+    for gy in range(m.rows):
+        for gx in range(m.cols):
+            c = (gx, gy)
+            if c in blocked or c in reach:
+                continue
+            out.add(c)
+    return out
+
+
+def _wall_owner(m):
+    """墙段占格 -> 该墙段在 m.fine 里的下标；拆墙时按整段算。"""
+    owners = {}
+    for idx, e in enumerate(m.fine):
+        if e["kind"] != "wall":
+            continue
+        along_x = int(e["rot"]) % 2 == 0
+        steps = max(1, int(math.ceil(float(e["len"]) / CELL)))
+        for i in range(steps):
+            off = -float(e["len"]) * 0.5 + (i + 0.5) * float(e["len"]) / steps
+            cell = (m.cell_at(e["x"] + off, e["z"]) if along_x
+                    else m.cell_at(e["x"], e["z"] + off))
+            owners[cell] = idx
+    return owners
+
+
+def _dig_to_unreachable(m, reach, unreach):
+    """从可达区往最近的孤岛挖一条最省的通道，返回要拆的楼/墙。
+
+    0-1 权重的 Dijkstra：空地 0 代价，1×1/2×1 民居 1 代价/格，大件（公寓、
+    废墟、地标）6 代价/格——绕开它们，实在只有大件能过才动。墙同样是 1。
+    这样「拆一栋楼接回院子」和「隔着两栋楼才够得着」都能自动处理。
+    """
+    import heapq
+
+    blocked = set(m.taken) | _wall_cells(m)
+    wall_owner = _wall_owner(m)
+    big = set()
+    for (gx, gy), (tid, rot) in m.cells.items():
+        w, d = footprint(tid, rot)
+        if w * d > 4:
+            for i in range(w):
+                for j in range(d):
+                    big.add((gx + i, gy + j))
+
+    dist = {c: 0 for c in reach}
+    prev = {}
+    pq = [(0, c) for c in reach]
+    heapq.heapify(pq)
+    target = None
+    limit = 1 << 30
+    while pq:
+        d, c = heapq.heappop(pq)
+        if d > dist.get(c, limit):
+            continue
+        if c in unreach:
+            target = c
+            break
+        for nb in ((c[0] + 1, c[1]), (c[0] - 1, c[1]),
+                   (c[0], c[1] + 1), (c[0], c[1] - 1)):
+            if not (0 <= nb[0] < m.cols and 0 <= nb[1] < m.rows):
+                continue
+            step = 0 if nb not in blocked else (6 if nb in big else 1)
+            nd = d + step
+            if nd >= dist.get(nb, limit):
+                continue
+            dist[nb] = nd
+            prev[nb] = c
+            heapq.heappush(pq, (nd, nb))
+    if target is None:
+        return []
+
+    path = []
+    cur = target
+    while cur in prev:
+        path.append(cur)
+        cur = prev[cur]
+    walls = set()
+    buildings = set()
+    for cell in path:
+        if cell in m.taken:
+            buildings.add(m.taken[cell])       # 拆整栋：taken 存的是主格
+        elif cell in wall_owner:
+            walls.add(wall_owner[cell])
+    return [("building", key) for key in sorted(buildings)] + \
+           [("wall", idx) for idx in sorted(walls)]
+
+
+def _link_pockets(m):
+    """把走不到的院子、4 m 夹缝拆出一条能进的门洞。
+
+    离线度量：巷道本身是通的，走不到的全部是被连排楼四面围死的天井——小/中/
+    大三张图原本分别有 21%/38%/28% 的开放格进不去，玩家看见「很挤」却找不到
+    缝隙。每轮挑代价最低的一条挖掘路径（优先 1×1 民居，其次 2×1，大件尽量
+    绕开），拆完重算连通，直到没有孤岛。
+    """
+    removed = 0
+    for _round in range(120):
+        reach = _reachable_cells(m)
+        unreach = _unreachable_cells(m, reach)
+        if not unreach:
+            break
+        plan = _dig_to_unreachable(m, reach, unreach)
+        if not plan:
+            break
+        drop_walls = set()
+        for kind, key in plan:
+            if kind == "building":
+                if key in m.cells:
+                    _clear_building(m, key[0], key[1])
+                    removed += 1
+            else:
+                drop_walls.add(key)
+        if drop_walls:
+            keep = [e for idx, e in enumerate(m.fine) if idx not in drop_walls]
+            m.fine = keep
+            removed += len(drop_walls)
+    return removed
+
+
 def _alley_chicanes(m, y_corrs, x_corrs, mid):
     """后巷按段封堵：每 3~5 格必有一道横墙，4 m 直巷变成一串口袋。
 
@@ -1164,6 +1296,143 @@ def _crossing_cover(m, y_corrs, x_corrs):
                 if _hr(gx, gy, 111) < 0.45:
                     continue
                 m.prop_at(prop, gx, gy, int(_dh(gx, gy, 112) % 2))
+
+
+def _district_sealed(m, hard):
+    """hard 里再添一格墙以后，是不是还有走不到的开放格（会和 _reachable_cells 一样算）。"""
+    start = (m.cols // 2, m.rows - 1)
+    seen = {start}
+    stack = [start]
+    while stack:
+        gx, gy = stack.pop()
+        for nx, ny in ((gx + 1, gy), (gx - 1, gy), (gx, gy + 1), (gx, gy - 1)):
+            if not (0 <= nx < m.cols and 0 <= ny < m.rows):
+                continue
+            if (nx, ny) in seen or (nx, ny) in hard:
+                continue
+            seen.add((nx, ny))
+            stack.append((nx, ny))
+    return len(seen) < m.cols * m.rows - len(hard)
+
+
+def _district_cut(m, hard, gx, gy, along_x, height, mat):
+    """在直通道的空格上砌一格墙，切断通视；会把院子封死就放弃这一刀。
+
+    hard 是已挡视线的格（楼 + 已有墙）的可变副本：压着楼/墙的格子不再砌；
+    出生区也不砌（否则玩家出生点会被判定成被占住）。放弃的那一刀不拆楼、
+    不拆墙，交给下一格重试，所以不会出现"拆掉一段墙又漏出长射界"。
+    """
+    if not (0 <= gx < m.cols and 0 <= gy < m.rows):
+        return False
+    c = (gx, gy)
+    if c in hard or c in m.spawn_zone:
+        return False
+    hard.add(c)
+    if _district_sealed(m, hard):
+        hard.discard(c)
+        return False
+    m.wall_at(gx, gy, 1, height, along_x, mat)
+    return True
+
+
+def _district_break_run(m, hard, soft, cells, along_x, height):
+    """一段直通道（一行或一列的空格）每隔 6 格（24 m）砌一格横墙。
+
+    墙正好 4 m 长，一格的巷道就被封住；落在残车/箱子上的位置往旁边挪，
+    封死院子的位置直接放弃、顺延到下一格重试，所以墙距不会超过 24 m。
+    """
+    n = len(cells)
+    if n < 10:
+        return 0
+    made = 0
+    last = -10
+    for k in range(2, n - 1):
+        if k - last < 6:
+            continue
+        kk = k
+        for d in (0, -1, 1, -2, 2, -3, 3):
+            if 2 <= k + d <= n - 2 and cells[k + d] not in soft:
+                kk = k + d
+                break
+        gx, gy = cells[kk]
+        if _district_cut(m, hard, gx, gy, along_x, height,
+                         "brick" if (gx + gy) % 3 else "concrete"):
+            made += 1
+            last = kk
+    return made
+
+
+def _district_weave(m, mid):
+    """贴脸化：把干道和长直后巷都打成折线/丁字口，砍掉 60 m 以上的射界。
+
+    1) 主街/横街错缝设墙：每 4 格以上来一道 8 m 横墙，左右交替占两条车行道，
+       永远只留一条 4 m 车道能走 —— 干道视线最远只到下一道墙。
+    2) 全图扫描每行/每列的连续空格（只按楼和墙断句，公交车/箱子这类矮掩体
+       不算遮挡），超过 12 格（48 m）就每 8 格砌一格墙：外围环巷、街块之间
+       那些整行直通的 4 m 巷子都被切成 30 m 以内的段。
+    只砌墙，不动楼；砌完 _link_pockets 还会把新生成的死角拆开。
+    """
+    cols, rows = m.cols, m.rows
+    hard = set(m.taken) | _wall_cells(m)
+    soft = m.blocked_cells() - hard
+    lane_a, lane_b = mid - 1, mid + 1
+    made = 0
+
+    # ---- 1. 主街（南北）与横街（东西）：错缝横墙 ----
+    side = 0
+    last = -99
+    for gy in range(5, rows - 5):
+        if abs(gy - mid) <= 3 or gy - last < 4:
+            continue
+        pair = (lane_a, mid) if side == 0 else (mid, lane_b)
+        busy = [gx for gx in pair
+                if (gx, gy) in hard or (gx, gy) in soft or (gx, gy) in m.spawn_zone]
+        if busy:
+            continue                        # 这一行有残车/锥筒，换下一行砌
+        for gx in pair:
+            if _district_cut(m, hard, gx, gy, True, 2.8,
+                             "concrete" if side == 0 else "brick"):
+                made += 1
+        last = gy
+        side ^= 1
+
+    side = 0
+    last = -99
+    for gx in range(5, cols - 5):
+        if abs(gx - mid) <= 3 or gx - last < 4:
+            continue
+        pair = (lane_a, mid) if side == 0 else (mid, lane_b)
+        busy = [gy for gy in pair
+                if (gx, gy) in hard or (gx, gy) in soft or (gx, gy) in m.spawn_zone]
+        if busy:
+            continue
+        for gy in pair:
+            if _district_cut(m, hard, gx, gy, False, 2.8,
+                             "concrete" if side == 0 else "brick"):
+                made += 1
+        last = gx
+        side ^= 1
+
+    # ---- 2. 长直后巷/外围环巷：每 32 m 砌一格墙 ----
+    for gy in range(1, rows - 1):
+        cells = []
+        for gx in range(cols):
+            if (gx, gy) in hard:
+                made += _district_break_run(m, hard, soft, cells, False, 2.6)
+                cells = []
+            else:
+                cells.append((gx, gy))
+        made += _district_break_run(m, hard, soft, cells, False, 2.6)
+    for gx in range(1, cols - 1):
+        cells = []
+        for gy in range(rows):
+            if (gx, gy) in hard:
+                made += _district_break_run(m, hard, soft, cells, True, 2.6)
+                cells = []
+            else:
+                cells.append((gx, gy))
+        made += _district_break_run(m, hard, soft, cells, True, 2.6)
+    return made
 
 
 def build_district(size_id):
@@ -1315,6 +1584,13 @@ def build_district(size_id):
         m.prop_at("light_pole", gx, mid - 1 if i % 2 == 0 else mid + 1, 0)
     _crossing_cover(m, y_corrs, x_corrs)
     _border_barriers(m, mid)
+
+    # ---- 7. 收尾可通行：街道家具/边墙都摆完后，把仍进不去的院子拆出缺口 ----
+    _link_pockets(m)
+
+    # ---- 8. 贴脸化：干道错缝设墙 + 长直巷每 32 m 断开（砍 60 m 以上射界）----
+    # 放在 _link_pockets 之后：每一刀先验证不会封死院子，所以不需要再拆墙补路。
+    _district_weave(m, mid)
     return m, "临城街区_%s" % size_id, placed
 
 

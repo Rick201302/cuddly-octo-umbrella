@@ -22,7 +22,8 @@ func _ready() -> void:
 		return
 
 	# 1) 满血：绿条、无图标。
-	player.health = player.MAX_HEALTH
+	player.blood = player.MAX_BLOOD
+	player.call("_reset_parts")
 	player.fracture = false
 	player.bleeding = false
 	player.pain = 0.0
@@ -34,7 +35,7 @@ func _ready() -> void:
 	await _capture("res://dev/hud_vitals_ok.png")
 
 	# 2) 半血 + 骨折 + 手脚伤：黄条、两个图标。
-	player.health = 48.0
+	player.blood = player.MAX_BLOOD * 0.48
 	player.fracture = true
 	player.limb_leg = player.LIMB_MAX * 0.4
 	await get_tree().create_timer(0.3).timeout
@@ -42,7 +43,8 @@ func _ready() -> void:
 	await _capture("res://dev/hud_vitals_warn.png")
 
 	# 3) 濒死 + 全部状态：红条、五个图标。
-	player.health = 16.0
+	player.blood = player.MAX_BLOOD * 0.16
+	player.bleed_tier = 3
 	player.bleeding = true
 	player.pain = 72.0
 	player.limb_arm = player.LIMB_MAX * 0.2
@@ -58,8 +60,8 @@ func _print_state(main, player) -> void:
 	var tier := -1
 	if hud != null:
 		tier = int(hud._health_tier)
-	print("VITALS: hp=%.0f tier=%d fracture=%s bleeding=%s pain=%.0f limb=%.2f stamina=%.0f" % [
-		player.health, tier, str(player.fracture), str(player.bleeding),
+	print("VITALS: blood=%.0f bp=%s tier=%d fracture=%s bleeding=%s pain=%.0f limb=%.2f stamina=%.0f" % [
+		player.blood, player.blood_pressure_text(), tier, str(player.fracture), str(player.bleeding),
 		player.pain, maxf(player.limb_severity(player.limb_arm),
 			player.limb_severity(player.limb_leg)), player.stamina])
 

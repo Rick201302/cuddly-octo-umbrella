@@ -45,16 +45,16 @@ func _ok(label: String, cond: bool, detail: String = "") -> void:
 
 
 func _check_params() -> void:
-	_ok("视距 80 米", is_equal_approx(Support.HELI_RANGE, 80.0),
+	_ok("视距 70 米", is_equal_approx(Support.HELI_RANGE, 70.0),
 		str(Support.HELI_RANGE))
 	# 双炮手共用一条弹链：HELI_MAG 是共享弹夹容量，HELI_ROUNDS 是整轮总发数。
-	_ok("共用弹夹 50 发", Support.HELI_MAG == 50, str(Support.HELI_MAG))
-	_ok("整轮 100 发", Support.HELI_ROUNDS == 100, str(Support.HELI_ROUNDS))
-	_ok("散布放大到 0.075", is_equal_approx(Support.HELI_SPREAD_RAD, 0.075),
+	_ok("共用弹夹 35 发", Support.HELI_MAG == 35, str(Support.HELI_MAG))
+	_ok("整轮 70 发", Support.HELI_ROUNDS == 70, str(Support.HELI_ROUNDS))
+	_ok("散布放大到 0.09", is_equal_approx(Support.HELI_SPREAD_RAD, 0.09),
 		str(Support.HELI_SPREAD_RAD))
 	_ok("扫射间隔降到 0.16 秒", is_equal_approx(Support.HELI_INTERVAL, 0.16),
 		str(Support.HELI_INTERVAL))
-	_ok("盘旋窗口 20 秒", is_equal_approx(Support.HELI_MAX_TIME, 20.0),
+	_ok("盘旋窗口 16 秒", is_equal_approx(Support.HELI_MAX_TIME, 16.0),
 		str(Support.HELI_MAX_TIME))
 	_ok("弹速 850", is_equal_approx(Support.HELI_BULLET_SPEED, 850.0),
 		str(Support.HELI_BULLET_SPEED))
@@ -62,7 +62,7 @@ func _check_params() -> void:
 	_ok("单发伤害取 RPK 基础弹 115.8",
 		is_equal_approx(Support._heli_round_damage(), 115.8),
 		"%.1f" % Support._heli_round_damage())
-	_ok("导弹前摇 3 秒", is_equal_approx(Support.MISSILE_DELAY, 3.0),
+	_ok("导弹前摇 4.2 秒", is_equal_approx(Support.MISSILE_DELAY, 4.2),
 		str(Support.MISSILE_DELAY))
 
 
@@ -222,7 +222,7 @@ func _check_full_mission() -> void:
 	while Time.get_ticks_msec() < deadline and Support.heli_rounds - before < Support.HELI_ROUNDS:
 		await get_tree().create_timer(0.1).timeout
 	var fired: int = Support.heli_rounds - before
-	_ok("整轮打满 100 发", fired == Support.HELI_ROUNDS, "fired=%d" % fired)
+	_ok("整轮打满 70 发", fired == Support.HELI_ROUNDS, "fired=%d" % fired)
 	_ok("整轮里靶子真的被打到", d.hits > 0, "hits=%d" % d.hits)
 
 

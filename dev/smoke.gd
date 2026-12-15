@@ -610,41 +610,47 @@ func _ready() -> void:
 			print("SMOKE: 腿部伤害扣掣肢血 OK (%.1f)" % probe.limb_leg)
 		probe.limb_leg = probe.LIMB_MAX
 
-	# 医疗：先走进度条，条走完才回血；中弹必须打断。
+	# 医疗：先走进度条，条走完才止血；包扎本身不补血。
 	if player:
-		var hp_before_heal: float = player.health
+		var blood_before_heal: float = player.blood
 		player.healing = false
-		player.health = maxf(1.0, hp_before_heal - 40.0)
+		player.blood = 4000.0
+		player.bleeding = true
+		player.bleed_tier = 1
+		player.bleed_rate = 1.0
 		GameState.add_item("bandage", 1)
-		var hp_hurt: float = player.health
+		var blood_hurt: float = player.blood
 		var started: bool = player.auto_heal()
-		var delayed_ok: bool = started and player.healing and is_equal_approx(player.health, hp_hurt)
+		var delayed_ok: bool = started and player.healing and is_equal_approx(player.blood, blood_hurt)
 		player._update_healing(10.0)
-		if not delayed_ok or player.health <= hp_hurt:
-			push_error("SMOKE: 医疗条/结算异常 (started=%s hp %.0f -> %.0f)" % [
-				str(started), hp_hurt, player.health])
+		if not delayed_ok or not is_equal_approx(player.blood, blood_hurt) or player.bleeding:
+			push_error("SMOKE: 医疗条/结算异常 (started=%s blood %.0f -> %.0f 流血=%s)" % [
+				str(started), blood_hurt, player.blood, str(player.bleeding)])
 			_fail()
 		else:
-			print("SMOKE: 医疗走条后结算 OK (hp %.0f -> %.0f)" % [hp_hurt, player.health])
+			print("SMOKE: 医疗走条后止血 OK (blood %.0f 不变)" % blood_hurt)
 
 		# 受击打断：刚开条就挨枪，条必须断、药效不能结算。
 		player.healing = false
-		player.health = 80.0
+		player.blood = 4000.0
+		player.bleeding = true
+		player.bleed_tier = 1
+		player.bleed_rate = 1.0
 		GameState.add_item("bandage", 1)
 		var started_hit: bool = player.use_medical("bandage")
-		var hp_before_hit: float = player.health
+		var blood_before_hit: float = player.blood
 		GameState.test_invincible = false
 		player.take_damage(1.0)
 		GameState.test_invincible = true
 		var interrupted_ok: bool = started_hit and not player.healing \
-			and player.health < hp_before_hit
+			and player.blood < blood_before_hit
 		player.interrupt_healing()
 		if not interrupted_ok:
 			push_error("SMOKE: 受击没有打断治疗")
 			_fail()
 		else:
 			print("SMOKE: 受击打断治疗 OK")
-		player.health = hp_before_heal
+		player.blood = blood_before_heal
 
 	# 医疗现在只能走 TAB 背包：H 菜单必须移除，背包点击必须能用药。
 	if main.get_node_or_null("MedicalMenu") != null:
@@ -664,22 +670,28 @@ func _ready() -> void:
 			print("SMOKE: 背包打开不暂停 OK")
 
 		player.healing = false
-		player.health = 80.0
+		player.blood = 4000.0
+		player.bleeding = true
+		player.bleed_tier = 1
+		player.bleed_rate = 1.0
 		GameState.add_item("bandage", 1)
 		InventoryUI._use_consumable("bandage")
-		var delayed_heal_ok: bool = player.healing and is_equal_approx(player.health, 80.0)
+		var delayed_heal_ok: bool = player.healing and is_equal_approx(player.blood, 4000.0)
 		if not delayed_heal_ok:
 			push_error("SMOKE: 背包点击医疗物品没有开条或提前结算")
 			_fail()
 		else:
 			print("SMOKE: 背包点击医疗物品 OK")
 		player.interrupt_healing()
-		player.health = player.MAX_HEALTH
+		player.blood = player.MAX_BLOOD
 
 		# 医疗库存只在读条完成时扣除：开始时和打断后都保留，走完才扣 1 个。
 		player.healing = false
 		player._pending_medical = {}
 		player._pending_medical_id = ""
+		player.bleeding = true
+		player.bleed_tier = 1
+		player.bleed_rate = 1.0
 		GameState.set_item_count("bandage", 1)
 		var med_started: bool = player.use_medical("bandage")
 		var med_after_start: int = GameState.item_count("bandage")
@@ -723,23 +735,22 @@ func _ready() -> void:
 
 	# 失血速率：每秒 1 点；直接调用结算函数，不受物理帧率影响。
 	if player:
-		player.health = 80.0
 		player.blood = player.MAX_BLOOD
 		player.bleeding = true
+		player.bleed_tier = 1
 		player.bleed_rate = 1.0
 		player._update_bleeding(1.0)
-		# 失血扣的是隐藏血容量，HP 不变。
+		# 渗血一档：每秒 14cc。
 		var bleed_ok := is_equal_approx(player.MAX_BLOOD - player.blood,
-			player.BLEED_BLOOD_PER_SEC) and is_equal_approx(player.health, 80.0)
+			float(player.BLEED_RATE_BY_TIER[1]))
 		player.bleeding = false
-		player.health = player.MAX_HEALTH
+		player.bleed_tier = 0
 		player.blood = player.MAX_BLOOD
 		if not bleed_ok:
-			push_error("SMOKE: 失血没有按血容量结算 (blood=%.0f hp=%.0f)" % [
-				player.blood, player.health])
+			push_error("SMOKE: 失血没有按血容量结算 (blood=%.0f)" % player.blood)
 			_fail()
 		else:
-			print("SMOKE: 隐藏血容量失血 OK (%.0f cc/秒)" % player.BLEED_BLOOD_PER_SEC)
+			print("SMOKE: 分级失血 OK (渗血 %.0f cc/秒)" % player.BLEED_RATE_BY_TIER[1])
 
 	# 肾上腺素：1.5 秒使用时间、15 秒加速、期间不掉体力、结束时体力清零。
 	if player:
@@ -815,7 +826,7 @@ func _ready() -> void:
 			else:
 				print("SMOKE: AI 压制撤退 OK")
 
-	# 体力：轻装走路不消耗；负重超过 6kg 走路持续掉；冲刺消耗；只有站定回复。
+	# 体力：轻装走路缓慢回复；负重超过 6kg 走路持续掉；冲刺消耗；站定快速回复。
 	if player:
 		var walk_drain := GameState.player_loadout.walk_drain_per_sec()
 		player.stamina = 60.0
@@ -833,12 +844,13 @@ func _ready() -> void:
 			else:
 				print("SMOKE: 负重走路消耗体力 OK (%.1f -> %.1f, %.2f/秒)" % [
 					stamina_before, player.stamina, walk_drain])
-		elif not is_equal_approx(player.stamina, stamina_before):
-			push_error("SMOKE: 轻装走路体力应当不变 (%.1f -> %.1f)" % [
+		elif player.stamina <= stamina_before:
+			push_error("SMOKE: 轻装走路应当缓慢回体力 (%.1f -> %.1f)" % [
 				stamina_before, player.stamina])
 			_fail()
 		else:
-			print("SMOKE: 轻装走路不消耗体力 OK")
+			print("SMOKE: 轻装走路边转移边回体力 OK (%.1f -> %.1f)" % [
+				stamina_before, player.stamina])
 		player.stamina = 60.0
 		player._update_stamina(1.0, true)
 		if player.stamina >= 59.0:
@@ -1219,7 +1231,8 @@ func _ready() -> void:
 		# 前面的战斗可能已经打掉玩家不少血：先把玩家恢复并开无敌，
 		# 否则玩家阵亡时 _stair_climb_target 直接返回空，测试会误判成 AI 上不了楼。
 		GameState.test_invincible = true
-		player.health = player.MAX_HEALTH
+		player.blood = player.MAX_BLOOD
+		player.call("_reset_parts")
 		var climber = null
 		for e in squad.enemies:
 			if not e.is_dead():
@@ -1315,7 +1328,8 @@ func _ready() -> void:
 	# 前面 AI 上楼测试把玩家放在了敌人面前，先停掉敌人并开无敌，避免玩家被打死影响判定。
 	if level and player:
 		GameState.test_invincible = true
-		player.health = player.MAX_HEALTH
+		player.blood = player.MAX_BLOOD
+		player.call("_reset_parts")
 		if squad:
 			for e in squad.enemies:
 				if is_instance_valid(e):
@@ -1567,15 +1581,15 @@ func _ready() -> void:
 			push_error("SMOKE: HUD 重复绑定叠加节点 (%d -> %d)" % [
 				hud_children, main.hud.get_child_count()])
 			_fail()
-		# HP 显示、血容量隐藏：血条可见，玩家有独立 blood 字段且不显示。
+		# 血容量条与七部位人形图：两个控件都必须挂在 HUD 上并可见。
 		if main.hud._health_bar == null or not main.hud._health_bar.visible:
-			push_error("SMOKE: HP 血条应当可见")
+			push_error("SMOKE: 血容量条应当可见")
 			_fail()
-		elif player == null or player.get("blood") == null:
-			push_error("SMOKE: 缺少隐藏血容量字段")
+		elif main.hud._body_panel == null or not main.hud._body_panel.visible:
+			push_error("SMOKE: 七部位人形图应当可见")
 			_fail()
 		else:
-			print("SMOKE: HP 显示 / 隐藏血容量 OK (%.0f cc)" % player.blood)
+			print("SMOKE: 血容量条 / 部位人形图 OK (%.0f cc)" % player.blood)
 
 	# 死亡竞赛阵亡掉落：背包物品和穿戴装备都要清空并变成地面箱子。
 	if main != null and player != null:
@@ -1678,18 +1692,18 @@ func _ready() -> void:
 	# GDScript 的 lambda 按值捕获局部变量，计数要放进数组才能带出来。
 	var death_hits := [0]
 	death_probe.died.connect(func() -> void: death_hits[0] += 1)
-	death_probe.health = 30.0
 	death_probe.blood = 1.0
 	death_probe.bleeding = true
+	death_probe.bleed_tier = 1
 	death_probe._update_bleeding(1.0)
 	death_probe._update_bleeding(1.0)
-	var death_ok: bool = death_hits[0] == 1 and death_probe.health <= 0.0 \
+	var death_ok: bool = death_hits[0] == 1 \
 		and death_probe.blood <= 0.0 and not death_probe.bleeding
 	if death_ok:
 		print("SMOKE: 失血死亡只结算一次 OK")
 	else:
-		push_error("SMOKE: 失血死亡重复触发 (count=%d health=%.1f blood=%.1f bleeding=%s)" % [
-			death_hits[0], death_probe.health, death_probe.blood, str(death_probe.bleeding)])
+		push_error("SMOKE: 失血死亡重复触发 (count=%d blood=%.1f bleeding=%s)" % [
+			death_hits[0], death_probe.blood, str(death_probe.bleeding)])
 		_fail()
 	death_probe.free()
 
@@ -1853,7 +1867,7 @@ func _ready() -> void:
 	var limb_state := {
 		"arm": player.limb_arm,
 		"leg": player.limb_leg,
-		"health": player.health,
+		"parts": player.part_hp.duplicate(),
 		"blood": player.blood,
 		"pain": player.pain,
 		"bleeding": player.bleeding,
@@ -1880,40 +1894,53 @@ func _ready() -> void:
 	player.damage_limb(player.limb_kind_for("arms"), 45.0)
 	if not is_equal_approx(player.limb_arm, Player.LIMB_MAX - 45.0 * Player.LIMB_HIT_SCALE):
 		limb_fails.append("45 伤折算 0.35 (实际 %.3f)" % player.limb_arm)
-	# 摔落同样扣腿：40 点摔落伤害 → 腿 -14（这是直接砸在腿上，不走部位映射）
+	# 摔落同样扣腿：40 点摔落伤害砸在一条腿上（×0.75 = 30 部位耐久）
 	player.limb_leg = Player.LIMB_MAX
+	var leg_before: float = float(player.part_hp["leg_l"]) + float(player.part_hp["leg_r"])
 	player._apply_fall_damage(Player.FALL_SAFE_SPEED + 8.0)
-	if not is_equal_approx(player.limb_leg, Player.LIMB_MAX - 40.0 * Player.LIMB_HIT_SCALE):
-		limb_fails.append("摔落扣腿 (实际 %.3f)" % player.limb_leg)
-	# 绷带：手和腿各回 20，各自封顶
+	var leg_after: float = float(player.part_hp["leg_l"]) + float(player.part_hp["leg_r"])
+	if not is_equal_approx(leg_before - leg_after, 40.0 * Player.PART_DAMAGE_MULT["leg_l"]):
+		limb_fails.append("摔落扣腿 (实际 %.3f)" % (leg_before - leg_after))
+	# 绷带只止血：伤肢耐久一点不回，包扎不会凭空长回组织。
 	player.limb_arm = 10.0
 	player.limb_leg = 0.0
+	player.bleeding = true
+	player.bleed_tier = 1
+	player.bleed_rate = 1.0
 	GameState.add_item("bandage", 1)
 	player.healing = false
 	var bandage_used: bool = player.use_medical("bandage")
 	player._finish_medical()
 	if not bandage_used:
 		limb_fails.append("绷带 use_medical 被拒 (healing=%s downed=%s)" % [str(player.healing), str(player.downed)])
-	if not is_equal_approx(player.limb_arm, 30.0):
-		limb_fails.append("绷带回手臂 30 (实际 %.3f)" % player.limb_arm)
-	if not is_equal_approx(player.limb_leg, 20.0):
-		limb_fails.append("绷带回腿 20 (实际 %.3f)" % player.limb_leg)
-	# 急救包：两条直接回满
+	if not is_equal_approx(player.limb_arm, 10.0):
+		limb_fails.append("绷带不该回手臂 (实际 %.3f)" % player.limb_arm)
+	if not is_equal_approx(player.limb_leg, 0.0):
+		limb_fails.append("绷带不该回腿 (实际 %.3f)" % player.limb_leg)
+	if player.bleeding:
+		limb_fails.append("绷带没有止住渗血")
+	# 急救包同样只止血，不修伤肢。
 	player.limb_arm = 3.0
 	player.limb_leg = 4.0
+	player.bleeding = true
+	player.bleed_tier = 3
+	player.bleed_rate = 1.0
 	GameState.add_item("medkit", 1)
 	player.healing = false
 	var medkit_used: bool = player.use_medical("medkit")
 	player._finish_medical()
 	if not medkit_used:
 		limb_fails.append("急救包 use_medical 被拒")
-	if not is_equal_approx(player.limb_arm, Player.LIMB_MAX):
-		limb_fails.append("急救包回满手臂 (实际 %.3f)" % player.limb_arm)
-	if not is_equal_approx(player.limb_leg, Player.LIMB_MAX):
-		limb_fails.append("急救包回满腿 (实际 %.3f)" % player.limb_leg)
+	if not is_equal_approx(player.limb_arm, 3.0) or not is_equal_approx(player.limb_leg, 4.0):
+		limb_fails.append("急救包不该修伤肢 (实际 %.3f / %.3f)" % [player.limb_arm, player.limb_leg])
+	if player.bleeding:
+		limb_fails.append("急救包没有止住动脉出血")
 	# 夹板：使用结束后才开始 7 秒恢复期，期间禁冲刺
 	GameState.add_item("splint", 1)
 	player.healing = false
+	# 新规则：没有骨折时夹板会被拒，这里先造一处断腿。
+	player.fracture = true
+	player.fracture_zone = ""
 	var splint_used: bool = player.use_medical("splint")
 	player._finish_medical()
 	if not splint_used:
@@ -1943,14 +1970,14 @@ func _ready() -> void:
 	# 还原现场：后面的结算只看 failures，不要把测试值留给别处
 	player.limb_arm = limb_state["arm"]
 	player.limb_leg = limb_state["leg"]
-	player.health = limb_state["health"]
+	player.part_hp = limb_state["parts"]
 	player.blood = limb_state["blood"]
 	player.pain = limb_state["pain"]
 	player.bleeding = limb_state["bleeding"]
 	player.fracture = limb_state["fracture"]
 	player.splint_debuff = limb_state["debuff"]
 	if limb_fails.is_empty():
-		print("SMOKE: 肢体血量/绷带 20/急救包回满/夹板禁冲刺 OK")
+		print("SMOKE: 肢体判定/绷带只止血/急救包只止血/夹板禁冲刺 OK")
 	else:
 		push_error("SMOKE: 肢体血量异常 " + ", ".join(limb_fails))
 		_fail()
@@ -1985,8 +2012,9 @@ func _ready() -> void:
 	var MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
 	var MissionDirectorScript := preload("res://scripts/game/mission_director.gd")
 	var mission_b_types: Array = MissionDefsScript.types_for_phase("B")
-	var mission_defs_ok: bool = MissionDefsScript.OBJECTIVE_TYPES.size() == 12
-	# rescue 从 C 阶段移进 B；再 +2 种破坏目标（配电站 / 无线电台），所以 B 也是全部 12 种。
+	# 13 种里有 1 种（holdout 坚守据点）是 F 阶段预留，暂不进 B/C 抽取池。
+	var mission_defs_ok: bool = MissionDefsScript.OBJECTIVE_TYPES.size() == 13
+	# rescue 从 C 阶段移进 B；再 +2 种破坏目标（配电站 / 无线电台），所以 B 是全部 12 种。
 	if mission_b_types.size() != 12:
 		mission_defs_ok = false
 	if not mission_b_types.has("clear_area") or not mission_b_types.has("intel"):
@@ -2004,7 +2032,7 @@ func _ready() -> void:
 	if MissionDefsScript.label("nope") != "nope":
 		mission_defs_ok = false
 	if mission_defs_ok:
-		print("SMOKE: 任务目标类型表 OK (12 种 / Phase B 12 种，含营救与两种破坏)")
+		print("SMOKE: 任务目标类型表 OK (13 种 / Phase B 12 种，含营救与两种破坏)")
 	else:
 		push_error("SMOKE: 任务目标类型表异常 (all=%d B=%d C=%d)" % [
 			MissionDefsScript.OBJECTIVE_TYPES.size(),
@@ -2797,9 +2825,7 @@ func _ready() -> void:
 		#    落点压到玩家 5 米内：只有 16 米半径内的本地玩家才吃「HUD 模糊 + 降音」。
 		#    导弹友伤对玩家是实打实的，先把血量抬高，别让这一发把玩家炸死。
 		var before_missile: int = Support.strike_count
-		var saved_health: float = player.health
 		var saved_blood: float = player.blood
-		player.health = player.MAX_HEALTH * 8.0
 		player.blood = player.MAX_BLOOD
 		var missile_pos: Vector3 = player.global_position + Vector3(0, 0, -5)
 		if Support.request_support("missile", missile_pos, false):
@@ -2849,7 +2875,6 @@ func _ready() -> void:
 			push_error("SMOKE: 导弹呼叫被拒")
 			_fail()
 		# 还原玩家状态：后面还要用这个玩家跑 V 模式等用例。
-		player.health = minf(saved_health, player.MAX_HEALTH)
 		player.blood = saved_blood
 		player.bleeding = false
 		player.pain = 0.0
@@ -2897,7 +2922,10 @@ func _ready() -> void:
 
 		# 5) V 键投掷：买断的标记弹能成为当前投掷物，没买断的不能。
 		var smoke_owned: bool = GameState.support_owned("marker_smoke")
+		# V 键能切到的是「买断 + 升级树点过」，直接把 owned 置真不够：sup_heli 节点也得点。
 		GameState.owned_supports["marker_heli"] = true
+		if not GameState.profile.has("sup_heli"):
+			GameState.profile.unlocked.append("sup_heli")
 		var owned_list: Array[String] = GameState.owned_support_ids()
 		player.support_marker = "marker_heli"
 		var current: String = player._current_throwable_id()

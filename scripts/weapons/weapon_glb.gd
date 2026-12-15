@@ -15,6 +15,7 @@ extends RefCounted
 ## 坐标与脚本里写的一致：x 右、y 上、z 朝后，枪口在 -z。
 
 const DIR := "res://assets/weapons/"
+const DlcManagerScript := preload("res://scripts/game/dlc_manager.gd")
 const SLOTS := ["mag", "muzzle", "stock", "grip"]
 
 static var _scenes: Dictionary = {}
@@ -23,8 +24,21 @@ static var _noise_normal: NoiseTexture2D
 static var _noise_rough: NoiseTexture2D
 
 
+## DLC 可以给某把枪换模型（manifest 里 content.models["weapon:<id>"] = 资源路径）。
+static func model_path(id: String) -> String:
+	if id == "":
+		return ""
+	var override := DlcManagerScript.model_path("weapon:" + id)
+	if override != "":
+		return override
+	var base := DIR + id + ".glb"
+	if ResourceLoader.exists(base):
+		return base
+	return ""
+
+
 static func available(id: String) -> bool:
-	return id != "" and ResourceLoader.exists(DIR + id + ".glb")
+	return model_path(id) != ""
 
 
 ## 没有指定配件时用什么：特殊武器锁死在 WeaponDefs.special_attachments()，
@@ -47,7 +61,7 @@ static func default_attachment(def: WeaponDef, slot: String) -> String:
 static func build(def: WeaponDef, attachments: Dictionary = {}) -> Dictionary:
 	if not available(def.id):
 		return {}
-	var scene := load(DIR + def.id + ".glb") as PackedScene
+	var scene := load(model_path(def.id)) as PackedScene
 	if scene == null:
 		return {}
 	var inst := scene.instantiate() as Node3D
@@ -204,7 +218,8 @@ static func _noise_rough_tex() -> NoiseTexture2D:
 ## 花纹按模型空间坐标生成（GLB 没有 UV）：用模型法线挑投影平面，侧面沿枪身方向展开。
 ##   pattern 0 = 破晓（靛蓝→绛紫→熔金渐变 + 六边形网格）
 ##   pattern 1 = 猎手（虎纹迷彩）
-##   pattern 2 = 寒鸦（鸦羽鳞片 + 冷光边缘）
+##   pattern 2 = 玄鸦（2/2 斜纹碳纤维 + 清漆层）
+##   pattern 3 = 血纹（暗红枪铁 + 血斑 + 溅射血点 + 血挂，ASH-12 用）
 const SKIN_SHADER := """
 shader_type spatial;
 render_mode cull_back, diffuse_burley, specular_schlick_ggx;
@@ -213,6 +228,9 @@ uniform int pattern = 0;
 
 varying vec3 mpos;
 varying vec3 mnorm;
+varying vec3 ax;   // 模型 x 轴在视图空间的方向
+varying vec3 ay;
+varying vec3 az;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -272,9 +290,25 @@ float scallop(vec2 p, out vec2 id) {
 	return 0.75 - win_d;
 }
 
+// 溅射血点：网格里随机长出一颗大小不一的水珠。stretch 把有的点拉长成甩出去的血条。
+float drops(vec2 p, float seed, float stretch) {
+	vec2 id = floor(p);
+	vec2 f = fract(p) - 0.5;
+	float r = 0.07 + 0.20 * hash21(id + seed);
+	vec2 off = (vec2(hash21(id + seed + 3.7), hash21(id + seed + 9.1)) - 0.5) * 0.34;
+	vec2 dd = f - off;
+	dd.y *= mix(1.0, stretch, hash21(id + seed + 13.9));
+	float d = length(dd);
+	float on = step(0.66, hash21(id + seed + 21.3));
+	return on * smoothstep(r, r * 0.50, d);
+}
+
 void vertex() {
 	mpos = VERTEX;
 	mnorm = NORMAL;
+	ax = normalize((MODELVIEW_MATRIX * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
+	ay = normalize((MODELVIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+	az = normalize((MODELVIEW_MATRIX * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
 }
 
 void fragment() {
@@ -292,6 +326,10 @@ void fragment() {
 	float metal = 0.3;
 	float rough = 0.5;
 	vec3 emit = vec3(0.0);
+	vec3 bump = vec3(0.0); // 视图空间的法线偏移（已含坡度），只有碳纤维皮肤赋值
+	float coat = 0.0;     // 清漆层强度
+	float coat_rough = 0.1;
+	float micro_amt = 0.14; // 逐像素粗糙度噪声的幅度；碳纤维要成片的丝光，不要亮粉
 
 	if (pattern == 0) {
 		// 破晓：枪托靛蓝 → 机匣绛紫 → 枪口熔金，六边形网格越靠近枪口越亮
@@ -331,31 +369,155 @@ void fragment() {
 		col = mix(col, vec3(0.520, 0.240, 0.045), thin * 0.45);
 		metal = 0.10;
 		rough = 0.58;
+	} else if (pattern == 2) {
+		// 玄鸦：2/2 斜纹碳纤维，外面罩一层清漆。
+		// 每一束碳丝是一段圆弧截面的「浮长」：经纱竖走、纬纱横走，按 2/2 斜纹错位压叠。
+		// 明暗不是画上去的——束的弧面把法线掰向两侧，经纬两向的高光朝向不同，
+		// 于是布面上出现斜向的明暗棋盘，转动视角时亮块会在经纬之间换边。
+		vec2 p = uv * 200.0;
+		float fw = max(fwidth(p.x), fwidth(p.y));
+		float detail = 1.0 - smoothstep(0.28, 0.90, fw);   // 远看只剩平均色，不闪摩尔纹
+		vec2 ip = floor(p);
+		vec2 fp = fract(p);
+		float k = mod(ip.x + ip.y, 4.0);
+		bool warp = k < 2.0;
+		float across = warp ? fp.x : fp.y;                      // 束的宽度方向 0..1
+		float along = warp ? fp.y + k : fp.x + (k - 2.0);       // 束的长度方向 0..2
+		float a01 = along * 0.5;
+		// 抛物线截面：两端归零，斜率有限，束与束之间不会出现导数尖峰
+		float pa = 1.0 - (2.0 * across - 1.0) * (2.0 * across - 1.0);
+		float pl = 1.0 - (2.0 * a01 - 1.0) * (2.0 * a01 - 1.0);
+		float ridge = pa * (0.35 + 0.65 * pl);
+		// 沿纤维方向的细丝纹：只在束的宽度方向上变化
+		float fiber = vnoise(vec2(across * 20.0, along * 1.2 + (warp ? 0.0 : 17.0)));
+		float tone = warp ? 1.0 : 0.0;
+		vec3 dark = vec3(0.0110, 0.0120, 0.0145);
+		vec3 lite = vec3(0.1050, 0.1130, 0.1320);
+		// 大尺度的云状起伏：整块布面不是一张均匀的灰，丝光带过处有浓淡
+		float cloud = fbm(uv * 13.0 + vec2(4.7, 1.9));
+		float base_t = mix(0.14, 0.88, tone) + (fiber - 0.5) * 0.24;
+		base_t *= 0.82 + 0.36 * cloud;
+		col = mix(dark, lite, clamp(base_t, 0.0, 1.0));
+		// 经纬反相的横向渐变：两向碳丝反光朝向相反，亮块会随视角在经纬之间换边
+		col *= 1.0 + (warp ? 0.55 : -0.55) * (across - 0.5) * detail;
+		float edge = min(across, 1.0 - across);
+		col *= mix(0.45, 1.0, smoothstep(0.0, 0.22, edge));
+		col = mix(vec3(0.0340, 0.0365, 0.0420), col, detail);
+		// 掠射角带一层冷蓝，和枪上的冷钢环呼应
+		float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
+		col += vec3(0.0090, 0.0160, 0.0340) * fres;
+		metal = 0.42;
+		rough = mix(0.44, 0.40, detail) + (fiber - 0.5) * 0.06 * detail;
+		micro_amt = 0.03;
+		// 解析坡度：每束碳丝是一段圆弧，按模型轴向直接掰法线。
+		// 不用屏幕空间求导——三角面边界上导数会跳，出来的是一颗颗白点。
+		float amp = 0.00016 * 200.0 * detail;
+		float dr_da = 4.0 * (1.0 - 2.0 * across) * (0.35 + 0.65 * pl);
+		float dr_dl = pa * 0.65 * (-2.0 * (2.0 * a01 - 1.0));
+		float su = amp * (warp ? dr_da : dr_dl);   // 沿 uv.x 的坡度
+		float sv = amp * (warp ? dr_dl : dr_da);   // 沿 uv.y 的坡度
+		vec3 tu = an.x >= an.y && an.x >= an.z ? az : ax;
+		vec3 tv = an.x >= an.y && an.x >= an.z ? ay : (an.y >= an.z ? az : ay);
+		bump = -(tu * su + tv * sv);
+		// 丝光带：拿掰过的法线对一条假想的上方光源求高光。
+		// 带内金属度拉高、粗糙度压低、底色提亮——于是光带会随视角在枪身上滑动，
+		// 带过的地方经纬对比最锐利，带外是一整片沉稳的黑。
+		vec3 nb = normalize(NORMAL + bump);
+		float sweep = pow(clamp(dot(nb, normalize(VIEW + vec3(0.0, 0.60, 0.0))), 0.0, 1.0), 5.0);
+		col *= 1.0 + 0.85 * sweep;
+		metal = mix(metal, 0.90, sweep);
+		rough = mix(rough, 0.17, sweep);
+		coat_rough = 0.18;
+
+		// ---- 钛合金分区 ----
+		// 所有部件的顶点都在同一把枪的坐标系里（枪口 -z、枪托 +z、弹匣在机匣下方），
+		// 所以可以按位置分：护木与一体消音管（z < -0.185）和弹匣用钛合金，
+		// 机匣与枪托留碳纤维。
+		float m_front = 1.0 - smoothstep(-0.1885, -0.1815, mpos.z);
+		// 弹匣只取机匣底（y = -0.058）以下的部分，插在弹匣井里的那一截留碳纤维
+		float m_mag = (1.0 - smoothstep(-0.0640, -0.0600, mpos.y)) * step(-0.0200, mpos.z) * step(mpos.z, 0.0520);
+		float ti = max(m_front, m_mag);
+		if (ti > 0.0) {
+			// 拉丝：沿枪身方向的细纹。侧面跨 y、顶面跨 x，直接取模型坐标算，
+			// 不依赖 uv 的展开方向。
+			float along = mpos.z;
+			float across = an.x >= an.y && an.x >= an.z ? mpos.y : mpos.x;
+			float brush = vnoise(vec2(along * 24.0, across * 1100.0));
+			float brush2 = vnoise(vec2(along * 9.0, across * 420.0));
+			float streak = (brush - 0.5) * 0.6 + (brush2 - 0.5) * 0.4;
+			float fres2 = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.5);
+			// 钛：偏暖的暗灰；掠射角带一点蓝紫，是钛氧化膜的干涉色
+			vec3 tcol = vec3(0.1750, 0.1720, 0.1680) * (1.0 + streak * 0.26);
+			tcol += vec3(0.0180, 0.0260, 0.0700) * fres2;
+			// 烧色：靠近接缝的一段被烧出蓝紫，往枪口方向退回中性灰
+			float heat = exp(-abs(mpos.z + 0.1850) * 15.0) * m_front;
+			tcol *= mix(vec3(1.0), vec3(0.6200, 0.7200, 1.3800), heat * 0.85);
+			// 接缝处一道车削亮边：机加工留下的高光带
+			float seam = 1.0 - smoothstep(0.0012, 0.0030, abs(mpos.z + 0.1850));
+			tcol = mix(tcol, vec3(0.3800, 0.3850, 0.4000), seam * 0.70);
+			col = mix(col, tcol, ti);
+			metal = mix(metal, 1.0, ti);
+			rough = mix(rough, 0.34 + streak * 0.12, ti);
+			// 拉丝的各向异性：把法线沿纹路方向轻轻拨一下，高光会被拉成一条
+			float slope = (vnoise(vec2(along * 24.0, (across + 0.0006) * 1100.0)) - brush) * 0.5;
+			vec3 tdir = an.x >= an.y && an.x >= an.z ? ay : ax;
+			bump = mix(bump, -tdir * slope, ti);
+			coat_rough = mix(coat_rough, 0.30, ti);
+		}
+		coat = mix(1.0, 0.12, ti);
 	} else {
-		// 寒鸦：鸦羽鳞片，深蓝黑底 + 蓝紫虹彩 + 冷光边缘
-		vec2 id;
-		float e = scallop(uv * 52.0, id);
-		float rnd = hash21(id);
-		vec3 deep = vec3(0.013, 0.018, 0.036);
-		vec3 blue = vec3(0.060, 0.190, 0.360);
-		vec3 violet = vec3(0.210, 0.095, 0.380);
-		vec3 tint = mix(blue, violet, rnd);
-		float body = smoothstep(0.0, 0.45, e);
-		col = mix(deep, tint, body * 0.60);
-		float ox = mod(id.y, 2.0) * 0.5;
-		float lx = fract(uv.x * 52.0 - ox) - 0.5;
-		float shaft = 1.0 - smoothstep(0.0, 0.05, abs(lx));
-		col = mix(col, tint * 1.6, shaft * body * 0.20);
-		float rim = 1.0 - smoothstep(0.0, 0.085, e);
-		col = mix(col, vec3(0.400, 0.780, 1.000), rim * 0.52);
-		emit = vec3(0.100, 0.380, 0.600) * rim * 0.38 + tint * 0.02;
-		metal = 0.50;
-		rough = 0.34;
+		// 血纹（ASH-12）：深血红枪铁 + 不规则血斑 + 溅射血点 + 血挂 + 抛壳口放射喷溅。
+		// 红色为主调：枪身本身就是泡过血的深红铁，血迹是更亮更新鲜的那一层。
+		vec3 body_dark = vec3(0.050, 0.010, 0.008);
+		vec3 body_red = vec3(0.150, 0.016, 0.013);
+		vec3 blood = vec3(0.400, 0.030, 0.020);
+		vec3 blood_dry = vec3(0.082, 0.009, 0.007);
+		// 越靠枪口越脏：打完一匣 12.7 的枪，护木和制退器上全是血。
+		float t = clamp((0.20 - mpos.z) / 0.78, 0.0, 1.0);
+		// 大片不规则血斑
+		float blob = fbm(uv * 4.6 + vec2(1.7, 5.3));
+		float splat = smoothstep(0.50, 0.68, blob);
+		// 溅射血点：两层，大小不一，有的圆有的被甩长
+		float drop_a = drops(uv * 19.0, 3.1, 2.2);
+		float drop_b = drops(uv * 46.0, 11.7, 1.4);
+		// 往下流的血挂：沿世界 y 拉长的噪声
+		float drip = smoothstep(0.58, 0.88, vnoise(vec2(mpos.x * 30.0 + mpos.z * 9.0, mpos.y * 2.0)));
+		// 抛壳口往外的放射喷溅（只在右侧那半边）
+		vec2 pv = vec2(mpos.z + 0.098, mpos.y - 0.024);
+		float pang = atan(pv.y, pv.x);
+		float prad = length(pv);
+		float rays = smoothstep(0.52, 0.92, sin(pang * 9.0 + fbm(uv * 2.6) * 7.0) * 0.5 + 0.5);
+		float spray = rays * smoothstep(0.22, 0.02, prad) * step(0.0, mpos.x);
+		float wet = smoothstep(0.46, 0.92, fbm(uv * 11.0 + vec2(4.3, 8.1)));
+		float mask = clamp(splat * (0.30 + 0.70 * t) + drop_a * 0.95 + drop_b * 0.70
+				+ drip * (0.30 + 0.70 * t) + spray * 0.85, 0.0, 1.0);
+		// 底色：深血红枪铁，磨到的地方发亮
+		float wear = fbm(uv * 2.6 + vec2(9.0, 2.0));
+		col = mix(body_dark, body_red, smoothstep(0.28, 0.80, wear));
+		// 干涸的旧血：压在底色上，更暗更哑
+		col = mix(col, blood_dry, splat * (0.50 + 0.50 * (1.0 - wet)) * 0.70);
+		// 新鲜的血：亮、湿、滑
+		col = mix(col, blood, mask * (0.30 + 0.70 * wet));
+		metal = mix(0.45, 0.10, mask);
+		rough = mix(0.46, 0.12, mask * (0.30 + 0.70 * wet));
+		// 湿血在掠射角下的红边
+		float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+		col += vec3(0.45, 0.03, 0.02) * fres * mask * 0.70;
+		// 划痕：细长亮线，把铁面刮出底色
+		float scratch = smoothstep(0.90, 0.99, vnoise(vec2(uv.x * 320.0, uv.y * 9.0)));
+		col = mix(col, vec3(0.200, 0.095, 0.085), scratch * 0.45);
+		// 血层有厚度：法线往外推一点点
+		bump = NORMAL * mask * 0.0009;
+		micro_amt = 0.10;
 	}
+
+	NORMAL = normalize(NORMAL + bump);
 
 	ALBEDO = col;
 	METALLIC = metal;
-	ROUGHNESS = clamp(rough + (micro - 0.5) * 0.14, 0.05, 1.0);
+	ROUGHNESS = clamp(rough + (micro - 0.5) * micro_amt, 0.05, 1.0);
+	CLEARCOAT = coat;
+	CLEARCOAT_ROUGHNESS = coat_rough;
 	EMISSION = emit;
 }
 """
@@ -376,6 +538,8 @@ static func _skin_material(mname: String) -> ShaderMaterial:
 			m.set_shader_parameter("pattern", 1)
 		"skin_crow":
 			m.set_shader_parameter("pattern", 2)
+		"skin_blood":
+			m.set_shader_parameter("pattern", 3)
 	return m
 
 static func _mat(mname: String) -> Material:
@@ -442,6 +606,13 @@ static func _mat(mname: String) -> Material:
 			m.albedo_color = Color(0.35, 0.33, 0.30)
 			m.metallic = 0.8
 			m.roughness = 0.3
+		"ice":
+			# 玄鸦专属的冷钢色：给黑化涂装留一点反光边，不然整枪糊成一团黑。
+			m.albedo_color = Color(0.520, 0.580, 0.620)
+			m.metallic = 0.70
+			m.roughness = 0.44
+			grain = 0.12
+			scale = 26.0
 		"od_green":
 			# 沙漠之鹰专属军绿涂装：低饱和橄榄绿，metallic 压到 0.18，
 			# 否则大面积绿色会把天空反射成灰白。

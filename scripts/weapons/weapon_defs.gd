@@ -1,5 +1,8 @@
 class_name WeaponDefs
 
+## DLC 覆盖层：const DATA 只读，补丁在 _make() 之前合进原始字典。
+const DlcManagerScript := preload("res://scripts/game/dlc_manager.gd")
+
 ## 二十把武器的静态定义：主武器 17 / 手枪 3。
 ## 主武器位合并了原来的主武器与副武器：步枪、冲锋枪、霰弹枪、轻机枪都归 "large"。
 ##
@@ -36,9 +39,12 @@ const SLOT_LABELS := {
 ## 价格（2026-11-17 按“单发伤害 + 后坐力”重排）：
 ## 先看每发总伤害（霰弹按 9 弹丸合计），伤害越高越贵；再看后坐，后坐越大越便宜。
 ## 同档再按定位微调：带 4x/远射程、弹链或大弹匣的加价，手枪按副武器定位压价。
-## 参考排序：MP5 1800 < MP7 2000 < UMP45 2300 < M4A1 3300 < AK-74 3500 <
-## G36C 3700 < SCAR-L 3800 < SVD 4800 < AKM 4900 < M110 5000 < HK416 5800 <
-## Benelli 5200 < RPK 5500 < MK14 6200 < FN FAL 6600 < M249 7000 < AW50 8200。
+## 参考排序（2026-12-12 二次平衡后）：
+##   MP5 1800 < MP7 2000 < G36C 2900 < UMP45 2900 < M4A1 3300 < QBZ192 3400 <
+##   AK-74 3500 < QBZ95-1 3600 < AK-74M 3800 < SCAR-L 4200 < AK-47 4300 <
+##   QBZ191 4800 < AKM 4900 < SVD 4800 < M110 5000 < MCX 5200 < QBU191 5400 < AK-12 5400 <
+##   Vector 5400 < RPK 5500 < Benelli 5200 < HK416 5800 < MK14 6200 < QJB95-1 6300 <
+##   FN FAL 6600 < M249 7000 < AW50 8200。
 ## 人机功效：切枪与举镜速度的枪械系数。手枪最快、冲锋枪次之，
 ## 轻机枪/反器材最钝；没列出的型号按 1.0 处理。
 const ERGO := {
@@ -51,8 +57,13 @@ const ERGO := {
 	"m4s90": 0.98,
 	"m249": 0.7, "rpk": 0.76, "m24": 0.55,
 	# 特殊武器（缴获限定）与两把新枪
-	"hk416x": 1.0, "dmrx": 0.86, "ump45x": 1.12,
+	"hk416x": 0.78, "dmrx": 0.86, "ump45x": 1.12,
 	"spas12": 0.92, "m40a5": 0.72,
+	# 2026-12-12 新增：AK 家族与 95/191 家族、Vector、量产 UMP45。
+	"ak47": 0.90, "ak74m": 1.02, "ak12": 0.98,
+	"qbz95": 1.04, "qjb95": 0.74, "qbz191": 1.0, "qbz192": 1.08, "qbu191": 0.86,
+	"vector": 1.16,
+	"mcx": 0.97,
 }
 
 const DATA := [
@@ -64,7 +75,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.55,
 		"mag": 30, "reserve": 180, "reload": 1.9,
 		"hip": 0.022, "ads": 0.003, "range": 300.0,
-		"optic": "reddot_tube", "style": "rifle", "sfx": "m4a1", "price": 3300,
+		"optic": "iron_ar", "style": "rifle", "sfx": "m4a1", "price": 3300,
 		"weight": 3.3,
 	},
 	{
@@ -74,7 +85,7 @@ const DATA := [
 		"ammo": "ammo_762x39_m43", "caliber_id": "762x39", "scale": 1.93,
 		"mag": 30, "reserve": 240, "reload": 2.15,
 		"hip": 0.0336, "ads": 0.00265, "range": 300.0,
-		"optic": "reddot_tube", "style": "rifle", "sfx": "akm", "price": 4900,
+		"optic": "iron_ak", "style": "rifle", "sfx": "akm", "price": 4900,
 		"weight": 3.9,
 	},
 	{
@@ -84,7 +95,7 @@ const DATA := [
 		"ammo": "ammo_545_7n6", "caliber_id": "545", "scale": 1.7,
 		"mag": 30, "reserve": 240, "reload": 2.0,
 		"hip": 0.0318, "ads": 0.0028, "range": 350.0,
-		"optic": "reddot_tube", "style": "rifle", "sfx": "ak74", "price": 3500,
+		"optic": "iron_ak", "style": "rifle", "sfx": "ak74", "price": 3500,
 		"weight": 3.6,
 	},
 	{
@@ -94,7 +105,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.55,
 		"mag": 30, "reserve": 270, "reload": 2.05,
 		"hip": 0.0312, "ads": 0.0022, "range": 450.0,
-		"optic": "reddot_tube", "style": "rifle", "len": 1.06, "sfx": "scar", "price": 4200,
+		"optic": "iron_ar", "style": "rifle", "len": 1.06, "sfx": "scar", "price": 4200,
 		"weight": 3.6,
 	},
 	{
@@ -104,7 +115,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.52,
 		"mag": 30, "reserve": 270, "reload": 2.1,
 		"hip": 0.0318, "ads": 0.0038, "range": 250.0,
-		"optic": "reddot_tube", "style": "rifle", "len": 0.96, "sfx": "g36", "price": 2900,
+		"optic": "iron_ar", "style": "rifle", "len": 0.96, "sfx": "g36", "price": 2900,
 		"weight": 3.2,
 	},
 	{
@@ -114,7 +125,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m80", "caliber_id": "762x51", "scale": 1.48,
 		"mag": 20, "reserve": 80, "reload": 2.4,
 		"hip": 0.05, "ads": 0.0016, "range": 280.0,
-		"optic": "scope4x", "style": "sniper", "len": 1.06, "sfx": "m14", "price": 6200,
+		"optic": "iron_ar", "style": "sniper", "len": 1.06, "sfx": "m14", "price": 6200,
 		"weight": 4.6,
 	},
 	{
@@ -124,7 +135,7 @@ const DATA := [
 		"ammo": "ammo_762x54r_7n1", "caliber_id": "762x54r", "scale": 1.32,
 		"mag": 10, "reserve": 80, "reload": 2.6,
 		"hip": 0.0492, "ads": 0.00364, "range": 700.0,
-		"optic": "scope4x", "style": "sniper", "len": 1.14, "sfx": "svd", "price": 4800,
+		"optic": "iron_ar", "style": "sniper", "len": 1.14, "sfx": "svd", "price": 4800,
 		"weight": 4.3,
 	},
 	{
@@ -135,7 +146,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m80", "caliber_id": "762x51", "scale": 1.05,
 		"mag": 20, "reserve": 100, "reload": 2.3,
 		"hip": 0.046, "ads": 0.00065, "range": 480.0,
-		"optic": "scope4x", "style": "sniper", "len": 1.08, "sfx": "m14", "price": 4600,
+		"optic": "iron_ar", "style": "sniper", "len": 1.08, "sfx": "m14", "price": 4600,
 		"weight": 4.5,
 	},
 	{
@@ -147,7 +158,7 @@ const DATA := [
 		"ammo": "ammo_127x99_std", "caliber_id": "127x99", "scale": 1.0,
 		"mag": 5, "reserve": 40, "reload": 3.1,
 		"hip": 0.05, "ads": 0.00376, "range": 800.0,
-		"optic": "scope4x", "style": "sniper", "len": 1.12, "sfx": "m24", "price": 8200,
+		"optic": "iron_ar", "style": "sniper", "len": 1.12, "sfx": "m24", "price": 8200,
 		"weight": 12,
 	},
 	{
@@ -157,7 +168,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.55,
 		"mag": 100, "reserve": 300, "reload": 5.2,
 		"hip": 0.0432, "ads": 0.0025, "range": 500.0,
-		"optic": "reddot_tube", "style": "lmg", "sfx": "m249", "price": 7000,
+		"optic": "iron_ar", "style": "lmg", "sfx": "m249", "price": 7000,
 		"weight": 8,
 	},
 	{
@@ -167,7 +178,7 @@ const DATA := [
 		"ammo": "ammo_762x39_m43", "caliber_id": "762x39", "scale": 1.93,
 		"mag": 40, "reserve": 240, "reload": 2.6,
 		"hip": 0.04, "ads": 0.003, "range": 450.0,
-		"optic": "reddot_tube", "style": "lmg", "len": 1.16, "sfx": "akm", "price": 5500,
+		"optic": "iron_ak", "style": "lmg", "len": 1.16, "sfx": "akm", "price": 5500,
 		"weight": 6,
 	},
 	{
@@ -178,8 +189,19 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.72,
 		"mag": 30, "reserve": 240, "reload": 1.85,
 		"hip": 0.021, "ads": 0.0025, "range": 350.0,
-		"optic": "reddot_tube", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 5800,
+		"optic": "iron_ar", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 5800,
 		"weight": 3.5,
+	},
+	{
+		# MCX：5.56 短行程活塞 AR。射速比 HK416 低、射程与举镜散布更好，
+		# 定位是"同平台里更稳的中距离选择"，价格卡在 HK416 与 QBZ191 之间。
+		"id": "mcx", "name": "MCX", "caliber": "5.56x45mm", "slot": "large",
+		"mode": "auto", "rpm": 800, "fire_interval": 0.075,
+		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.56,
+		"mag": 30, "reserve": 240, "reload": 1.85,
+		"hip": 0.024, "ads": 0.0022, "range": 380.0,
+		"optic": "iron_ar", "style": "rifle", "len": 0.94, "sfx": "m4a1", "price": 5200,
+		"weight": 3.4,
 	},
 	{
 		# FN FAL：7.62×51 战斗步枪。单发 120 高于 AKM/MK14，后坐 0.20 与 AKM 同级，
@@ -189,7 +211,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m80", "caliber_id": "762x51", "scale": 1.60,
 		"mag": 20, "reserve": 100, "reload": 2.35,
 		"hip": 0.036, "ads": 0.0014, "range": 500.0,
-		"optic": "reddot_tube", "style": "rifle", "len": 1.08, "sfx": "m14", "price": 6600,
+		"optic": "iron_ar", "style": "rifle", "len": 1.08, "sfx": "m14", "price": 6600,
 		"weight": 4.3,
 	},
 
@@ -201,7 +223,7 @@ const DATA := [
 		"ammo": "ammo_9mm_fmj", "caliber_id": "9mm", "scale": 1.44,
 		"mag": 35, "reserve": 210, "reload": 1.6,
 		"hip": 0.03, "ads": 0.008, "range": 90.0,
-		"optic": "holo_sq", "style": "smg", "sfx": "mp5", "price": 1800,
+		"optic": "iron_ar", "style": "smg", "sfx": "mp5", "price": 1800,
 		"weight": 2.8,
 	},
 	{
@@ -211,18 +233,8 @@ const DATA := [
 		"ammo": "ammo_46_fmj", "caliber_id": "46", "scale": 1.4,
 		"mag": 40, "reserve": 240, "reload": 2.1,
 		"hip": 0.03, "ads": 0.00235, "range": 200.0,
-		"optic": "holo_sq", "style": "smg", "len": 0.9, "sfx": "mp7", "price": 2000,
+		"optic": "iron_ar", "style": "smg", "len": 0.9, "sfx": "mp7", "price": 2000,
 		"weight": 2.4,
-	},
-	{
-		# SteelTide 无 UMP45，.45 口径参考 Vector：rpm 600 / mag 25 / MOA 5.0。
-		"id": "ump45", "name": "UMP45", "caliber": ".45 ACP", "slot": "large",
-		"mode": "auto", "rpm": 720, "fire_interval": 0.0833,
-		"ammo": "ammo_45_fmj", "caliber_id": "45", "scale": 1.42,
-		"mag": 25, "reserve": 200, "reload": 2.2,
-		"hip": 0.0324, "ads": 0.0025, "range": 120.0,
-		"optic": "holo_sq", "style": "smg", "len": 0.98, "sfx": "ump45", "price": 2300,
-		"weight": 2.9,
 	},
 	{
 		# Benelli M4：唯一的霰弹枪。半自动、7 发管仓，射速快但单发后坐与散布都比
@@ -238,43 +250,62 @@ const DATA := [
 	},
 
 	# ============================================================ 特殊武器（缴获限定）
-	# 只能从塔利班（1%）与黑杰克小队（5%）身上缴获，不进商店、不进配装界面。
+	# 只能从曜石保安（1%）与暗影小队（5%）身上缴获，不进商店、不进配装界面。
 	# 属性比同型量产枪高一档，但配件锁死：special_attachments() 里写什么就是什么。
 	{
-		# HK416 · 破晓：黑杰克小队指挥官的定制枪。短行程活塞 + 竞技扳机组，
-		# 后坐比量产 HK416 小一档，全枪黑化配夜战套件。
+		# HK416 · 破晓：暗影小队指挥官的定制枪，「天亮前第一枪」。
+		# 短行程活塞 + 竞技扳机组 + 加长重枪管：射速与精度都压过量产 HK416 一头，
+		# 备弹与量产枪一致（240 发），代价是枪口配重太沉：举镜、换匣都比量产枪慢半拍。
 		"id": "hk416x", "name": "HK416 · 破晓", "caliber": "5.56x45mm", "slot": "large",
 		"special": true,
-		"mode": "auto", "rpm": 860, "fire_interval": 0.0698,
-		"ammo": "ammo_556_m855a1", "caliber_id": "556", "scale": 1.14,
-		"mag": 35, "reserve": 210, "reload": 1.55,
-		"hip": 0.016, "ads": 0.0012, "range": 420.0,
+		"mode": "auto", "rpm": 900, "fire_interval": 0.0667,
+		"ammo": "ammo_556_m855a1", "caliber_id": "556", "scale": 1.86,
+		"mag": 35, "reserve": 240, "reload": 2.35,
+		"hip": 0.013, "ads": 0.0010, "range": 480.0,
 		"optic": "stack_1_6", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 0,
-		"weight": 3.3,
+		"weight": 4.4,
 	},
 	{
-		# MK14 · 猎手：黑杰克小队射手用的 MK14 EBR，加重枪管与竞赛级扳机，
-		# 半自动连点非常稳，代价是自重比原版还重半公斤。
+		# MK14 · 猎手：暗影小队射手用的 MK14 EBR，「一枪换一个」。
+		# 加重枪管 + 竞赛扳机 + M118LR，单发伤害全枪族最高，560 米内几乎不用修正；
+		# 代价是只能半自动、5.6 公斤压在肩上、腰射散布大得离谱、随身只有 100 发。
 		"id": "dmrx", "name": "MK14 · 猎手", "caliber": "7.62x51mm", "slot": "large",
 		"special": true,
-		"mode": "semi", "rpm": 350, "fire_interval": 0.1714,
-		"ammo": "ammo_762x51_m118lr", "caliber_id": "762x51", "scale": 1.56,
-		"mag": 25, "reserve": 120, "reload": 1.95,
-		"hip": 0.036, "ads": 0.0009, "range": 460.0,
+		"mode": "semi", "rpm": 400, "fire_interval": 0.15,
+		"ammo": "ammo_762x51_m118lr", "caliber_id": "762x51", "scale": 1.60,
+		"mag": 25, "reserve": 100, "reload": 2.2,
+		"hip": 0.055, "ads": 0.0005, "range": 560.0,
 		"optic": "scope6x", "style": "sniper", "len": 1.1, "sfx": "m14", "price": 0,
-		"weight": 4.9,
+		"weight": 5.6,
 	},
 	{
-		# UMP45 · 寒鸦：黑杰克小队的静音近战枪，一体式消音管 + 加长弹匣。
-		# 弹速慢但单发重，近距离压枪几乎不抬。
-		"id": "ump45x", "name": "UMP45 · 寒鸦", "caliber": ".45 ACP", "slot": "large",
+		# UMP45 · 玄鸦：暗影小队的静音近战枪，「叫不出声的那种」。
+		# 一体式消音管 + 加重枪机：射速与单发都压过量产冲锋枪，压枪几乎不抬；
+		# 代价是 .45 初速低、过了两百米就是抛物线，备弹也只有 120 发。
+		"id": "ump45x", "name": "UMP45 · 玄鸦", "caliber": ".45 ACP", "slot": "large",
 		"special": true,
-		"mode": "auto", "rpm": 740, "fire_interval": 0.0811,
-		"ammo": "ammo_45acp", "caliber_id": "45", "scale": 1.52,
-		"mag": 35, "reserve": 180, "reload": 1.85,
-		"hip": 0.024, "ads": 0.0017, "range": 160.0,
+		"mode": "auto", "rpm": 850, "fire_interval": 0.0706,
+		"ammo": "ammo_45acp", "caliber_id": "45", "scale": 1.62,
+		"mag": 25, "reserve": 120, "reload": 2.0,
+		"hip": 0.018, "ads": 0.0009, "range": 200.0,
 		"optic": "reddot_micro", "style": "smg", "len": 1.05, "sfx": "ump45", "price": 0,
-		"weight": 3.1,
+		"weight": 3.5,
+	},
+	{
+		# ASH-12 · 铁砧：暗影指挥官的无托巨口径步枪，12.7×55 亚音速重弹。
+		# 一发能把人掀翻，代价是 5.2 公斤、每发都顶肩、十发一匣、全场只带三十发备弹，
+		# 而且 12.7×55 全城没有补给点——打空就是烧火棍。只能从终局 Boss 身上缴获。
+		# 缴获版重做：射速压到 450 发/分（0.1333 秒一发），换更大的方块制退器与 Boss 涂装，
+		# 单发抬枪比原版高约三成——两枪之间枪口还没压回来。
+		"id": "ash12", "name": "ASH-12 · 铁砧", "caliber": "12.7x55mm", "slot": "large",
+		"special": true,
+		"mode": "auto", "rpm": 450, "fire_interval": 0.1333,
+		"ammo": "ammo_127x55_vps", "caliber_id": "127x55", "scale": 1.0,
+		"mag": 10, "reserve": 30, "reload": 3.4,
+		"hip": 0.10, "ads": 0.030, "range": 150.0,
+		# 原厂配微型红点：12.7 后坐大，机械瞄具在连发时根本压不住准星。
+		"optic": "reddot_micro", "style": "rifle", "len": 1.02, "sfx": "qbu191", "price": 0,
+		"weight": 5.2,
 	},
 
 	# ============================================================ 新枪（数据先落地，界面暂不放出）
@@ -298,7 +329,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m118lr", "caliber_id": "762x51", "scale": 1.62,
 		"mag": 5, "reserve": 40, "reload": 3.0,
 		"hip": 0.058, "ads": 0.0009, "range": 800.0,
-		"optic": "scope6x", "style": "sniper", "len": 1.2, "sfx": "m24", "price": 6400,
+		"optic": "iron_ar", "style": "sniper", "len": 1.2, "sfx": "m24", "price": 6400,
 		"weight": 4.4,
 	},
 
@@ -356,7 +387,135 @@ const DATA := [
 		"optic": "iron_pistol", "style": "pistol", "len": 1.06, "sfx": "deagle", "price": 2600,
 		"weight": 1.7,
 	},
+
+	# ============================================================ 2026-12-12 新增枪族
+	# 定价口径（2026-12-12 二次平衡）：每个价格带上都不允许出现"在所有维度都更好"的枪，
+	# career_check 的 _check_weapon_balance() 会对全部量产枪跑支配检查。
+	#   AK 家族：7.62×39 一枪一个（AK-47 最便宜也最糙），5.45 低后坐（74M → 12 越贵越顺）。
+	#   5.8 家族：全场最平的弹道 + 最快的举镜，价格低于同档 5.56/5.45 旗舰，靠"顺"取胜。
+	#   .45 冲锋枪：单发 54–60，两发带走 120 血的重装兵，代价是射程只有 150–180 米。
+	{
+		# AK-47 第三型：铣削机匣 + 木托，是全场最便宜的"一枪一个"，代价也最直接——
+		# 4.3 公斤配 7.62×39，抬枪角全枪族最大，换弹 2.35 秒。
+		"id": "ak47", "name": "AK-47", "caliber": "7.62x39mm", "slot": "large",
+		"mode": "auto", "rpm": 600, "fire_interval": 0.1,
+		"ammo": "ammo_762x39_m43", "caliber_id": "762x39", "scale": 1.93,
+		"mag": 30, "reserve": 180, "reload": 2.35,
+		"hip": 0.0375, "ads": 0.0032, "range": 300.0,
+		"optic": "iron_ak", "style": "rifle", "len": 1.02, "sfx": "akm", "price": 4300,
+		"weight": 4.3,
+	},
+	{
+		# AK-74M：74 的现代化折叠托型。5.45 冲量只有 7.62×39 的六成，抬枪角小得多，
+		# 400 米内弹道平直，是"便宜大碗的准枪"。
+		"id": "ak74m", "name": "AK-74M", "caliber": "5.45x39mm", "slot": "large",
+		"mode": "auto", "rpm": 650, "fire_interval": 0.0923,
+		"ammo": "ammo_545_7n6", "caliber_id": "545", "scale": 1.7,
+		"mag": 30, "reserve": 240, "reload": 1.95,
+		"hip": 0.029, "ads": 0.0026, "range": 400.0,
+		"optic": "iron_ak", "style": "rifle", "len": 1.03, "sfx": "ak74", "price": 3800,
+		"weight": 3.4,
+	},
+	{
+		# AK-12：现役改进型，全长导轨 + 更好的枪口与握把，700 发/分下仍是 AK 家族里最顺的；
+		# 换弹 1.8 秒压过所有 5.45/5.56 步枪，价格贴着 HK416 下面一档。
+		"id": "ak12", "name": "AK-12", "caliber": "5.45x39mm", "slot": "large",
+		"mode": "auto", "rpm": 700, "fire_interval": 0.0857,
+		"ammo": "ammo_545_7n10", "caliber_id": "545", "scale": 1.68,
+		"mag": 30, "reserve": 270, "reload": 1.8,
+		"hip": 0.0258, "ads": 0.0022, "range": 450.0,
+		"optic": "iron_ak", "style": "rifle", "len": 1.04, "sfx": "ak74", "price": 5400,
+		"weight": 3.6,
+	},
+	{
+		# QBZ95-1：无托布局把重心压在握把上，ergo 1.04、举镜最快的一档；
+		# 代价是换弹 2.05 秒、贴腮位置固定，是"便宜好举"的入门 5.8。
+		"id": "qbz95", "name": "QBZ95-1", "caliber": "5.8x42mm", "slot": "large",
+		"mode": "auto", "rpm": 650, "fire_interval": 0.0923,
+		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.55,
+		"mag": 30, "reserve": 240, "reload": 2.05,
+		"hip": 0.0288, "ads": 0.0029, "range": 350.0,
+		"optic": "iron_ar", "style": "rifle", "len": 0.98, "sfx": "ak74", "price": 3600,
+		"weight": 3.4,
+	},
+	{
+		# QJB95-1：95 平台班用机枪，75 发弹鼓 + 两脚架。4 公斤是全场最轻的轻机枪，
+		# 能跟着队伍跑；持续火力不如 M249，价格也低一档。
+		"id": "qjb95", "name": "QJB95-1", "caliber": "5.8x42mm", "slot": "large",
+		"mode": "auto", "rpm": 700, "fire_interval": 0.0857,
+		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.55,
+		"mag": 75, "reserve": 300, "reload": 5.0,
+		"hip": 0.04, "ads": 0.0026, "range": 500.0,
+		"optic": "iron_ar", "style": "lmg", "len": 1.06, "sfx": "m249", "price": 6300,
+		"weight": 4.0,
+	},
+	{
+		# QBZ191：有托新步枪，5.8 里举镜与腰射都最紧，420 米内"指哪打哪"；
+		# 700 发/分、换弹 1.9 秒，价格压在 5000 以下。
+		"id": "qbz191", "name": "QBZ191", "caliber": "5.8x42mm", "slot": "large",
+		"mode": "auto", "rpm": 700, "fire_interval": 0.0857,
+		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.55,
+		"mag": 30, "reserve": 240, "reload": 1.9,
+		"hip": 0.025, "ads": 0.0022, "range": 420.0,
+		"optic": "iron_ar", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 4800,
+		"weight": 3.3,
+	},
+	{
+		# QBZ192：191 短管卡宾。2.9 公斤、换弹 1.8 秒、800 发/分，是贴脸转点的选择；
+		# 枪管短，260 米外既掉精度也掉伤害。
+		"id": "qbz192", "name": "QBZ192", "caliber": "5.8x42mm", "slot": "large",
+		"mode": "auto", "rpm": 800, "fire_interval": 0.075,
+		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.46,
+		"mag": 30, "reserve": 240, "reload": 1.8,
+		"hip": 0.0282, "ads": 0.0029, "range": 260.0,
+		"optic": "iron_ar", "style": "rifle", "len": 0.86, "sfx": "m4a1", "price": 3400,
+		"weight": 2.9,
+	},
+	{
+		# QBU191：191 平台精确射手步枪，半自动、重枪管 + 4 倍镜。600 米内两发带走，
+		# 单发 76 比 M110 的 7.62 还高一点，代价是 240 发/分。
+		"id": "qbu191", "name": "QBU191", "caliber": "5.8x42mm", "slot": "large",
+		"mode": "semi", "rpm": 240, "fire_interval": 0.25,
+		"ammo": "ammo_58_dbp10", "caliber_id": "58", "scale": 1.72,
+		"mag": 20, "reserve": 100, "reload": 2.35,
+		"hip": 0.048, "ads": 0.0011, "range": 600.0,
+		"optic": "iron_ar", "style": "sniper", "len": 1.12, "sfx": "m14", "price": 5400,
+		"weight": 4.2,
+	},
+	{
+		# Vector：超低枪机把后坐压成直推，1000 发/分（0.06 秒一发）是全游戏最高射速，
+		# 25 发弹匣 1.5 秒见底。它是"贴脸最强"的溢价选择。
+		"id": "vector", "name": "Vector", "caliber": ".45 ACP", "slot": "large",
+		"mode": "auto", "rpm": 1000, "fire_interval": 0.06,
+		"ammo": "ammo_45acp", "caliber_id": "45", "scale": 1.35,
+		"mag": 25, "reserve": 150, "reload": 1.9,
+		"hip": 0.0275, "ads": 0.0034, "range": 150.0,
+		"optic": "iron_ar", "style": "smg", "len": 0.78, "sfx": "ump45", "price": 5400,
+		"weight": 2.7,
+	},
+	{
+		# UMP45 量产版：.45 重弹单发 60，两发能带走 120 血的重装兵（9mm 冲锋枪做不到），
+		# 650 发/分 + 180 米，是"便宜、够疼、别指望远打"的入门冲锋枪。
+		"id": "ump45", "name": "UMP45", "caliber": ".45 ACP", "slot": "large",
+		"mode": "auto", "rpm": 650, "fire_interval": 0.0923,
+		"ammo": "ammo_45acp", "caliber_id": "45", "scale": 1.5,
+		"mag": 25, "reserve": 150, "reload": 2.0,
+		"hip": 0.0292, "ads": 0.0033, "range": 180.0,
+		"optic": "iron_ar", "style": "smg", "len": 0.86, "sfx": "ump45", "price": 2900,
+		"weight": 2.5,
+	},
 ]
+
+
+
+## 把 DLC 对某把枪的补丁合到原始字典上（深拷贝，不动 const DATA）。
+static func _dlc_patched(raw: Dictionary) -> Dictionary:
+	var extra: Dictionary = DlcManagerScript.weapon_override(String(raw.get("id", "")))
+	if extra.is_empty():
+		return raw
+	var out := raw.duplicate(true)
+	out.merge(extra, true)
+	return out
 
 
 static func all() -> Array[WeaponDef]:
@@ -372,6 +531,12 @@ static func all() -> Array[WeaponDef]:
 		if wid == "ar15" or wid == "smg" or wid == "pistol":
 			continue
 		out.append(_make(raw))
+	# DLC 新增的枪接在原有枪后面；前三把固定 id 不允许被 DLC 顶掉。
+	for raw: Dictionary in DlcManagerScript.new_weapons():
+		var wid := String(raw.get("id", ""))
+		if wid == "" or wid == "ar15" or wid == "smg" or wid == "pistol":
+			continue
+		out.append(_make(raw))
 	return out
 
 
@@ -380,6 +545,9 @@ static func by_id(id: String) -> WeaponDef:
 	for raw: Dictionary in DATA:
 		if String(raw["id"]) == id:
 			return _make(raw)
+	var fresh: Dictionary = DlcManagerScript.new_weapon(id)
+	if not fresh.is_empty() and String(fresh.get("id", "")) == id:
+		return _make(fresh)
 	return null
 
 
@@ -398,19 +566,28 @@ const SPECIAL_ATTACHMENTS := {
 		"muzzle": "suppressor", "grip": "grip_stubby", "mag": "extended",
 		"stock": "light", "light": "light_tac", "barrel": "barrel_std",
 	},
+	# ASH-12 的弹匣锁死原厂十发：没有扩容、没有弹鼓，备弹也只有三十发。
+	# 配件 id 必须和 assets/weapons/ash12.glb 里的节点名对上：
+	# Muzzle_default / Grip_default / Mag_standard / Stock_fixed。
+	# 写错名字的后果是枪托、制退器、前握把在游戏里被整只丢掉（只剩机匣和弹匣）。
+	"ash12": {
+		"muzzle": "default", "grip": "default", "mag": "standard",
+		"stock": "fixed", "light": "light_tac", "barrel": "barrel_std",
+	},
 }
 
 
 ## 缴获限定的特殊武器（商店/空投不出售）。by_slot() 默认跳过它们，
 ## 需要放进配装列表的地方显式传 include_hidden = true。
-const UI_HIDDEN := ["hk416x", "dmrx", "ump45x", "spas12", "m40a5"]
+const UI_HIDDEN := ["hk416x", "dmrx", "ump45x", "ash12"]
 
 
 static func is_special(id: String) -> bool:
 	for raw: Dictionary in DATA:
 		if String(raw["id"]) == id:
 			return bool(raw.get("special", false))
-	return false
+	var fresh: Dictionary = DlcManagerScript.new_weapon(id)
+	return bool(fresh.get("special", false))
 
 
 static func special_ids() -> Array[String]:
@@ -418,6 +595,9 @@ static func special_ids() -> Array[String]:
 	for raw: Dictionary in DATA:
 		if bool(raw.get("special", false)):
 			out.append(String(raw["id"]))
+	for raw: Dictionary in DlcManagerScript.new_weapons():
+		if bool(raw.get("special", false)):
+			out.append(String(raw.get("id", "")))
 	return out
 
 
@@ -436,6 +616,12 @@ static func by_slot(slot: String, include_hidden := false) -> Array[WeaponDef]:
 			continue
 		# 商店/空投这类"卖枪"的列表默认不出现特殊武器；配装列表可以显式放开。
 		if not include_hidden and ui_hidden(String(raw["id"])):
+			continue
+		out.append(_make(raw))
+	for raw: Dictionary in DlcManagerScript.new_weapons():
+		if String(raw.get("slot", "")) != slot:
+			continue
+		if not include_hidden and ui_hidden(String(raw.get("id", ""))):
 			continue
 		out.append(_make(raw))
 	return out
@@ -465,6 +651,7 @@ const RELOAD_BASE_PENALTY := -0.4
 
 
 static func _make(raw: Dictionary) -> WeaponDef:
+	raw = _dlc_patched(raw)
 	var w := WeaponDef.new()
 	w.id = String(raw["id"])
 	w.display_name = String(raw["name"])

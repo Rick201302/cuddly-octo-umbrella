@@ -68,7 +68,6 @@ func _ready() -> void:
 	await get_tree().process_frame
 	player.camera.current = true
 
-	player.health = 60.0
 	player.blood = 1400.0
 	player._enter_downed()
 	await get_tree().create_timer(1.0).timeout

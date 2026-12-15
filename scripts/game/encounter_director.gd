@@ -7,6 +7,8 @@ extends Node
 
 ## 一局最多补几波，避免任务拖太久把地图塞满。
 const MAX_WAVES := 3
+## 出生点被临时物体挡住时的重试帧数：约 1.5 秒。过了还找不到净空点才放弃这一波。
+const WAVE_RETRY_FRAMES := 90
 ## 增援点离玩家的最小距离（米）；不够 30 米的点不刷，免得贴脸出现。
 const WAVE_MIN_DISTANCE := 30.0
 ## 目标守军：开局时给每个"必做 + 按住 F"型目标在 6~16 米的掩体点上放一名守卫。
@@ -30,6 +32,7 @@ var _active := false
 var _waves := 0
 ## 昼夜过渡黑屏期间完成的目标：先记一笔，解冻后补刷这一波。
 var _pending_wave := false
+var _wave_retry := 0
 ## 生成序号：守卫和增援共用，避免节点重名。
 var _spawn_seq := 0
 
@@ -77,6 +80,7 @@ func _on_mission_started(plan: Dictionary) -> void:
 	_active = true
 	_waves = 0
 	_pending_wave = false
+	_wave_retry = 0
 	set_process(true)
 	_spawn_objective_guards(plan)
 	if GameState.mission_debug:
@@ -111,6 +115,9 @@ func _process(_delta: float) -> void:
 func _on_objective_completed(_index: int) -> void:
 	if not _active or _waves >= MAX_WAVES:
 		return
+	# 新目标完成时重新给足重试次数；-1 是上一波的补刷，不重置。
+	if _index >= 0:
+		_wave_retry = 0
 	if GameState.world_frozen:
 		# 黑屏过渡里刷人没有意义（玩家看不见、AI 也冻着），但这一波不能凭空消失：
 		# 记下来，解冻那一帧补刷。
@@ -120,9 +127,15 @@ func _on_objective_completed(_index: int) -> void:
 		return
 	var pos := _pick_spawn()
 	if pos == Vector3.INF:
+		# 出生点那一圈可能正好被刚掉下来的箱子/尸体卡住。这一波不能直接丢掉，
+		# 否则玩家打完目标就再也等不到增援；先挂起，下一帧再试，试够次数才放弃。
+		if _wave_retry < WAVE_RETRY_FRAMES:
+			_wave_retry += 1
+			_pending_wave = true
 		return
 	if _spawn_enemy(pos):
 		_waves += 1
+		_wave_retry = 0
 		if GameState.mission_debug:
 			print("ENCOUNTER: 第 %d 波增援 @ %.0f, %.0f" % [_waves, pos.x, pos.z])
 

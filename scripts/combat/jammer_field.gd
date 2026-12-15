@@ -78,12 +78,6 @@ static func nearest(pos: Vector3, max_dist: float) -> Dictionary:
 	return best
 
 
-## 当前在工作的干扰器数量（自检用）。
-static func active_count() -> int:
-	prune()
-	return _jammers.size()
-
-
 ## 自检用：清空注册表，避免上一个用例的干扰器影响下一个。
 static func clear_all() -> void:
 	_jammers.clear()

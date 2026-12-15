@@ -7,9 +7,27 @@ extends RefCounted
 
 const MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
 
-const SAVE_PATH := "user://campaign.cfg"
-const REWARD_POINTS := 5
-const REWARD_CREDITS := 10000
+const ProgressStoreScript := preload("res://scripts/game/progress_store.gd")
+
+const DlcManagerScript := preload("res://scripts/game/dlc_manager.gd")
+
+## 按存档槽分开存：换槽就是另一套进度。
+func _path() -> String:
+	return ProgressStoreScript.path_for("campaign")
+
+## 技能点已并入美金：全通奖励不再发点，折算进现金（5 点 × $2,000）。
+const REWARD_POINTS := 0
+const REWARD_CREDITS := 10000 + 5 * 2000
+
+## 章节列表：优先用启用的 DLC（原版战役已打包成 res://dlc/core_campaign）。
+## 一个 DLC 都没启用时退回内置四章，保证游戏永远能玩。
+func _chapter_list() -> Array:
+	DlcManagerScript.ensure_loaded()
+	var dlc: Array = DlcManagerScript.chapters()
+	if not dlc.is_empty():
+		return dlc
+	return CHAPTERS
+
 
 ## 四章顺序解锁。地图只用现有可用瓦片图，第 4 章用远郊长街。
 ## loadout 里的 id 全部来自 Items/WeaponDefs；ammo 的 type 是真实弹种 id。
@@ -50,10 +68,10 @@ const CHAPTERS := [
 			"support_carry": 0,
 		},
 		"tips": [
-			{"at": 3.0, "text": "用 WASD 移动，Shift 冲刺。先走到前面的掩体。"},
-			{"at": 18.0, "text": "右键举镜，左键开火。命中 3 次即可继续。"},
-			{"at": 38.0, "text": "按 R 换弹。掩体后换弹更安全。"},
-			{"at": 62.0, "text": "靠近情报点，按住 F 拷贝资料。"},
+			{"at": 3.0, "text": "走到前面的掩体后。"},
+			{"at": 18.0, "text": "举镜打掉 3 个靶。"},
+			{"at": 38.0, "text": "弹匣空了按 R。"},
+			{"at": 62.0, "text": "靠近情报点，按住 F。"},
 		],
 	},
 	{
@@ -130,8 +148,8 @@ const CHAPTERS := [
 			"support_carry": 0,
 		},
 		"tips": [
-			{"at": 3.0, "text": "按 Tab 打开背包，使用医疗包或绷带。"},
-			{"at": 55.0, "text": "留在防守圈内，坚持 60 秒；离开圈会暂停计时。"},
+			{"at": 3.0, "text": "按 Tab，用医疗包或绷带。"},
+			{"at": 55.0, "text": "回到圈里，计时才会走。"},
 		],
 	},
 	{
@@ -171,8 +189,8 @@ const CHAPTERS := [
 			"support_carry": 0,
 		},
 		"tips": [
-			{"at": 4.0, "text": "开镜后注意弹道下坠；230 米目标要抬枪。"},
-			{"at": 70.0, "text": "Boss 抬手召唤时集中火力，打够伤害能打断读条。"},
+			{"at": 4.0, "text": "230 米目标要抬枪。"},
+			{"at": 70.0, "text": "Boss 抬手时打它。"},
 		],
 	},
 ]
@@ -187,7 +205,11 @@ func load_from_disk() -> void:
 	if GameState.skip_save_load:
 		return
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if cfg.load(_path()) != OK:
+		completed.clear()
+		reward_claimed = false
+		run_active = false
+		active_chapter = ""
 		return
 	completed.clear()
 	var raw: Variant = cfg.get_value("campaign", "completed", [])
@@ -209,25 +231,27 @@ func save() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("campaign", "completed", completed)
 	cfg.set_value("campaign", "reward_claimed", reward_claimed)
-	cfg.save(SAVE_PATH)
+	cfg.save(_path())
 
 
 func chapter(id: String) -> Dictionary:
-	for raw in CHAPTERS:
+	for raw in _chapter_list():
 		if String(raw.get("id", "")) == id:
 			return raw
 	return {}
 
 
 func chapter_at(index: int) -> Dictionary:
-	if index < 0 or index >= CHAPTERS.size():
+	var list := _chapter_list()
+	if index < 0 or index >= list.size():
 		return {}
-	return CHAPTERS[index]
+	return list[index]
 
 
 func chapter_index(id: String) -> int:
-	for i in CHAPTERS.size():
-		if String(CHAPTERS[i].get("id", "")) == id:
+	var list := _chapter_list()
+	for i in list.size():
+		if String(list[i].get("id", "")) == id:
 			return i
 	return -1
 
@@ -239,7 +263,7 @@ func is_unlocked(id: String) -> bool:
 		return false
 	if index == 0:
 		return true
-	var previous := String(CHAPTERS[index - 1].get("id", ""))
+	var previous := String(_chapter_list()[index - 1].get("id", ""))
 	return completed.has(previous)
 
 
@@ -275,7 +299,7 @@ func complete_active() -> Dictionary:
 	if first:
 		completed.append(id)
 	var all_clear := true
-	for raw in CHAPTERS:
+	for raw in _chapter_list():
 		if not completed.has(String(raw.get("id", ""))):
 			all_clear = false
 			break

@@ -9,6 +9,7 @@ const LINE_LIMIT := 160
 const HISTORY_LIMIT := 32
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
 
 ## 指令表：名字 -> {usage, desc}。实现按名字分派，免得再维护两份清单。
 const COMMANDS := {
@@ -22,6 +23,11 @@ const COMMANDS := {
 	"oneshot": {"usage": "oneshot", "desc": "秒杀开/关（伤害 ×100）"},
 	"time": {"usage": "time [倍率]", "desc": "时间缩放 0.1~4，省略参数则循环 0.25/0.5/1/2"},
 	"money": {"usage": "money [金额]", "desc": "设置资金，省略参数给 1000"},
+	"career": {"usage": "career", "desc": "打印生涯进度（合同号、情报、押金）"},
+	"contract": {"usage": "contract <序号>", "desc": "把下一张生涯合同跳到第 N 张"},
+	"win": {"usage": "win", "desc": "当前生涯合同按成功结算（基地里用）"},
+	"lose": {"usage": "lose", "desc": "当前生涯合同按失败结算（基地里用）"},
+	"intel": {"usage": "intel [数量]", "desc": "增加情报文件，默认 1"},
 	"unlock": {"usage": "unlock", "desc": "解锁全部武器/装备/道具/部署物"},
 	"reset": {"usage": "reset", "desc": "重置玩家状态（血量、体力、部位、伤势）"},
 	"heal": {"usage": "heal", "desc": "只回满血量并止血"},
@@ -29,7 +35,7 @@ const COMMANDS := {
 	"wave": {"usage": "wave", "desc": "重新生成一波敌人"},
 	"dummies": {"usage": "dummies [数量]", "desc": "在身边生成靶子，默认 5 个"},
 	"give": {"usage": "give <物品id> [数量]", "desc": "给物品（弹药/消耗品/配件/道具/部署物）"},
-	"points": {"usage": "points <数量>", "desc": "给技能点"},
+	"points": {"usage": "points <数量>", "desc": "给美金（1 = $1,500）"},
 	"tp": {"usage": "tp <x> <z>", "desc": "传送到地图坐标"},
 	"damage": {"usage": "damage <伤害>", "desc": "对自己造成一次伤害（测护甲/血条）"},
 	"carry": {"usage": "carry", "desc": "补满全部道具与部署物并全部带上"},
@@ -93,7 +99,8 @@ func _build() -> void:
 	add_child(_root)
 
 	var backdrop := ColorRect.new()
-	backdrop.color = Color(0, 0, 0, 0.9)
+	# 作弊终端全屏不透明：打开时不该看见背后的世界与 HUD。
+	backdrop.color = Color(0, 0, 0, 1.0)
 	backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
 	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(backdrop)
@@ -243,7 +250,8 @@ func _execute(line: String) -> void:
 	if not COMMANDS.has(cmd):
 		_say("未知指令：%s（输入 help 查看）" % cmd)
 		return
-	if not _unlocked and cmd != "debug" and cmd != "help":
+	# 没输 debug 之前连 help 都不给：终端只认 debug 这一条。
+	if not _unlocked and cmd != "debug":
 		_say("无权限：先输入 debug 解锁本局调试。")
 		return
 	match cmd:
@@ -278,6 +286,16 @@ func _execute(line: String) -> void:
 			_time_scale(args)
 		"money":
 			_money(args)
+		"career":
+			_career(args)
+		"contract":
+			_career_contract(args)
+		"win":
+			_career_settle(true)
+		"lose":
+			_career_settle(false)
+		"intel":
+			_career_intel(args)
 		"unlock":
 			GameState.debug_unlock_everything()
 			_say("已解锁全部武器、装备、道具与部署物。")
@@ -365,7 +383,77 @@ func _money(args: Array) -> void:
 	if not args.is_empty():
 		amount = int(String(args[0]))
 	GameState.credits = maxi(0, amount)
-	_say("资金：¥%d" % GameState.credits)
+	_say("资金：$%d" % GameState.credits)
+
+
+func _career(args: Array) -> void:
+	var st: Object = GameState.career
+	if st == null:
+		_say("没有生涯进度。")
+		return
+	_say("生涯：下一张 #%d ｜ 完成 %d ｜ 失败 %d ｜ 情报 %d/%d ｜ 押金 $%d ｜ 结局 %s" % [
+		int(st.next_slot()), int(st.completed), int(st.failed),
+		int(st.intel_found), int(CareerContractsScript.INTEL_TOTAL),
+		int(st.deposit), String(st.ending) if String(st.ending) != "" else "—"])
+	if GameState.career_active():
+		_say("本局合同：#%d %s" % [int(GameState.career_contract.get("slot", 0)),
+			String(GameState.career_contract.get("title", ""))])
+	elif bool(GameState.career_pending):
+		_say("已接单待出击：#%d" % int(GameState.career_contract.get("slot", 0)))
+
+
+func _career_contract(args: Array) -> void:
+	if GameState.career_active():
+		_say("局内不能改合同序号，先撤离或退出本局。")
+		return
+	if args.is_empty():
+		_say("用法：contract <序号>（1–%d）" % CareerContractsScript.CONTRACT_TOTAL)
+		return
+	var slot := clampi(int(String(args[0])), 1, CareerContractsScript.CONTRACT_TOTAL)
+	var st: Object = GameState.career
+	st.slot = slot
+	st.completed = maxi(int(st.completed), slot - 1)
+	st.failed = 0
+	st.tutorial_done = slot > CareerContractsScript.TRAINING_COUNT
+	st.ending = ""
+	st.save()
+	_say("下一张合同改为 #%d：%s" % [slot, String(st.peek_contract().get("label", ""))])
+
+
+func _career_settle(cleared: bool) -> void:
+	if GameState.career_active():
+		_say("局内不能直接结算，先撤离或退出本局。")
+		return
+	var st: Object = GameState.career
+	if bool(st.is_finished()):
+		_say("生涯已经结束，先重置生涯。")
+		return
+	if not bool(GameState.career_pending):
+		if not GameState.career_plan(st.peek_contract()):
+			_say("接单失败：当前不能接生涯合同。")
+			return
+	GameState.career_begin(0)
+	var out := GameState.career_settle(cleared)
+	if out.is_empty():
+		_say("结算失败：没有生效的合同。")
+		return
+	_say("合同 #%d %s：佣金 $%d ｜ 经验 %d ｜ 押金退回 $%d ｜ 情报 %d" % [
+		int(out.get("slot", 0)), "成功" if cleared else "失败",
+		int(out.get("pay", 0)), int(out.get("xp", 0)),
+		int(out.get("deposit_back", 0)), int(out.get("intel", 0))])
+	if String(out.get("ending", "")) != "":
+		_say("达成结局：%s" % String(CareerContractsScript.ENDING_NAMES.get(
+			String(out.get("ending", "")), String(out.get("ending", "")))))
+
+
+func _career_intel(args: Array) -> void:
+	var amount := 1
+	if not args.is_empty():
+		amount = int(String(args[0]))
+	var st: Object = GameState.career
+	st.intel_found = clampi(int(st.intel_found) + amount, 0, CareerContractsScript.INTEL_TOTAL)
+	st.save()
+	_say("情报：%d/%d" % [int(st.intel_found), int(CareerContractsScript.INTEL_TOTAL)])
 
 
 func _set_one_shot(on: bool) -> void:
@@ -396,7 +484,9 @@ func _reset_player(full: bool) -> void:
 	if player == null:
 		_say("当前没有玩家。")
 		return
-	player.health = player.MAX_HEALTH
+	player.blood = player.MAX_BLOOD
+	player.call("_reset_parts")
+	player.damage_serial = 0
 	player.stamina = player.max_stamina
 	if full:
 		player.pain = 0.0
@@ -467,10 +557,9 @@ func _points(args: Array) -> void:
 		_say("用法：%s" % String(COMMANDS["points"]["usage"]))
 		return
 	var amount := maxi(1, int(String(args[0])))
-	GameState.profile.points += amount
-	if not GameState.skip_save_load:
-		GameState.profile.save()
-	_say("技能点 +%d（当前 %d）" % [amount, GameState.profile.points])
+	# 技能点已删除：这条命令改成直接发美金，调试时还是同一个手感。
+	GameState.earn(amount * 1500)
+	_say("美金 +$%d（当前 $%d）" % [amount * 1500, GameState.credits])
 
 
 func _teleport(args: Array) -> void:
@@ -490,7 +579,8 @@ func _damage(args: Array) -> void:
 	if not args.is_empty():
 		amount = maxf(0.0, String(args[0]).to_float())
 	player.take_hit(amount, "chest")
-	_say("造成 %.0f 点伤害（当前血量 %d）。" % [amount, int(player.health)])
+	_say("造成 %.0f 点伤害（当前血压 %s，血容量 %d cc）。" % [
+		amount, player.blood_pressure_text(), int(player.blood)])
 
 
 func _carry() -> void:
