@@ -3,6 +3,7 @@
 用法：
     blender.exe --background --python tools/blender/gen_props.py
 输出：assets/maps/models/<id>.glb
+导出前会把同材质部件合成一个网格（tire_stack 例外，见 KEEP_SEPARATE），材质名不变。
 
 约定：脚本里所有坐标都用 Godot 的 (x, y, z)（Y 朝上），由 g2b() 换成 Blender 的 Z 朝上。
 只导出视觉网格：碰撞、掩体点、导航仍由 tile_props.gd 的程序化盒子负责，
@@ -14,6 +15,11 @@ import os
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 OUT = os.path.join(ROOT, "assets", "maps", "models")
+# 默认按材质合批；tire_stack 不合批：它的 4 个胎环、4 个轮毂分别几何相同，旧导出靠
+# Blender 共享重复几何的缓冲把 BIN 压到 126640 字节；合批会把重复几何展开存 4 遍，
+# GLB 实测 133716→138716 字节（+5000），而它本来就只有 8 个节点，保留独立网格更划算。
+# sandbag 合批是结构优化：文件 +4 字节（JSON -5180、BIN +5184），节点/图元 9→2。
+KEEP_SEPARATE = {"tire_stack"}
 
 
 def g2b(v):
@@ -87,7 +93,33 @@ def torus(major, minor, loc, material, rot=(0.0, 0.0, 0.0)):
     return o
 
 
+def join_by_material():
+    """把同一材质的部件先合成一个网格，避免 GLB 为每个部件重复写节点/图元/元数据。
+
+    材质名、每个材质的三角面、世界空间形状/法线/UV 都不变；节点名改为 M_<材质名>。
+    tile_kit.gd 的 _bake_model_mesh 按材质对象烘焙，运行时仍是一个多面 ArrayMesh。
+    """
+    groups = {}
+    for o in list(bpy.data.objects):
+        if o.type != "MESH":
+            continue
+        key = o.data.materials[0].name if o.data.materials else "none"
+        groups.setdefault(key, []).append(o)
+    for key, objs in groups.items():
+        if len(objs) < 2:
+            continue
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in objs:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = objs[0]
+        bpy.context.view_layer.update()
+        bpy.ops.object.join()
+        bpy.context.active_object.name = "M_" + key
+
+
 def export(name):
+    if name not in KEEP_SEPARATE:
+        join_by_material()
     path = os.path.join(OUT, name + ".glb")
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_apply=True)
     print("BLENDER: %-12s %6.1f KB" % (name, os.path.getsize(path) / 1024.0))
