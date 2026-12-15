@@ -47,6 +47,10 @@ var _oz := 22
 var _ow := 10
 var _od := 8
 
+var _store_rc := Rect2i()
+var _util_rc := Rect2i()
+var _lanes: Array[Rect2i] = []
+
 var _tiles: Array = []
 var _modules: Array = []
 var _spawns: Array = []
@@ -67,6 +71,7 @@ func build(map_size: String) -> Dictionary:
 	_modules = []
 	_spawns = []
 	_occupied = []
+	_lanes = []
 
 	_plan_zones(s)
 	_layout = {
@@ -93,11 +98,16 @@ func build(map_size: String) -> Dictionary:
 			"yard": _zone(_yx, _fz, _yw, _fd),
 			"office": _zone(_ox, _oz, _ow, _od),
 			"road": _zone(0, _rows - 3, _cols, 3),
+			"annex_store": _zone(_store_rc.position.x, _store_rc.position.y,
+				_store_rc.size.x, _store_rc.size.y),
+			"annex_utility": _zone(_util_rc.position.x, _util_rc.position.y,
+				_util_rc.size.x, _util_rc.size.y),
 		},
 	}
 
 	_build_factory(s)
 	_build_office(s)
+	_build_annexes(s)
 	_build_yard(s)
 	_build_roads(s)
 	_build_perimeter(s)
@@ -127,6 +137,25 @@ func _plan_zones(s: Dictionary) -> void:
 	if _oz < _fz + _fd + 1:
 		_od = maxi(4, _rows - 4 - (_fz + _fd + 1))
 		_oz = _rows - 4 - _od
+	_plan_annexes()
+
+
+## 附属小建筑：南侧缺口西段一座备件库（单层可进入），办公楼西北角一座动力站
+## （两层小楼，可上二层）。都放在南侧缺口里，不压到办公楼、货场和停车场。
+func _plan_annexes() -> void:
+	var gx0 := _fx + 2
+	var gz0 := _fz + _fd + 1
+	var ecx := _cols / 2
+	match _key:
+		"small":
+			_store_rc = Rect2i(gx0 + 5, gz0, 5, 3)
+			_util_rc = Rect2i(ecx + 2, gz0 + 4, 3, 3)
+		"large":
+			_store_rc = Rect2i(gx0 + 11, gz0, 8, 5)
+			_util_rc = Rect2i(ecx + 2, gz0 + 7, 5, 5)
+		_:
+			_store_rc = Rect2i(gx0 + 8, gz0, 6, 4)
+			_util_rc = Rect2i(ecx + 2, gz0 + 6, 5, 4)
 
 
 func _world(gx: int, gz: int) -> Vector3:
@@ -163,15 +192,17 @@ func _build_factory(s: Dictionary) -> void:
 		{"side": "north", "at": 0.40, "w": 4.0, "kind": "door"},
 		{"side": "south", "at": 0.20, "w": 4.6, "kind": "door"},
 		{"side": "south", "at": 0.46, "w": 4.6, "kind": "door"},
+		# 南侧新入口：正对进场大道，货车从这里直接倒进大厅。
+		{"side": "south", "at": 0.88, "w": 4.0, "kind": "door"},
 		{"side": "west", "at": 0.5, "w": 4.0, "kind": "door"},
 	]
 	var windows: Array = [
 		{"side": "north", "at": 0.28, "w": 3.0, "kind": "window"},
 		{"side": "north", "at": 0.55, "w": 3.0, "kind": "window"},
 		{"side": "north", "at": 0.78, "w": 2.6, "kind": "window"},
-		{"side": "south", "at": 0.32, "w": 3.0, "kind": "window"},
-		{"side": "south", "at": 0.62, "w": 3.2, "kind": "window"},
-		{"side": "south", "at": 0.82, "w": 2.6, "kind": "window"},
+		{"side": "south", "at": 0.30, "w": 2.6, "kind": "window"},
+		{"side": "south", "at": 0.50, "w": 2.6, "kind": "window"},
+		{"side": "south", "at": 0.67, "w": 2.4, "kind": "window"},
 		{"side": "west", "at": 0.2, "w": 3.0, "kind": "window"},
 		{"side": "west", "at": 0.78, "w": 3.0, "kind": "window"},
 	]
@@ -320,6 +351,53 @@ func _build_office(s: Dictionary) -> void:
 		"y": _oz + upper_back, "w": _ow - 2, "d": 2, "height": 3.4})
 
 
+# ---------------------------------------------------------------- 附属小建筑
+
+## 备件库 + 动力站。备件库是可进入的单层库房（storage 陈设），动力站是两层小楼，
+## 首层放发电机与铁皮柜；两座楼都把「厂区南侧缺口」切成有层次的街块而不是空地。
+func _build_annexes(s: Dictionary) -> void:
+	var store := _store_rc
+	var util := _util_rc
+	# 备件库：南门正对货车区，四面都有窗。
+	_add_module({
+		"kind": "factory_shell", "x": store.position.x, "y": store.position.y,
+		"w": store.size.x, "d": store.size.y, "height": 4.4,
+		# storage 陈设沿南北墙摆货架，只有西侧居中这一条进门通道是空的。
+		"doors": [{"side": "west", "at": 0.5, "w": 3.2, "kind": "door"}],
+		"windows": [
+			{"side": "south", "at": 0.16, "w": 1.6, "kind": "window"},
+			{"side": "south", "at": 0.84, "w": 1.6, "kind": "window"},
+			{"side": "west", "at": 0.18, "w": 1.6, "kind": "window"},
+			{"side": "west", "at": 0.82, "w": 1.6, "kind": "window"},
+			{"side": "east", "at": 0.5, "w": 1.6, "kind": "window"},
+			{"side": "north", "at": 0.5, "w": 1.6, "kind": "window"},
+		],
+	})
+	_occupy(store)
+	_add_module({"kind": "fitout", "room": "storage", "x": store.position.x,
+		"y": store.position.y, "w": store.size.x, "d": store.size.y, "height": 4.4})
+
+	# 动力站：西门朝进场大道，两层小楼；首层塞发电机/铁皮柜提供不同高度的掩体。
+	_add_module({
+		"kind": "office_shell", "x": util.position.x, "y": util.position.y,
+		"w": util.size.x, "d": util.size.y, "height": 5.4,
+		"doors": [{"side": "west", "at": 0.5, "w": 2.2, "kind": "door"}],
+		"windows": [
+			{"side": "west", "at": 0.18, "w": 1.6, "kind": "window"},
+			{"side": "north", "at": 0.5, "w": 1.6, "kind": "window"},
+			{"side": "east", "at": 0.5, "w": 1.6, "kind": "window"},
+			{"side": "south", "at": 0.5, "w": 1.6, "kind": "window"},
+		],
+	})
+	if util.size.x >= 4:
+		_add_tile("generator", util.position.x + 1, util.position.y, 0)
+		_add_tile("locker", util.position.x + 2, util.position.y, 0)
+		_add_tile("locker", util.position.x + 2, util.position.y + util.size.y - 1, 0)
+	else:
+		_add_tile("generator", util.position.x + 1, util.position.y, 0)
+	_occupy(util)
+
+
 # ---------------------------------------------------------------- 装卸货场
 
 func _build_yard(s: Dictionary) -> void:
@@ -381,6 +459,13 @@ func _build_yard(s: Dictionary) -> void:
 			[0.64, 0.80, "sandbag"], [0.88, 0.68, "oil_drum"]]:
 		_add_tile(String(extra[2]), fx.call(float(extra[0])), fz.call(float(extra[1])), 0)
 
+	# 工业物件：沿货场东缘与南缘摆铁皮柜、发电机、废冰箱，补不同高度的掩体。
+	for extra2: Array in [["locker", 0.44, 0.44, 0], ["generator", 0.82, 0.86, 0],
+			["fridge", 0.52, 0.24, 0], ["locker", 0.56, 0.34, 0],
+			["sandbag", 0.26, 0.86, 0], ["cable_spool", 0.90, 0.20, 0]]:
+		_add_tile(String(extra2[0]), fx.call(float(extra2[1])),
+			fz.call(float(extra2[2])), int(extra2[3]))
+
 	# 货场路灯：北、南、中央各一盏，按比例放，大图也不会有大片全黑。
 	_add_module({"kind": "point_lamp", "x": _yx + 1, "y": _fz + _fd - 1,
 		"street": true})
@@ -412,7 +497,8 @@ func _build_roads(s: Dictionary) -> void:
 
 	# 停车区：厂房与办公楼之间，铺人行道砖并放两辆废弃车辆。
 	var pz0 := _fz + _fd + 2
-	var px1 := mini(_ox - 2, _fx + 12)
+	# 备件库占了停车区东端，停车位只能铺到库房西墙之前。
+	var px1 := mini(_ox - 2, mini(_fx + 12, _store_rc.position.x))
 	# 停车区用混凝土：沥青瓦片是 0.17 的近黑色，和厂区混凝土一对比像个坑。
 	for gx in range(_fx + 1, maxi(_fx + 2, px1)):
 		for gz in range(pz0, mini(_rows - 5, pz0 + 9)):
@@ -436,12 +522,57 @@ func _build_roads(s: Dictionary) -> void:
 	_add_tile("rubble_pile", _fx + 4, pz0 + 6, 0)
 	_add_tile("bus_wreck", _fx + 1, pz0 + 4, 1)
 
-	# 厂区中央通道：厂房南门到办公楼西门、再到货场之间原本是一大片空地。
-	# 按缺口面积沿对角线铺掩体，图纸越大铺得越密，不会出现 40 米无掩体横穿。
+	# 厂区中央通道：新加了备件库/动力站，原先的对角线掩体不再适用。
+	# 先划出「必须留空」的路线，掩体只落在路线之外，保证每条通道都走得通。
 	var gap_x0 := _fx + 2
 	var gap_x1 := _ox - 2
 	var gap_z0 := _fz + _fd + 1
 	var gap_z1 := mini(_rows - 5, _oz + _od)
+	_lanes = []
+	var road_z := _rows - 3
+	var ecx := _cols / 2
+	# 进场大道（3 格宽）从厂房南门一路到路缘。
+	_lanes.append(Rect2i(ecx - 1, gap_z0, 3, road_z - gap_z0))
+	# 办公楼前小广场（只到动力站北墙前一排）。
+	_lanes.append(Rect2i(ecx + 2, gap_z0, _ox - ecx - 2,
+		maxi(1, _util_rc.position.y - gap_z0 - 1)))
+	# 备件库正门出去的两格宽通道。
+	_lanes.append(Rect2i(_store_rc.position.x + _store_rc.size.x / 2 - 1,
+		_store_rc.end.y, 2, 2))
+	# 南侧人行道整条留空；停车场的行车道（靠南两排）也留空。
+	_lanes.append(Rect2i(1, road_z - 1, _cols - 2, 1))
+	_lanes.append(Rect2i(_fx + 1, pz0 + 3, maxi(1, px1 - _fx - 1), 2))
+
+	# 服务角：备件库东南装卸角、动力站北墙检修角、停车位北端物料角。
+	# 三个角都贴着新建筑，掩体高度有高有低（混凝土块/铁皮柜高、沙袋/油桶低）。
+	var sc := _store_rc.end.x - 1
+	var sy := _store_rc.end.y
+	_group_open([
+		["oil_drum", sc - 1, sy, 0], ["sandbag", sc, sy, 0],
+		["tire_stack", sc, sy + 1, 0], ["crates", sc - 1, sy + 1, 0],
+		["concrete_block", sc, sy + 2, 0],
+	])
+	_group_open([
+		["generator", _util_rc.position.x, _util_rc.position.y - 1, 0],
+		["oil_drum", _util_rc.position.x + 1, _util_rc.position.y - 1, 0],
+		["barricade", _util_rc.position.x + 2, _util_rc.position.y - 1, 0],
+	])
+	# 停车位北端的铁皮柜组已移除：紧贴既有混凝土块会产生导航薄片（large 实测多 2 条短边）。
+
+	# 备件库南面与西南前区：逐格尝试的补点，撞到通道或已有物件就自动跳过。
+	for spec2: Array in [
+		[_store_rc.position.x, _store_rc.end.y, "oil_drum"],
+		[_store_rc.position.x, _store_rc.end.y + 1, "concrete_block"],
+		[_store_rc.position.x + 1, _store_rc.end.y + 1, "oil_drum"],
+		[_store_rc.position.x + 2, _store_rc.end.y + 2, "sandbag"],
+		[_store_rc.position.x + 3, _store_rc.end.y + 2, "cable_spool"],
+		[_store_rc.position.x + 2, _store_rc.end.y + 3, "barricade"],
+		[_store_rc.end.x - 2, _store_rc.end.y + 3, "tire_stack"],
+		[_store_rc.end.x - 3, _store_rc.end.y + 4, "oil_drum"],
+		# 停车场地块保持原有布置：换成沙袋/木箱会加宽碰撞体并让 large 产生导航薄片。
+	]:
+		_add_tile_open(String(spec2[2]), int(spec2[0]), int(spec2[1]), 0)
+
 	var chain: Array = [
 		["concrete_block", 0.0], ["barricade", 0.08], ["sandbag", 0.18],
 		["cable_spool", 0.27], ["oil_drum", 0.36], ["tire_stack", 0.45],
@@ -457,9 +588,9 @@ func _build_roads(s: Dictionary) -> void:
 			# 交错摆放，别排成一条直线，否则一眼看穿整条通道。
 			if int(t * 100.0) % 2 == 1:
 				gz = clampi(gz + 1, gap_z0, gap_z1)
-			_add_tile(String(item[0]), gx, gz, 0)
-		_add_tile("car_wreck", gap_x0 + 2, gap_z0 + 1, 0)
-		_add_tile("sandbag", gap_x1 - 1, gap_z1 - 1, 0)
+			_add_tile_open(String(item[0]), gx, gz, 0)
+		_add_tile_open("car_wreck", gap_x0 + 2, gap_z0 + 1, 0)
+		_add_tile_open("sandbag", gap_x1 - 1, gap_z1 - 1, 0)
 		# 再铺几组三点掩体：大图缺口接近 60×40 m，只靠一条对角线还是空。
 		# 组的位置用缺口比例，小图自动少铺，大图铺满。
 		var clusters: Array = [
@@ -471,11 +602,14 @@ func _build_roads(s: Dictionary) -> void:
 			var c: Array = clusters[ci]
 			var cx := int(round(lerpf(float(gap_x0), float(gap_x1), float(c[0]))))
 			var cz := int(round(lerpf(float(gap_z0), float(gap_z1), float(c[1]))))
-			_add_tile("concrete_block", cx, cz, 0)
-			_add_tile("sandbag", cx + 1, cz, 0)
-			_add_tile("oil_drum", cx, cz + 1, 0)
+			# 整组落位：任意一格压到路线或已占格就整组跳过，不留半截掩体。
+			var group: Array = [
+				["concrete_block", cx, cz, 0], ["sandbag", cx + 1, cz, 0],
+				["oil_drum", cx, cz + 1, 0],
+			]
 			if ci % 2 == 0:
-				_add_tile("tire_stack", cx + 1, cz + 1, 0)
+				group.append(["tire_stack", cx + 1, cz + 1, 0])
+			_group_open(group)
 
 	# 大块混凝土地面太干净，补裂纹/泥土/碎石斑块，把整片平地打散。
 	if gap_x1 > gap_x0 + 3 and gap_z1 > gap_z0 + 3:
@@ -591,6 +725,15 @@ func _build_perimeter(s: Dictionary) -> void:
 	for i in [0, 1, 2, 3]:
 		_add_tile("tire_stack", mini(_cols - 2, _fx + _fw + 5 + i), 0, 0)
 	_add_tile("billboard", _cols - 8, 1, 0)
+	# 5b) 角楼脚边放铁皮柜与发电机：高处有观察，地面也有能用的遮体。
+	for wp: Array in [["locker", 2, 2], ["generator", _cols - 4, 2],
+			["locker", 2, maxi(1, road_z0 - 6)],
+			["generator", _cols - 4, maxi(1, road_z0 - 6)]]:
+		_add_tile(String(wp[0]), int(wp[1]), int(wp[2]), 0)
+	# 办公楼外：南墙外与西门转角补两台设备，门口本身留空。
+	_add_tile("generator", _ox + _ow - 1, _oz + _od, 0)
+	_add_tile("locker", _ox + 1, _oz + _od, 0)
+
 	# 6) 四盏探照灯：两盏看东西向大路，两盏照厂房背面，夜战有锚点。
 	for spec: Array in [[1, _rows / 2], [_cols - 2, _rows / 2],
 			[1, 3], [_cols - 2, 3]]:
@@ -665,6 +808,53 @@ func _add_module(data: Dictionary) -> void:
 			"street": bool(data.get("street", false))})
 		return
 	_modules.append(data)
+
+
+## 路线格判定：落在任何一条保留通道上就不许放掩体。
+func _lane_blocked(rc: Rect2i) -> bool:
+	for lane: Rect2i in _lanes:
+		if lane.intersects(rc):
+			return true
+	return false
+
+
+func _tile_footprint(id: String, rot: int) -> Vector2i:
+	var fp := TileDefsScript.footprint(id)
+	if rot % 2 == 1:
+		fp = Vector2i(fp.y, fp.x)
+	return fp
+
+
+## 只在保留通道之外落一格瓦片（其余校验复用 _add_tile）。
+func _add_tile_open(id: String, gx: int, gy: int, rot: int) -> bool:
+	if not TileDefsScript.has_tile(id):
+		return false
+	var fp := _tile_footprint(id, rot)
+	if _lane_blocked(Rect2i(gx, gy, fp.x, fp.y)):
+		return false
+	return _add_tile(id, gx, gy, rot)
+
+
+## 整组落位：任何一格出界/占格/压到通道就整组不落。group 元素是 [id,gx,gy,rot]。
+func _group_open(group: Array) -> bool:
+	for it: Array in group:
+		var id := String(it[0])
+		if not TileDefsScript.has_tile(id):
+			return false
+		var gx := int(it[1])
+		var gy := int(it[2])
+		var fp := _tile_footprint(id, int(it[3]))
+		if gx < 0 or gy < 0 or gx + fp.x > _cols or gy + fp.y > _rows:
+			return false
+		var rc := Rect2i(gx, gy, fp.x, fp.y)
+		if _lane_blocked(rc):
+			return false
+		for o: Rect2i in _occupied:
+			if o.intersects(rc):
+				return false
+	for it: Array in group:
+		_add_tile(String(it[0]), int(it[1]), int(it[2]), int(it[3]))
+	return true
 
 
 func _add_tile(id: String, gx: int, gy: int, rot: int) -> bool:
