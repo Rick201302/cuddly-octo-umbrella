@@ -1,0 +1,50 @@
+{
+  "id": "minimal_example",
+  "name": "最小战役示例",
+  "version": "0.1.0",
+  "author": "示例作者",
+  "description": "只有一个章节、不覆盖原版内容的最小 DLC 模板。复制到自己的包目录后按需修改。",
+  "enabled": true,
+  "chapters": [
+    {
+      "id": "example_01",
+      "name": "示例章节",
+      "subtitle": "在一处小型废墟清剿敌人，然后前往撤离点。",
+      "map_id": "ruined",
+      "map_size": "small",
+      "time_mode": "day",
+      "night": false,
+      "faction": "bandit",
+      "enemy_count": 4,
+      "objectives": ["clear_area"],
+      "extraction": true,
+      "boss": false,
+      "allies": 2,
+      "reward_points": 0,
+      "reward_credits": 500,
+      "loadout": {
+        "slots": { "large1": "ar15", "sidearm": "pistol" },
+        "carrier": "carrier_light",
+        "plate_material": "composite",
+        "plate_level": 2,
+        "helmet": "helmet_steel",
+        "mask": "mask_none",
+        "headset": "headset_none",
+        "rig": "rig_light",
+        "device": "",
+        "attachments": { "ar15": { "optic": "reddot_tube" } },
+        "ammo": {
+          "large1": { "type": "ammo_556_m855", "magazines": 3, "loose": 0 },
+          "sidearm": { "type": "ammo_9mm_fmj", "magazines": 2, "loose": 0 }
+        },
+        "throwables": { "smoke": 1 },
+        "medical": { "medkit": 1, "bandage": 2 },
+        "support_carry": 0
+      },
+      "tips": [
+        { "at": 0.0, "text": "清剿区域内的敌人，然后前往撤离点。" }
+      ]
+    }
+  ],
+  "content": {}
+}
