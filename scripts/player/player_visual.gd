@@ -13,6 +13,7 @@ extends Node3D
 
 const EnemyAgentScript := preload("res://scripts/ai/enemy.gd")
 const CharacterMaterials := preload("res://scripts/ai/character_materials.gd")
+const CharacterAppearance := preload("res://scripts/ai/character_appearance.gd")
 
 ## 玩家默认体色/装备色：比敌人迷彩更偏冷灰绿，远处能和人形敌人分开。
 const PLAYER_BODY_COLOR := Color(0.22, 0.25, 0.20)
@@ -48,6 +49,8 @@ var procedural_body := false
 
 var _cfg: Dictionary = {}
 var _gear: Dictionary = {}
+## 由 CharacterAppearance.resolve(_cfg) 产出的纯数据外观描述（profile、槽位标签…）。
+var _appearance: Dictionary = {}
 var _first_person := false
 var _layers := 1
 var _cast_shadow := true
@@ -68,6 +71,10 @@ static func default_cfg() -> Dictionary:
 		"helmet_parts": [],
 		"rig_id": "",
 		"backpack": "",
+		# 可选扩展字段（旧客户端不发也能工作）：外观预设 / 结构化装备槽位标签。
+		# 目前仅数据解析 + 选择一体式/覆盖式外观，按装备换模型尚未接入。
+		"appearance_profile": "",
+		"slot_tags": [],
 	}
 
 
@@ -93,6 +100,10 @@ static func normalize_cfg(data: Dictionary) -> Dictionary:
 	out["helmet_level"] = clampi(int(out["helmet_level"]), 0, 3)
 	out["armor_parts"] = _part_list(out["armor_parts"])
 	out["helmet_parts"] = _part_list(out["helmet_parts"])
+	if not (out["appearance_profile"] is String):
+		out["appearance_profile"] = ""
+	out["appearance_profile"] = CharacterAppearance.normalize_profile(out["appearance_profile"])
+	out["slot_tags"] = CharacterAppearance.normalize_tags(out["slot_tags"])
 	return out
 
 
@@ -113,17 +124,18 @@ static func _part_list(raw: Variant) -> Array:
 ## 外观签名：只有它变了才重建视觉（15Hz 状态包不可能每包都重建）。
 static func cfg_key(cfg: Dictionary) -> String:
 	var c := normalize_cfg(cfg)
-	return "%s|%s|%s|%s|%s|%d|%d|%s|%s|%s|%s" % [
+	return "%s|%s|%s|%s|%s|%d|%d|%s|%s|%s|%s|%s" % [
 		c["team"], c["faction"], c["kind"], str(c["body_color"]), str(c["gear_color"]),
 		c["armor_level"], c["helmet_level"],
 		",".join(c["armor_parts"]), ",".join(c["helmet_parts"]),
-		c["rig_id"], c["backpack"],
+		c["rig_id"], c["backpack"], CharacterAppearance.profile_key(c),
 	]
 
 
 ## 建/重建整套外观。会清空自己原有的子节点，重复调用安全。
 func build(cfg: Dictionary) -> void:
 	_cfg = normalize_cfg(cfg)
+	_appearance = CharacterAppearance.resolve(_cfg)
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -168,80 +180,89 @@ func build(cfg: Dictionary) -> void:
 	_apply_layers()
 
 
-## 玩家装备层：头盔、胸挂、背包、插板。全部挂在骨挂点上，
-## 蹲下/侧身/摆腿时自动跟随，不再是浮在躯干旁边的方块。
+## 玩家装备层。默认的一体式外观包把盔/胸挂/背包/插板都做进了 soldier_body.glb 的
+## 蒙皮网格：这里只建同名骨挂点锚点（gear_node 契约 + 后续换装接口），不再叠旧方块；
+## 只有 appearance_profile="overlay" 时才画回旧的程序化几何（回归对比用）。
 func _build_gear() -> void:
 	if upper == null:
 		return
+	var overlay := String(_appearance.get("profile", "")) == "overlay"
 	var cloth := CharacterMaterials.gear(_cfg["gear_color"])
 	var plate := CharacterMaterials.gear(PLATE_COLOR)
 	var helmet_mat := CharacterMaterials.gear(HELMET_COLOR)
 	var helmet_parts: Array = _cfg["helmet_parts"]
 
-	# 头盔：基础盔壳 + 按部位加的面罩/侧甲/护耳。挂在 head 骨挂点下。
+	# 头盔 / 胸挂 / 背包锚点：挂在 head 或 upper 骨挂点上，跟随骨架。
 	if int(_cfg["helmet_level"]) > 0 and head != null:
 		var hroot := Node3D.new()
 		hroot.name = "GearHelmet"
+		hroot.set_meta("appearance_layer", "helmet")
 		head.add_child(hroot)
-		_dome(hroot, Vector3(0, 0.055, 0.006), 0.118, 0.17, helmet_mat)
-		if "face" in helmet_parts:
-			_box(hroot, Vector3(0, 0.012, -0.104), Vector3(0.165, 0.10, 0.035), helmet_mat)
-		if "jaw" in helmet_parts:
-			_box(hroot, Vector3(0, -0.045, -0.082), Vector3(0.14, 0.075, 0.10), helmet_mat)
-		if "low_cut" in helmet_parts:
-			for side: float in [-1.0, 1.0]:
-				_box(hroot, Vector3(side * 0.108, 0.02, 0.0),
-					Vector3(0.028, 0.13, 0.16), helmet_mat)
-		if "ears" in helmet_parts:
-			for side: float in [-1.0, 1.0]:
-				_dome(hroot, Vector3(side * 0.096, 0.03, 0.0), 0.03, 0.045,
-					helmet_mat, Vector3(0, 0, side * PI * 0.5))
+		if overlay:
+			_dome(hroot, Vector3(0, 0.055, 0.006), 0.118, 0.17, helmet_mat)
+			if "face" in helmet_parts:
+				_box(hroot, Vector3(0, 0.012, -0.104), Vector3(0.165, 0.10, 0.035), helmet_mat)
+			if "jaw" in helmet_parts:
+				_box(hroot, Vector3(0, -0.045, -0.082), Vector3(0.14, 0.075, 0.10), helmet_mat)
+			if "low_cut" in helmet_parts:
+				for side: float in [-1.0, 1.0]:
+					_box(hroot, Vector3(side * 0.108, 0.02, 0.0),
+						Vector3(0.028, 0.13, 0.16), helmet_mat)
+			if "ears" in helmet_parts:
+				for side: float in [-1.0, 1.0]:
+					_dome(hroot, Vector3(side * 0.096, 0.03, 0.0), 0.03, 0.045,
+						helmet_mat, Vector3(0, 0, side * PI * 0.5))
 		_gear["helmet"] = hroot
 
-	# 胸挂（rig）：前后面板 + 三个弹匣袋 + 肩带。rig_id 为空就是没穿胸挂。
 	if String(_cfg["rig_id"]) != "":
 		var vroot := Node3D.new()
 		vroot.name = "GearRig"
+		vroot.set_meta("appearance_layer", "rig")
 		upper.add_child(vroot)
-		_box(vroot, Vector3(0, 0.03, -0.148), Vector3(0.30, 0.28, 0.05), cloth)
-		_box(vroot, Vector3(0, 0.03, 0.148), Vector3(0.30, 0.28, 0.05), cloth)
-		for i in 3:
-			_box(vroot, Vector3(-0.09 + 0.09 * float(i), -0.05, -0.178),
-				Vector3(0.07, 0.10, 0.045), cloth)
-		_box(vroot, Vector3(0, 0.16, -0.150), Vector3(0.20, 0.04, 0.05), cloth)
+		if overlay:
+			_box(vroot, Vector3(0, 0.03, -0.148), Vector3(0.30, 0.28, 0.05), cloth)
+			_box(vroot, Vector3(0, 0.03, 0.148), Vector3(0.30, 0.28, 0.05), cloth)
+			for i in 3:
+				_box(vroot, Vector3(-0.09 + 0.09 * float(i), -0.05, -0.178),
+					Vector3(0.07, 0.10, 0.045), cloth)
+			_box(vroot, Vector3(0, 0.16, -0.150), Vector3(0.20, 0.04, 0.05), cloth)
 		_gear["rig"] = vroot
 
-	# 背包：挂在背上，后面再叠一块顶包，剪影分得开。
 	if String(_cfg["backpack"]) != "" and upper != null:
 		var broot := Node3D.new()
 		broot.name = "GearBackpack"
+		broot.set_meta("appearance_layer", "backpack")
 		upper.add_child(broot)
-		_box(broot, Vector3(0, 0.02, 0.195), Vector3(0.24, 0.28, 0.11),
-			CharacterMaterials.gear(BAG_COLOR))
-		_box(broot, Vector3(0, 0.175, 0.185), Vector3(0.19, 0.06, 0.10),
-			CharacterMaterials.gear(BAG_COLOR))
+		if overlay:
+			_box(broot, Vector3(0, 0.02, 0.195), Vector3(0.24, 0.28, 0.11),
+				CharacterMaterials.gear(BAG_COLOR))
+			_box(broot, Vector3(0, 0.175, 0.185), Vector3(0.19, 0.06, 0.10),
+				CharacterMaterials.gear(BAG_COLOR))
 		_gear["backpack"] = broot
 
-	# 插板：胸/背/肩直接挂上半身；大腿/膝挂腿骨。
+	# 插板：胸/背/肩直接挂上半身；大腿/膝挂腿骨（挂点始终建，几何只在 overlay 模式画）。
 	var armor_parts: Array = _cfg["armor_parts"]
 	var plated := false
 	if "chest" in armor_parts:
-		_box(upper, Vector3(0, 0.02, -0.170), Vector3(0.28, 0.26, 0.03), plate)
+		if overlay:
+			_box(upper, Vector3(0, 0.02, -0.170), Vector3(0.28, 0.26, 0.03), plate)
 		plated = true
 	if "back" in armor_parts:
-		_box(upper, Vector3(0, 0.02, 0.170), Vector3(0.28, 0.26, 0.03), plate)
+		if overlay:
+			_box(upper, Vector3(0, 0.02, 0.170), Vector3(0.28, 0.26, 0.03), plate)
 		plated = true
 	if "shoulders" in armor_parts:
-		for side: float in [-1.0, 1.0]:
-			_dome(upper, Vector3(side * 0.19, 0.205, 0.0), 0.09, 0.08, plate)
+		if overlay:
+			for side: float in [-1.0, 1.0]:
+				_dome(upper, Vector3(side * 0.19, 0.205, 0.0), 0.09, 0.08, plate)
 		plated = true
 	if plated:
 		_gear["plates"] = upper
 	if "thighs" in armor_parts or "knees" in armor_parts:
-		_build_leg_gear(armor_parts, plate)
+		_build_leg_gear(armor_parts, plate, overlay)
 
 
-func _build_leg_gear(armor_parts: Array, plate: Material) -> void:
+func _build_leg_gear(armor_parts: Array, plate: Material, overlay := false) -> void:
 	if rig == null or skeleton == null:
 		return
 	for entry: Array in [["thigh_l", "shin_l", -0.135], ["thigh_r", "shin_r", 0.135]]:
@@ -252,13 +273,13 @@ func _build_leg_gear(armor_parts: Array, plate: Material) -> void:
 		thigh.position = Vector3(x, 0.95, 0.0)
 		add_child(thigh)
 		rig.attach(thigh_bone, thigh)
-		if "thighs" in armor_parts:
+		if overlay and "thighs" in armor_parts:
 			_box(thigh, Vector3(0, -0.22, 0.0), Vector3(0.17, 0.26, 0.17), plate)
 		var knee := Node3D.new()
 		knee.position = Vector3(x, 0.50, 0.0)
 		add_child(knee)
 		rig.attach(shin_bone, knee)
-		if "knees" in armor_parts:
+		if overlay and "knees" in armor_parts:
 			_dome(knee, Vector3(0, 0.0, -0.055), 0.075, 0.06, plate,
 				Vector3(-PI * 0.5, 0.0, 0.0))
 
@@ -404,3 +425,8 @@ func cfg() -> Dictionary:
 
 func gear_node(tag: String) -> Node3D:
 	return _gear.get(tag, null) as Node3D
+
+
+## 当前解析出的外观描述（CharacterAppearance.resolve 的返回值）。
+func appearance() -> Dictionary:
+	return _appearance
