@@ -20,7 +20,9 @@ func _init() -> void:
 	_tile_kit = TileKitScript.new()
 
 
-## 在 origin 处整栋构建。返回 {"cover": [...], "building": {...}}。
+## 在 origin 处整栋构建。返回 {"cover": [...], "cover_blocks": [...], "building": {...}}。
+## cover 与 cover_blocks 一一对应：前者是墙外 1 米的 AI 站位，后者是它
+## 依托的墙面中点；两者都随整栋旋转。building.size 是世界轴对齐的外包尺寸。
 func build(parent: Node3D, layout: Dictionary, origin: Vector3, rot_y: float) -> Dictionary:
 	var pivot := Node3D.new()
 	pivot.name = "Building"
@@ -37,7 +39,7 @@ func build(parent: Node3D, layout: Dictionary, origin: Vector3, rot_y: float) ->
 		_build_part(pivot, p)
 		_expand_bounds(bounds, p)
 
-	var size := Vector2(
+	var local_size := Vector2(
 		maxf(0.5, float(bounds.max_x) - float(bounds.min_x)),
 		maxf(0.5, float(bounds.max_z) - float(bounds.min_z)))
 	var stair_pts := _stair_ends(parts, origin, rot_y)
@@ -45,20 +47,35 @@ func build(parent: Node3D, layout: Dictionary, origin: Vector3, rot_y: float) ->
 		(float(bounds.min_x) + float(bounds.max_x)) * 0.5, 0.0,
 		(float(bounds.min_z) + float(bounds.max_z)) * 0.5)
 	var center := origin + center_local.rotated(Vector3.UP, rot_y)
-	var hx := size.x * 0.5 + 1.0
-	var hz := size.y * 0.5 + 1.0
-	var cover: Array = [
-		center + Vector3(hx, 0, 0), center - Vector3(hx, 0, 0),
-		center + Vector3(0, 0, hz), center - Vector3(0, 0, hz),
+	var axis_x := Vector3(1, 0, 0).rotated(Vector3.UP, rot_y)
+	var axis_z := Vector3(0, 0, 1).rotated(Vector3.UP, rot_y)
+	# 不能把局部半宽直接加减到世界 center 上：整栋旋转 90° 后局部 X
+	# 指向世界 Z，原来的东/西站位会跑到长边外侧，甚至算进旋转后错误的墙面。
+	var half_x := local_size.x * 0.5
+	var half_z := local_size.y * 0.5
+	var faces: Array = [
+		center + axis_x * half_x, center - axis_x * half_x,
+		center + axis_z * half_z, center - axis_z * half_z,
 	]
+	var cover: Array = []
+	for face: Vector3 in faces:
+		cover.append(face + (face - center).normalized())
+	# 其他朝向（编辑器/测试允许任意 rot_y）下给真实世界外包尺寸，等同
+	# tile_kit.building_meta 对 90° 换长短边的约定，不把局部尺寸谎报给 AI。
+	var size := Vector2(
+		absf(axis_x.x) * local_size.x + absf(axis_z.x) * local_size.y,
+		absf(axis_x.z) * local_size.x + absf(axis_z.z) * local_size.y)
 	return {
 		"node": pivot,
 		"cover": cover,
+		"cover_blocks": faces,
 		"building": {
 			"center": center,
 			"size": size,
 			"floors": maxi(1, int(ceil(float(bounds.max_y) / 3.5))),
-			"height": float(bounds.max_y) + 0.2,
+			# 楼板/屋面板的 0.2 米厚度已在各构件的边界里；旧实现再加 0.2
+			# 会把 3.2 米高的楼谎报成 3.4，影响 AI 的登顶判定。
+			"height": float(bounds.max_y),
 			"kind": "custom_building",
 			"rot": rot_y,
 			"stair": stair_pts[0],
