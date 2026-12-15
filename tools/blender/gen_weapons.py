@@ -44,20 +44,22 @@ os.makedirs(OUT_DIR, exist_ok=True)
 
 # ================================================================ 材质
 _MATS = {}
+# 分件材质只按名称参与运行时替换；这里的 PBR 数值服务于 Blender 预览/离线渲染。
+# 让钢、发黑件、聚合物与橡胶在明度、反光宽度上拉开层次，避免整枪读成一块灰。
 _MAT_COLORS = {
-    "steel": ((0.19, 0.194, 0.20), 0.6, 0.45),
-    "steel_dark": ((0.10, 0.10, 0.105), 0.6, 0.5),
-    "polymer": ((0.17, 0.173, 0.18), 0.0, 0.55),
-    "rubber": ((0.065, 0.065, 0.068), 0.0, 0.95),
-    "brass": ((0.72, 0.55, 0.24), 1.0, 0.25),
-    "port": ((0.02, 0.02, 0.022), 0.1, 0.8),
-    "wood": ((0.30, 0.17, 0.08), 0.0, 0.55),
-    "carbon": ((0.07, 0.07, 0.075), 0.3, 0.35),
-    "accent": ((0.35, 0.33, 0.30), 0.8, 0.3),
+    "steel": ((0.30, 0.315, 0.335), 0.82, 0.30),
+    "steel_dark": ((0.075, 0.078, 0.088), 0.80, 0.36),
+    "polymer": ((0.105, 0.11, 0.12), 0.0, 0.58),
+    "rubber": ((0.045, 0.045, 0.048), 0.0, 0.90),
+    "brass": ((0.76, 0.56, 0.22), 1.0, 0.22),
+    "port": ((0.008, 0.008, 0.011), 0.15, 0.78),
+    "wood": ((0.36, 0.18, 0.075), 0.0, 0.48),
+    "carbon": ((0.050, 0.052, 0.062), 0.18, 0.32),
+    "accent": ((0.66, 0.52, 0.30), 0.88, 0.24),
     "od_green": ((0.255, 0.286, 0.170), 0.18, 0.52),
-    "skin_dawn": ((0.55, 0.24, 0.10), 0.6, 0.4),
+    "skin_dawn": ((0.58, 0.255, 0.10), 0.65, 0.36),
     "skin_hunter": ((0.10, 0.13, 0.07), 0.1, 0.58),
-    "skin_crow": ((0.016, 0.018, 0.024), 0.72, 0.28),
+    "skin_crow": ((0.040, 0.044, 0.056), 0.72, 0.28),
     "ice": ((0.62, 0.78, 0.86), 0.95, 0.20),
 }
 
@@ -425,9 +427,15 @@ def add_rail(part, z0, z1, y, mat="steel"):
     if count <= 0:
         return
     start = z_lo + (length - step * (count - 1)) * 0.5
+    # 导轨齿：八点倒角梯形截面沿 z 拉伸。齿顶/齿宽/齿距与旧方块一致（顶面仍是
+    # y+0.0072，锚点不动），两条斜肩在灯下能反光，侧面不再是等宽黑方块；
+    # 单齿 28 三角面（旧倒角方块 44），省下的预算可用于倒角和表面层次。
+    tooth_prof = [(-0.0106, 0.0046), (-0.0100, 0.0052), (-0.0094, 0.0064),
+                  (-0.0082, 0.0072), (0.0082, 0.0072), (0.0094, 0.0064),
+                  (0.0100, 0.0052), (0.0106, 0.0046)]
     for i in range(count):
-        part.add(box((0.0, y + 0.0059, start + step * i), (0.0212, 0.0026, 0.0055),
-                     bevel=0.0004, segs=1), mat)
+        part.add(prism([(x, y + dy) for (x, dy) in tooth_prof], 0.0055, axis="z",
+                       at=start + step * i, bevel=0.0), mat)
 
 
 def add_screw(part, pos, axis="x", r=0.0028, h=0.002, mat="steel_dark"):
@@ -438,15 +446,65 @@ def add_pin(part, pos, axis="x", r=0.0035, h=0.052, mat="steel_dark"):
     part.add(cyl(pos, r, h, axis=axis, segs=12, bevel=0.0005), mat)
 
 
+def _trigger_guard_bow(front_z, rear_z, top_y, bottom_y, thick=0.0058, bend=0.016):
+    """扳机护圈的侧视轮廓 (z, y)：前端竖边接机匣，前下角/后端圆滑过渡。
+
+    旧做法是两根方棒直角拼接，近景像两根木条；这里改成一条连续的 C 形弓：
+    外轮廓从前端上缘向下，绕过前下方圆角，沿底边走到后端半圆头，再沿内轮廓
+    回到前端内壁。两端仍压在原 front_z..rear_z 范围内，顶端不高于 top_y。
+    """
+    h = thick * 0.5
+    r = max(0.007, min(bend, (rear_z - front_z) * 0.22, (bottom_y - top_y) * 0.55))
+    pts = [(front_z - h, top_y), (front_z - h, bottom_y + r)]
+    # 前下角外圆弧：圆心 (front_z+r, bottom_y+r)，半径 r+h，从 180° 扫到 270°。
+    for i in range(1, 7):
+        a = math.radians(180.0 + 90.0 * i / 6.0)
+        pts.append((front_z + r + (r + h) * math.cos(a),
+                    bottom_y + r + (r + h) * math.sin(a)))
+    # 后端半圆头，圆心 (rear_z+0.0035-h, bottom_y)，从 -90° 经 0° 到 +90°。
+    tip_c = rear_z + 0.0035 - h
+    for i in range(7):
+        a = math.radians(-90.0 + 180.0 * i / 6.0)
+        pts.append((tip_c + h * math.cos(a), bottom_y + h * math.sin(a)))
+    pts.append((front_z + r, bottom_y + h))
+    # 前下角内圆弧：半径 r-h，从 270° 回到 180°。
+    for i in range(1, 7):
+        a = math.radians(270.0 - 90.0 * i / 6.0)
+        pts.append((front_z + r + (r - h) * math.cos(a),
+                    bottom_y + r + (r - h) * math.sin(a)))
+    pts.append((front_z + h, top_y))
+    return pts
+
+
+def _trigger_blade(front_z, bottom_y):
+    """弧形扳机片侧视轮廓：上端厚、下端收窄并略向前弯，带轻微双曲收腰。"""
+    # (离 bottom_y 的高度, 离 front_z 的中心 z, 半厚度)
+    stations = [(0.0045, 0.0205, 0.0018),
+                (0.0075, 0.0218, 0.0024),
+                (0.0130, 0.0238, 0.0029),
+                (0.0190, 0.0256, 0.0032),
+                (0.0250, 0.0274, 0.0034),
+                (0.0310, 0.0293, 0.0034),
+                (0.0360, 0.0308, 0.0033),
+                (0.0405, 0.0318, 0.0029)]
+    pts = [(front_z + zc + ht, bottom_y + dy) for (dy, zc, ht) in stations]
+    pts += [(front_z + zc - ht, bottom_y + dy) for (dy, zc, ht) in reversed(stations)]
+    return pts
+
+
 def add_trigger_group(part, front_z, rear_z, top_y, bottom_y, mat="steel"):
-    """扳机护圈 + 扳机片。"""
-    mid_z = (front_z + rear_z) * 0.5
-    part.add(box((0.0, bottom_y, mid_z), (0.0085, 0.0055, rear_z - front_z + 0.006),
-                 bevel=0.0012), mat)
-    part.add(box((0.0, (top_y + bottom_y) * 0.5, front_z),
-                 (0.0090, top_y - bottom_y, 0.006), bevel=0.0012), mat)
-    part.add(box((0.0, bottom_y + 0.022, front_z + 0.026), (0.0062, 0.036, 0.0075),
-                 bevel=0.0012, rot=(12.0, 0.0, 0.0)), "steel_dark")
+    """圆角弓形扳机护圈 + 弧形扳机片（侧视轮廓沿 x 拉伸后倒角）。
+
+    外廓/内廓共 26 点组成单件凹多边形，不再用方条直角拼接；护圈下探量与
+    旧版一致（bottom_y 仍是最低点中心线），扳机顶点不越过 top_y。
+    """
+    # 凹多边形整件倒角在 Blender 5.3 会在内拐点吐出重合顶点的零面积三角面；
+    # 轮廓本身已是外/内双圆弧，保持平整的两个侧面即可（bevel=0）。
+    guard = prism(_trigger_guard_bow(front_z, rear_z, top_y, bottom_y), 0.0090,
+                  axis="x", bevel=0.0)
+    part.add(guard, mat)
+    part.add(prism(_trigger_blade(front_z, bottom_y), 0.0064, axis="x",
+                   bevel=0.00065, segs=1), "steel_dark")
 
 
 def add_pistol_grip(part, pos, size, angle, mat="polymer", reach=0.0, grooves=3,
@@ -478,13 +536,19 @@ def add_pistol_grip(part, pos, size, angle, mat="polymer", reach=0.0, grooves=3,
     bm = box((0.0, 0.0, 0.0), (w + 0.004, 0.007, d + 0.005), bevel=0.0015)
     place(bm, rot=(-angle, 0.0, 0.0), move=tuple(base))
     part.add(bm, cap_mat)
-    # 侧面防滑纹
+    # 侧面防滑纹：先铺一层随握把倾斜的橡胶包胶背板，再在背板上做凸起横筋。
+    # 旧版只有几条悬空的细横条；现在是「橡胶嵌片 + 立体防滑肋」两层结构，
+    # 侧面轮廓只向外增厚约 1.1mm，不改变握持长度/后倾角。
     for s in (-1.0, 1.0):
+        panel = box((s * (w * 0.5 + 0.00035), 0.0, 0.0),
+                    (0.0015, h * 0.62, d * 0.68), bevel=0.0011, segs=2)
+        place(panel, rot=(-angle, 0.0, 0.0), move=tuple(pos))
+        part.add(panel, "rubber")
         for i in range(grooves + 2):
             t = -0.30 + 0.60 * i / (grooves + 1)
             p = Vector(pos) + axis * (h * t)
-            bm = box((s * (w * 0.5 + 0.0002), 0.0, 0.0), (0.0016, 0.0035, d * 0.72),
-                     bevel=0.0005)
+            bm = box((s * (w * 0.5 + 0.00125), 0.0, 0.0), (0.0016, 0.0032, d * 0.56),
+                     bevel=0.0006, segs=1)
             place(bm, rot=(-angle, 0.0, 0.0), move=tuple(p))
             part.add(bm, "rubber")
 
@@ -1329,6 +1393,32 @@ GODOT_TO_BLENDER = Matrix(((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, -1.0, 0.0),
                            (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)))
 
 
+_ACCESSORY_PREFIXES = ("Mag_", "Muzzle_", "Stock_", "Grip_")
+
+
+def _simplify_accessories_for_budget(angle):
+    """导出超预算时，仅对可替换配件做角度限定的平面融并，不动 Base 轮廓。"""
+    changed = 0
+    for ob in [o for o in bpy.context.scene.objects
+               if o.type == "MESH" and o.name != "Base" and o.name.startswith(_ACCESSORY_PREFIXES)]:
+        bpy.ops.object.select_all(action="DESELECT")
+        ob.select_set(True)
+        bpy.context.view_layer.objects.active = ob
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.mesh.dissolve_limited(angle_limit=math.radians(angle), use_dissolve_boundaries=False,
+                                      delimit={"SHARP", "MATERIAL"})
+        bpy.ops.mesh.quads_convert_to_tris(quad_method="BEAUTY", ngon_method="BEAUTY")
+        bpy.ops.object.mode_set(mode="OBJECT")
+        changed += 1
+    return changed
+
+
+def _scene_triangle_total():
+    return sum(sum(max(0, len(poly.vertices) - 2) for poly in o.data.polygons)
+               for o in bpy.context.scene.objects if o.type == "MESH")
+
+
 def export_parts(tag, parts, anchors, path):
     total = 0
     for p in parts:
@@ -1344,7 +1434,37 @@ def export_parts(tag, parts, anchors, path):
         a.obj.location = GODOT_TO_BLENDER @ a.pos
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_yup=True,
                               export_apply=True, export_materials="EXPORT")
-    print("EXPORTED %s -> %s (tris=%d, parts=%d)" % (tag, path, total, len(parts)))
+    # ---- 导出后收尾（gen_all 重建也会自动执行，不改节点/材质/锚点契约）----
+    # 少数旧基元或凹轮廓倒角三角化后会产生重合顶点的零面积面；先用纯 Python
+    # 索引清理，避免为几片坏面让所有健康网格都经历 Blender 往返。
+    tools_dir = os.path.join(PROJ_DIR, "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import clean_glb_indices as _clean
+    import check_glb as _glbcheck
+    removed, _before, _after, _changes = _clean.clean_glb(path, apply=True)
+    if removed:
+        print("CLEANED %s removed_degenerate_tris=%d" % (tag, removed))
+    report = _glbcheck.analyze_glb(path, kind="weapon")
+    # 只有清理后仍超过 30000 面的枪才做第二轮：只融并非 Base 配件（12° 起，
+    # 必要时追加 4°），写完再清一次末次导出残留的退化面。
+    if report.metrics["tris"] > 30000:
+        notes = []
+        for angle in (12.0, 4.0, 4.0):
+            n = _simplify_accessories_for_budget(angle)
+            now = _scene_triangle_total()
+            notes.append("dissolve %.1f x%d -> %d" % (angle, n, now))
+            if now <= 29800:
+                break
+        tmp = path + ".opt.tmp.glb"
+        bpy.ops.export_scene.gltf(filepath=tmp, export_format="GLB", export_yup=True,
+                                  export_apply=True, export_materials="EXPORT")
+        os.replace(tmp, path)
+        removed2, _before, _after, _changes = _clean.clean_glb(path, apply=True)
+        report = _glbcheck.analyze_glb(path, kind="weapon")
+        print("OPTIMIZED %s raw=%d final=%d removed=%d | %s" % (
+            tag, report.metrics["tris"] + removed2, report.metrics["tris"], removed2, "; ".join(notes)))
+    print("EXPORTED %s -> %s (tris=%d, parts=%d)" % (tag, path, report.metrics["tris"], len(parts)))
 
 
 def export_weapon(wid):
