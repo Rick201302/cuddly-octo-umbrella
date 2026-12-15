@@ -3,6 +3,8 @@
 用法：
     blender.exe --background --python tools/blender/gen_weapons.py
     blender.exe --background --python tools/blender/gen_weapons.py -- ar15 akm
+    blender.exe --background --python tools/blender/gen_all.py   # 导出全部枪族
+    注：直接运行本脚本只导出本文件的试点 BUILDERS；完整 38 把由 gen_all.py 注册。
 
 输出：assets/weapons/<id>.glb
 
@@ -19,8 +21,10 @@
     Anchor_Muzzle / Anchor_GripRear / Anchor_GripFront / Anchor_Optic   空物体
     MuzzleTip_<配件id>        该枪口装置的出弹口位置（枪口标记按它摆）
 
-材质只按名字区分（steel / steel_dark / polymer / rubber / brass / port / wood / carbon /
-accent / glass），颜色与细节贴图由 Godot 侧按名字统一覆盖。
+材质只按名字区分，运行白名单为：steel / steel_dark / polymer / rubber / brass /
+port / wood / carbon / accent / od_green / skin_dawn / skin_hunter / skin_crow /
+skin_blood / ice。颜色与细节贴图由 Godot 侧按名字统一覆盖；新增材质要同步
+weapon_glb.gd 与 tools/check_glb.py。
 """
 
 import math

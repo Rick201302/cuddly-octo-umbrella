@@ -24,5 +24,9 @@ dev/pvis_dbg2.gd.uid
 # 音频原始素材（成品已放在 audio/ 根目录）
 audio/raw/
 
+# 模型优化期间的本地备份与 Blender 中间工作目录（不随仓库分发）
+tools/blender/_backup_models_*/
+tools/blender/_work/
+
 # Windows 保留名文件，git 无法索引
 nul

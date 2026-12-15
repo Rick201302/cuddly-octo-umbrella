@@ -1,4 +1,4 @@
-"""生涯基地房间：用 Blender 生成整套室内视觉模型（glb）。
+r"""生涯基地房间：用 Blender 生成整套室内视觉模型（glb）。
 
 用法：
     "D:\software\Blender 5.3\blender.exe" --background --python tools/blender/gen_base_room.py
@@ -23,6 +23,70 @@ PI = math.pi
 HALF = PI * 0.5
 
 MATS = {}
+# ---------------------------------------------------------------- 共享调色板
+# 建模代码原来给每件小物体单独定义材质颜色（139 个名字），join 只能按材质名合并，
+# 结果导出 138 个节点/图元/材质。这里把它们归并为 16 个非自发光 + 8 个自发光材质，
+# 颜色取同类物体的代表值；后续新增 mat() 名字必须在这里显式归类，避免材质数量失控。
+MATERIAL_TO_PALETTE = {}
+PALETTE_GROUPS = {
+    "concrete_dark": ("floor_base", "floor_b", "ceiling",),
+    "concrete_panel": ("floor_a", "floor_c", "wall_a", "wall_b", "wall_c", "pegboard",),
+    "steel_dark": ("steel_dark", "desk_steel", "lamp_arm", "chair_steel", "gun_steel", "bench_tool", "monitor_shell", "pc_tower", "pc_top", "drawer_face", "bench_steel", "door_steel", "armory_body", "raven_plate",),
+    "steel_galv": ("steel_galv", "coffee_steel", "tool_steel", "med_tray", "bench_top", "bench_peg", "bench_tray", "monitor_plate", "whiteboard_tray", "door_steel2",),
+    "metal_gunmetal": ("lamp_shade", "grille", "panel_face", "lamp_cone", "armory_edge", "rack_frame", "hook", "bin", "bin_rim", "ext_bracket", "clock_rim", "poster_frame",),
+    "polymer_black": ("rubber", "mouse", "keyboard", "headset", "cable", "gun_poly", "monitor_vent", "toolbox_handle", "ext_hose", "bag_black", "map_ink", "board_ink",),
+    "wood_dark": ("desk_wood", "coffee_wood", "cabinet_door", "crate_wood", "crate_edge", "cable_spool", "rack_deck",),
+    "fabric_olive": ("radio", "radio_face", "helmet", "vest", "helmet2", "duffel", "duffel_strap", "duffel_handle", "hanging_vest", "hanging_helmet", "ammo_can", "ammo_lid", "poster_a",),
+    "paint_white": ("med_edge", "med_white", "med_plate", "coffee_white", "clock_face", "poster_ink", "firstaid_white", "menu_chalk", "whiteboard",),
+    "paper_beige": ("breaker", "mug", "paper", "tape", "keypad_key", "map_paper", "med_body", "med_iv", "med_bottle",),
+    "sand_khaki": ("med_khaki", "cardboard", "poster_b", "crate_stencil", "sandbag",),
+    "glass_teal": ("med_glass", "glass_clear", "bench_vice", "gas_bottle", "armory_plate",),
+    "red_oxide": ("med_red", "map_mark", "board_mark", "extinguisher", "firstaid_red", "toolbox", "oil_drum", "drum_rib", "bench_case",),
+    "amber_brass": ("paint_yellow", "brass",),
+    "utility_dark": ("seam", "desk_edge", "mousepad", "coffee_side", "coffee_body", "bench_cable", "menu_slate", "rug", "rug_edge", "chair_fabric", "chair_fabric2",),
+    "glass_black": ("screen_glass", "coffee_black", "pen", "antenna",),
+    "emit_light_panel": ("light_panel",),
+    "emit_bulb_warm": ("bulb_warm",),
+    "emit_desk_lamp": ("desk_lamp_glow",),
+    "emit_pc_led": ("pc_led",),
+    "emit_armory_led": ("armory_led",),
+    "emit_med_led": ("med_led",),
+    "emit_raven_led": ("raven_led",),
+    "emit_exit_green": ("exit_green",),
+}
+for _palette, _names in PALETTE_GROUPS.items():
+    for _name in _names:
+        assert _name not in MATERIAL_TO_PALETTE, "材质重复归类: " + _name
+        MATERIAL_TO_PALETTE[_name] = _palette
+
+# 调色板: (基础色, metal, rough, 自发光色, 发光强度)
+PALETTE_STYLES = {
+    "concrete_dark": ([0.205,0.205,0.21], 0, 0.95, None, 0),
+    "concrete_panel": ([0.295,0.294,0.292], 0, 0.9, None, 0),
+    "steel_dark": ([0.085,0.09,0.1], 0.85, 0.4, None, 0),
+    "steel_galv": ([0.39,0.41,0.43], 0.9, 0.35, None, 0),
+    "metal_gunmetal": ([0.16,0.17,0.17], 0.68, 0.46, None, 0),
+    "polymer_black": ([0.06,0.062,0.07], 0.03, 0.72, None, 0),
+    "wood_dark": ([0.23,0.165,0.105], 0, 0.75, None, 0),
+    "fabric_olive": ([0.2,0.22,0.18], 0.05, 0.88, None, 0),
+    "paint_white": ([0.79,0.8,0.77], 0.03, 0.4, None, 0),
+    "paper_beige": ([0.57,0.57,0.55], 0.1, 0.5, None, 0),
+    "sand_khaki": ([0.42,0.36,0.25], 0, 0.88, None, 0),
+    "glass_teal": ([0.27,0.35,0.32], 0.25, 0.25, None, 0),
+    "red_oxide": ([0.47,0.105,0.09], 0.3, 0.48, None, 0),
+    "amber_brass": ([0.59,0.46,0.12], 0.25, 0.38, None, 0),
+    "utility_dark": ([0.105,0.1,0.085], 0, 0.88, None, 0),
+    "glass_black": ([0.02,0.025,0.03], 0.3, 0.1, None, 0),
+    "emit_light_panel": ([0.92,0.95,1], 0, 0.4, [0.9,0.95,1], 6),
+    "emit_bulb_warm": ([1,0.86,0.62], 0, 0.4, [1,0.8,0.52], 8),
+    "emit_desk_lamp": ([1,0.9,0.7], 0, 0.4, [1,0.82,0.55], 5),
+    "emit_pc_led": ([0.3,1,0.45], 0, 0.3, [0.3,1,0.45], 6),
+    "emit_armory_led": ([0.25,1,0.4], 0, 0.4, [0.25,1,0.4], 5),
+    "emit_med_led": ([0.85,0.92,1], 0, 0.4, [0.85,0.92,1], 4.5),
+    "emit_raven_led": ([0.3,0.8,1], 0, 0.4, [0.3,0.8,1], 4),
+    "emit_exit_green": ([0.35,1,0.45], 0, 0.4, [0.35,1,0.45], 5),
+}
+PALETTE_MATERIALS = {}
 
 
 def g2b(v):
@@ -34,17 +98,28 @@ def g2b_size(s):
 
 
 def mat(name, color, metal=0.0, rough=0.8, emit=None, strength=0.0):
+    """返回共享调色板里的材质；color/metal/rough/emit 仅为历史调用保留，不再逐个建材质。"""
     if name in MATS:
         return MATS[name]
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    b = m.node_tree.nodes.get("Principled BSDF")
-    b.inputs["Base Color"].default_value = (color[0], color[1], color[2], 1.0)
-    b.inputs["Metallic"].default_value = metal
-    b.inputs["Roughness"].default_value = rough
-    if emit is not None:
-        b.inputs["Emission Color"].default_value = (emit[0], emit[1], emit[2], 1.0)
-        b.inputs["Emission Strength"].default_value = strength
+    palette = MATERIAL_TO_PALETTE.get(name)
+    if palette is None:
+        raise KeyError("材质 %r 未归类到调色板，请在 PALETTE_GROUPS 中显式分配" % (name,))
+    m = PALETTE_MATERIALS.get(palette)
+    if m is None:
+        pcolor, pmetal, prough, pemit, pstrength = PALETTE_STYLES[palette]
+        m = bpy.data.materials.new(palette)
+        m.use_nodes = True
+        b = m.node_tree.nodes.get("Principled BSDF")
+        b.inputs["Base Color"].default_value = (pcolor[0], pcolor[1], pcolor[2], 1.0)
+        b.inputs["Metallic"].default_value = pmetal
+        b.inputs["Roughness"].default_value = prough
+        if pemit is not None:
+            b.inputs["Emission Color"].default_value = (pemit[0], pemit[1], pemit[2], 1.0)
+            b.inputs["Emission Strength"].default_value = pstrength
+        m.diffuse_color = (pcolor[0], pcolor[1], pcolor[2], 1.0)
+        m.metallic = pmetal
+        m.roughness = prough
+        PALETTE_MATERIALS[palette] = m
     MATS[name] = m
     return m
 
@@ -97,6 +172,7 @@ def torus(major, minor, loc, material, rot=(0.0, 0.0, 0.0), name=""):
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     MATS.clear()
+    PALETTE_MATERIALS.clear()
 
 
 # ---------------------------------------------------------------- 房间外壳
