@@ -25,6 +25,8 @@ const COUNTER_FIRE_DURATION := 3.0
 const COUNTER_FIRE_COOLDOWN := 1.5
 ## 成对跃进的轮换周期：一对两人里同一时刻只放一个人移动，另一个架枪掩护。
 const ADVANCE_PAIR_SWAP := 2.5
+## 成对跃进的超时回退：mover 超过 6 秒还没到位就强制换人，避免卡死在寻路上。
+const ADVANCE_PAIR_TIMEOUT := 6.0
 ## 包夹方向锁定时间：期间只跟玩家位置平移，不重新按玩家朝向取侧后。
 const FLANK_DIR_LOCK := 10.0
 
@@ -77,12 +79,22 @@ var _order_generation := 0
 # 压制射击打点：SUPPRESS 队员每次开火刷新，ADVANCE 据此选择跃进时机。
 var suppress_time := -1000.0
 
+# 队友枪声事件：最近一次有人开枪的位置/时间/射手。限流 0.5 秒，
+# 供听不见玩家枪声的队友循声调查——不直接 report_contact，避免全图瞬间报点。
+var shot_pos := Vector3.ZERO
+var shot_time := -1000.0
+var shot_shooter_id := -1
+const SHOT_EVENT_THROTTLE := 0.5
+
 # 最近一次有队员被玩家火力压制的时刻；指挥官据此临时收缩包抄。
 var _suppress_report_time := -1000.0
 ## 上一次派人反压制的时间，用来节流（被压制是每发子弹都会触发的）。
 var _counter_fire_time := -1000.0
 ## ADVANCE 成对跃进的配对表：[[甲,乙], [丙,丁], ...]。
 var _advance_pairs: Array = []
+## 每对当前 mover 与开始时间：{pair_index: {"mover_id": int, "start": float}}。
+## 到位互斥 + 超时回退，不再按全局时钟盲轮。
+var _pair_mover_state: Dictionary = {}
 ## 每名包夹手锁定的包夹方向（enemy → {forward, time}）。
 var _flank_dir_cache := {}
 
@@ -181,10 +193,13 @@ func respawn() -> void:
 	shared_time = -1000.0
 	order_time = -1000.0
 	suppress_time = -1000.0
+	shot_time = -1000.0
+	shot_shooter_id = -1
 	_suppress_report_time = -1000.0
 	grenade_flush_time = -1000.0
 	death_time = -1000.0
 	_orders.clear()
+	_pair_mover_state.clear()
 	# 旧小队的 EnemyAgent 已 queue_free，战术名单/掩护目标必须一起清空，
 	# 否则新小队会拿到指向已释放节点的引用。
 	grenade_support = null
@@ -1614,6 +1629,25 @@ func note_suppression_fire() -> void:
 	suppress_time = Time.get_ticks_msec() / 1000.0
 
 
+## 队友开枪时广播枪声事件（限流 0.5 秒）。只记位置不记精确瞄准，
+## 接收方按听觉半径与 jitter 自行判断，指挥链断开后事件自然过期。
+func note_shot(shooter, pos: Vector3) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	if now - shot_time < SHOT_EVENT_THROTTLE:
+		return
+	shot_pos = pos
+	shot_time = now
+	shot_shooter_id = shooter.get_instance_id() if shooter != null else -1
+
+
+## 最近枪声事件；超过 seconds 秒返回空字典。
+func get_recent_shot(seconds := 1.0) -> Dictionary:
+	var now := Time.get_ticks_msec() / 1000.0
+	if shot_time < 0.0 or now - shot_time > seconds:
+		return {}
+	return {"pos": shot_pos, "time": shot_time, "shooter_id": shot_shooter_id}
+
+
 ## 压制窗口是否仍然新鲜（默认 2.5 秒内有人开过火）。
 func suppression_recent(seconds := 2.5) -> bool:
 	var now := Time.get_ticks_msec() / 1000.0
@@ -1684,6 +1718,7 @@ func suppressors_engaging(exclude) -> bool:
 ## 近的和近的一组，避免一对里一个贴着掩体、一个还在五十米外。
 func _build_advance_pairs() -> void:
 	_advance_pairs.clear()
+	_pair_mover_state.clear()
 	if player == null:
 		return
 	var adv: Array = []
@@ -1705,13 +1740,15 @@ func _build_advance_pairs() -> void:
 
 
 ## 成对跃进：一对两人交替移动，同一时刻只有一个人离开掩体，另一个留在原地架枪。
-## 以前按全局时间片放 1~2 个人，谁动谁不动和"谁在掩护"毫无关系，
-## 玩家看不到"一压一冲"，也常常是同一个人连着冲两次。
+## 到位互斥：mover 真的站进下一个掩体后才换另一人冲；超时 6 秒强制换人，
+## 避免 mover 卡在寻路上把整对锁死。不再按全局时钟盲轮。
 func advance_pair_mover(enemy) -> bool:
+	var pair_idx := -1
 	var pair: Array = []
-	for p in _advance_pairs:
-		if enemy in p:
-			pair = p
+	for i in range(_advance_pairs.size()):
+		if enemy in _advance_pairs[i]:
+			pair_idx = i
+			pair = _advance_pairs[i]
 			break
 	# 没被配对（例如本轮中途才加入战斗）：不节流，免得站着不动。
 	if pair.is_empty():
@@ -1719,11 +1756,56 @@ func advance_pair_mover(enemy) -> bool:
 	if pair.size() == 1:
 		return pair[0] == enemy
 	var now := Time.get_ticks_msec() / 1000.0
-	var mover = pair[int(now / ADVANCE_PAIR_SWAP) % pair.size()]
-	# 轮到的那个已经死了/失效：另一个顶上，不然这对就僵在原地。
-	if not is_instance_valid(mover) or mover.is_dead():
-		return true
+	var state: Dictionary = _pair_mover_state.get(pair_idx, {})
+	var mover_id: int = int(state.get("mover_id", -1))
+	var start: float = float(state.get("start", -1000.0))
+	var my_id: int = enemy.get_instance_id()
+	# 找当前 mover 实例；死了/失效就清记录让下面重新选人。
+	var mover = null
+	for e in pair:
+		if is_instance_valid(e) and not e.is_dead() and e.get_instance_id() == mover_id:
+			mover = e
+			break
+	if mover == null:
+		# 无记录或 mover 已死：选离玩家更近的那个先冲（近的先到掩体架枪）。
+		var a = pair[0]
+		var b = pair[1]
+		var pick = a
+		if is_instance_valid(a) and is_instance_valid(b) and not a.is_dead() and not b.is_dead():
+			if (b as Node3D).global_position.distance_to(player.global_position) \
+					< (a as Node3D).global_position.distance_to(player.global_position):
+				pick = b
+		elif not is_instance_valid(a) or a.is_dead():
+			pick = b
+		_pair_mover_state[pair_idx] = {"mover_id": pick.get_instance_id(), "start": now}
+		return pick == enemy
+	# mover 还活着：超时强制换人。
+	if now - start > ADVANCE_PAIR_TIMEOUT:
+		var other = pair[0] if pair[1] == mover else pair[1]
+		if is_instance_valid(other) and not other.is_dead():
+			_pair_mover_state[pair_idx] = {"mover_id": other.get_instance_id(), "start": now}
+			return other == enemy
+		# 另一个也死了：mover 继续冲。
+		return mover == enemy
 	return mover == enemy
+
+
+## mover 到位（站进掩体）时调用：立即换另一人冲，不用等超时。
+func note_pair_arrived(enemy) -> void:
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var my_id: int = enemy.get_instance_id()
+	for i in range(_advance_pairs.size()):
+		var pair: Array = _advance_pairs[i]
+		if pair.size() < 2 or not (enemy in pair):
+			continue
+		var state: Dictionary = _pair_mover_state.get(i, {})
+		if int(state.get("mover_id", -1)) != my_id:
+			return
+		var other = pair[0] if pair[1] == enemy else pair[1]
+		if is_instance_valid(other) and not other.is_dead():
+			_pair_mover_state[i] = {"mover_id": other.get_instance_id(), "start": _now()}
+		return
 
 
 ## 从玩家指向某点的方位角（弧度），用于判断两名压制手是否分居两侧。

@@ -72,10 +72,22 @@ func _ready() -> void:
 ## 真打一局：放开全部敌人跑 12 秒，确认新的开火链路（队友挡枪 / 提前量 /
 ## 联机目标分支）在真实物理帧里不报错，而且人确实在动、确实在开枪。
 func _test_live_combat(squad: Squad, player: Player) -> void:
-	# 玩家放在场地中心、无敌，只当靶子；敌人放回各自的巡逻区。
+	# 玩家放到第一个活敌人前方 8m（而非固定场地中心），确保 12 秒内进入视线/射程。
+	# 敌人出生点离中心≥45m，放中心会导致巡逻速度走不到→fired=0 的 flaky。
 	GameState.test_invincible = true
 	player.set_physics_process(true)
-	player.global_position = Vector3(0, 0.2, 0)
+	var anchor_enemy: EnemyAgent = null
+	for e in squad.enemies:
+		if is_instance_valid(e) and not e.is_dead():
+			anchor_enemy = e
+			break
+	if anchor_enemy != null:
+		player.global_position = anchor_enemy.global_position + Vector3(0, 0, -8)
+		anchor_enemy.rotation.y = 0.0
+		anchor_enemy.reloading = false
+		anchor_enemy._reload_timer = 0.0
+	else:
+		player.global_position = Vector3(0, 0.2, 0)
 	player.velocity = Vector3.ZERO
 	var start_pos: Dictionary = {}
 	var start_ammo: Dictionary = {}
@@ -121,12 +133,19 @@ func _test_block(shooter: EnemyAgent, mate: EnemyAgent, player: Player, main: No
 	shooter.rotation.y = 0.0
 	shooter.velocity = Vector3.ZERO
 	shooter._sight_target = null
+	# 部署后敌人可能已打空在换弹；清掉换弹状态，否则 _fire_round 直接 return。
+	shooter.reloading = false
+	shooter._reload_timer = 0.0
+	shooter._burst_left = 0
 	var eye := shooter.global_position + Vector3(0, 1.4, 0)
 	var forward := Vector3(0, 0, -1)
 	var target := eye + forward * 12.0
 	mate.global_position = eye + forward * 4.0 - Vector3(0, 0.9, 0)
 	mate.velocity = Vector3.ZERO
-	await get_tree().process_frame
+	mate.collision_layer = 4
+	mate.force_update_transform()
+	await get_tree().physics_frame
+	await get_tree().physics_frame
 
 	var blocker := shooter._blocking_ally(eye, target)
 	_ok("队友挡枪识别", blocker == mate, "命中=%s" % (blocker.name if blocker != null else "无"))
@@ -146,7 +165,8 @@ func _test_block(shooter: EnemyAgent, mate: EnemyAgent, player: Player, main: No
 	# 队友让开：射线放行，弹匣正常消耗，且开火射线包含第 4 层（人和替身能挡弹）。
 	mate.global_position = eye + forward * 4.0 + Vector3(0, 0, 0) + Vector3(6, 0, 0)
 	mate.global_position.y = 0.1
-	await get_tree().process_frame
+	mate.force_update_transform()
+	await get_tree().physics_frame
 	var blocker2 := shooter._blocking_ally(eye, target)
 	_ok("队友让开后放行", blocker2 == null)
 	shooter.ammo = 30
@@ -320,6 +340,13 @@ func _test_retreat(shooter: EnemyAgent, mate: EnemyAgent, player: Player, squad:
 	squad._counter_fire_time = -1000.0
 	mate._counter_fire_timer = 0.0
 	mate._suppress_retreat = 0.0
+	# request_counter_fire 挑最近队友；把其他人移远，保证 mate 被选中。
+	var saved_pos: Dictionary = {}
+	for e in squad.enemies:
+		if e == shooter or e == mate:
+			continue
+		saved_pos[e] = (e as Node3D).global_position
+		(e as Node3D).global_position = shooter.global_position + Vector3(80, 0, 80)
 	var saved_action: String = shooter._goap_action
 	shooter._retreat_called = false
 	shooter._goap_action = "retreat"
@@ -332,6 +359,8 @@ func _test_retreat(shooter: EnemyAgent, mate: EnemyAgent, player: Player, squad:
 	shooter._retreat_point = Vector3.ZERO
 	shooter._retreat_timer = 0.0
 	mate._counter_fire_timer = 0.0
+	for e in saved_pos:
+		(e as Node3D).global_position = saved_pos[e]
 
 
 func _plan(shooter: EnemyAgent, world: Dictionary, actions: Array) -> Array:

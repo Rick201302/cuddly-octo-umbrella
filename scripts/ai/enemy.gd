@@ -1034,13 +1034,25 @@ func _update_hearing(delta: float) -> void:
 			and player.weapon.has_method("is_reloading") and player.weapon.is_reloading():
 		heard = true
 		_reload_heard_time = now
+	# 队友枪声：听不见玩家时，附近队友开火也能循声摸过去。
+	# 只喂本地听觉记忆，不 report_contact——避免一个人开枪全图瞬间报点。
+	var shot_src := Vector3.ZERO
+	if not heard and squad != null:
+		var ev: Dictionary = squad.get_recent_shot(0.5)
+		if not ev.is_empty() and int(ev["shooter_id"]) != get_instance_id():
+			var sp: Vector3 = ev["pos"]
+			if global_position.distance_to(sp) <= 60.0:
+				heard = true
+				shot_src = sp
 	if not heard:
 		return
 
 	# 只给粗略位置：真实位置外 2~4 米随机偏移，玩家听声后仍要判断从哪边来。
+	# 队友枪声的声源是开枪队友的位置，不是玩家。
+	var src := player.global_position if shot_src == Vector3.ZERO else shot_src
 	var jitter := randf_range(2.0, 4.0)
 	var noise_angle := randf() * TAU
-	var noisy := player.global_position + Vector3(cos(noise_angle), 0.0, sin(noise_angle)) * jitter
+	var noisy := src + Vector3(cos(noise_angle), 0.0, sin(noise_angle)) * jitter
 	noisy.y = 0.1
 	_heard_pos = noisy
 	_heard_time = now
@@ -1311,6 +1323,8 @@ func _fire_wild_shot() -> void:
 	var hit := space.intersect_ray(query)
 	_muzzle_flash()
 	Sfx.play_at("enemy_shot", eye, -9.0, randf_range(0.9, 1.1))
+	if squad != null:
+		squad.note_shot(self, global_position)
 	if not hit.is_empty():
 		HitFx.bullet_hole(hit.position, hit.normal)
 
@@ -2238,6 +2252,9 @@ func _do_combat(delta: float) -> void:
 	# 记录"确实站进过掩体"，用于判断 ADVANCE 是否应该在掩体后等压制。
 	if has_cover and global_position.distance_to(cover_target) < 1.8:
 		_covered_pos = cover_target
+		if not _at_cover_physical and _is_advancing() and squad != null:
+			# 推进手刚站进掩体：通知小队换另一人冲（到位互斥）。
+			squad.note_pair_arrived(self)
 		_at_cover_physical = true
 	elif _at_cover_physical and global_position.distance_to(_covered_pos) > 2.2:
 		_at_cover_physical = false
@@ -2813,6 +2830,10 @@ func _choose_cover() -> void:
 			if mate.has_cover:
 				mate_covers.append(mate.cover_target)
 
+	# 第二威胁：玩家阵营的另一个真实火力点（联机队友 remote_players），
+	# 不是共享情报里的玩家位置（同源），也不是己方 AI 队友。
+	var threat2_pos := _second_threat_pos(player_pos, my_pos)
+
 	var snapshot := {
 		"covers": covers,
 		"player_pos": player_pos,
@@ -2829,6 +2850,7 @@ func _choose_cover() -> void:
 		"has_partner": has_partner,
 		"partner_bearing": partner_bearing,
 		"mate_covers": mate_covers,
+		"threat2_pos": threat2_pos,
 	}
 	_cover_result = {}
 	_cover_task = WorkerThreadPool.add_task(
@@ -2854,6 +2876,7 @@ static func _cover_job(snapshot: Dictionary, out: Dictionary) -> void:
 	var has_partner: bool = snapshot["has_partner"]
 	var partner_bearing: float = snapshot["partner_bearing"]
 	var mate_covers: PackedVector3Array = snapshot["mate_covers"]
+	var threat2_pos: Vector3 = snapshot.get("threat2_pos", Vector3.ZERO)
 
 	var cands: Array = []
 	for i in range(covers.size()):
@@ -2902,6 +2925,9 @@ static func _cover_job(snapshot: Dictionary, out: Dictionary) -> void:
 				score -= 50.0
 				break
 
+		# 第二威胁的遮挡判定不在这里做几何启发式（夹角方向易反），
+		# 交给主线程 _apply_cover_result 的真实遮挡射线 +40 分。
+
 		# 有序插入：base 分降序；同分按原 cover_points 索引升序，保持"先到先得"。
 		var at := cands.size()
 		while at > 0:
@@ -2915,6 +2941,7 @@ static func _cover_job(snapshot: Dictionary, out: Dictionary) -> void:
 
 	out["cands"] = cands
 	out["player_pos"] = player_pos
+	out["threat2_pos"] = threat2_pos
 
 
 static func _cover_bearing(pos: Vector3, player_pos: Vector3) -> float:
@@ -2929,10 +2956,31 @@ static func _cover_angle_between(a: float, b: float) -> float:
 	return diff
 
 
-## 主线程应用候选：遮挡射线仍在这里打；base + 100 都超不过当前最优的后续候选直接跳过。
+## 第二威胁位置：玩家阵营的另一个真实火力点（联机队友 remote_players 组）。
+## 不拿共享情报里的玩家位置（与 primary 同源），也不拿己方 AI 队友冒充侧翼。
+## 单人局无 remote_players 时返回 ZERO，掩体评分退化为只考虑玩家一面。
+func _second_threat_pos(player_pos: Vector3, my_pos: Vector3) -> Vector3:
+	for node in get_tree().get_nodes_in_group("remote_players"):
+		if not is_instance_valid(node) or not (node is Node3D):
+			continue
+		var body := node as Node3D
+		# 存活判定：有 is_alive 用之，否则 dead 标记不为 true。
+		if body.has_method("is_alive") and not body.is_alive():
+			continue
+		if body.get("dead") == true:
+			continue
+		var p := body.global_position
+		# 与主玩家足够分离（>3m）才算独立火力点，且离自己不能太近（>5m）。
+		if p.distance_to(player_pos) > 3.0 and p.distance_to(my_pos) > 5.0:
+			return p
+	return Vector3.ZERO
+
+
+## 主线程应用候选：遮挡射线仍在这里打；base + 140 都超不过当前最优的后续候选直接跳过。
 func _apply_cover_result() -> void:
 	var cands: Array = _cover_result.get("cands", [])
 	var player_pos: Vector3 = _cover_result.get("player_pos", Vector3.ZERO)
+	var threat2_pos: Vector3 = _cover_result.get("threat2_pos", Vector3.ZERO)
 	var best_score := -INF
 	var best_idx := -1
 	var best_pos := Vector3.ZERO
@@ -2941,12 +2989,14 @@ func _apply_cover_result() -> void:
 		var base: float = c[0]
 		var idx: int = c[1]
 		var pos: Vector3 = c[2]
-		# 候选按 base 降序，遮挡最多加 100；严格小于才说明之后不可能追平。
-		if found and base + 100.0 < best_score:
+		# 候选按 base 降序，玩家遮挡+100、第二威胁遮挡+40；上限 140。
+		if found and base + 140.0 < best_score:
 			break
 		var score := base
 		if _is_occluded(player_pos, pos):
 			score += 100.0
+		if threat2_pos != Vector3.ZERO and _is_occluded(threat2_pos, pos):
+			score += 40.0
 		if not found or score > best_score or (score == best_score and idx < best_idx):
 			best_score = score
 			best_idx = idx
@@ -3186,6 +3236,8 @@ func _fire_round_air(eye: Vector3, gunner: Node3D) -> void:
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	_muzzle_flash()
 	Sfx.play_at("enemy_shot", global_position + Vector3(0, 1.2, 0), -9.0, randf_range(0.9, 1.1))
+	if squad != null:
+		squad.note_shot(self, global_position)
 	if hit.is_empty():
 		Support.spawn_air_tracer(eye, eye + dir * (dist + 8.0))
 		return
@@ -3425,6 +3477,8 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 
 	_muzzle_flash()
 	Sfx.play_at("enemy_shot", global_position + Vector3(0, 1.2, 0), -9.0, randf_range(0.9, 1.1))
+	if squad != null:
+		squad.note_shot(self, global_position)
 
 	if hit.is_empty():
 		return
@@ -3642,6 +3696,15 @@ func _try_throw_grenade() -> void:
 			return
 	if throw_kind == "":
 		return
+	# 破片/碰炸落点避队友：爆炸半径内有人就取消这一颗，不炸自己人。
+	# 闪光/烟雾不避（致盲与烟幕对队友影响小，且封烟本来就是掩护队友）。
+	if (throw_kind == "frag" or throw_kind == "impact") and squad != null:
+		for mate in squad.enemies:
+			if mate == self or not is_instance_valid(mate) or mate.is_dead():
+				continue
+			if (mate as Node3D).global_position.distance_to(target) < 3.0:
+				_grenade_cooldown = 2.0
+				return
 	# 面前就是一堵墙：扔出去只会弹回自己脚边。取消这一颗并进短冷却，
 	# 等它挪开再扔——旧版不看投掷路径，贴着墙也会一颗颗往外甩。
 	if _throw_path_blocked():
@@ -3693,20 +3756,41 @@ func _try_entry_flash(slot: Vector3) -> void:
 	squad.note_grenade_throw(inside, self)
 
 
-## 统一的投掷出手：位置取眼睛高度，朝目标点带一点上抛。
+## 统一的投掷出手：按重力弹道解算初速，让手雷真的落在目标点而不是飞过头。
+## Grenade gravity_scale=1.0、项目默认重力 9.8；给定水平距离与高度差反解 vx/vy。
 ## 投掷物不进 enemy 的子节点——敌人会被回收，挂在小队父节点上才不会跟着消失。
+const GRENADE_GRAVITY := 9.8
+const GRENADE_MAX_VX := 22.0
+const GRENADE_MAX_VY := 14.0
 func _launch_grenade(grenade_kind: String, target: Vector3, damage: float) -> void:
 	var grenade := Grenade.new()
 	grenade.from_player = false
 	grenade.kind = grenade_kind
 	grenade.damage = damage
+	# 工程默认线性阻尼 0.1 会让按真空弹道求出的初速严重偏短（30m 实测短 3m）。
+	# 仅对 AI 投掷改 REPLACE+0，命中解析解；不改变玩家手雷原有手感。
+	grenade.linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	grenade.linear_damp = 0.0
 	var parent := squad.get_parent() if squad != null else get_parent()
 	parent.add_child(grenade)
 	var eye := global_position + Vector3(0, 1.4, 0)
 	grenade.global_position = eye
-	var dir := (target - eye).normalized()
-	dir = (dir + Vector3.UP * 0.35).normalized()
-	grenade.linear_velocity = dir * 13.0
+	var delta_vec := target - eye
+	var flat := Vector3(delta_vec.x, 0.0, delta_vec.z)
+	var d := flat.length()
+	# 贴脸（<2m）不甩抛物线，退回旧版直抛，避免解算出诡异的高抛。
+	if d < 2.0:
+		var dir := delta_vec.normalized()
+		dir = (dir + Vector3.UP * 0.35).normalized()
+		grenade.linear_velocity = dir * 13.0
+		return
+	# 飞行时间按距离取 0.7~1.6 秒：近距快砸、远距高抛。
+	var t := clampf(d / 18.0, 0.7, 1.6)
+	var h := delta_vec.y
+	var vx := minf(d / t, GRENADE_MAX_VX)
+	var vy := clampf((h + 0.5 * GRENADE_GRAVITY * t * t) / t, -GRENADE_MAX_VY, GRENADE_MAX_VY)
+	var horiz_dir := flat.normalized()
+	grenade.linear_velocity = horiz_dir * vx + Vector3.UP * vy
 
 
 ## ---- 拟真人形比例（米，body_scale = 1 时）----
