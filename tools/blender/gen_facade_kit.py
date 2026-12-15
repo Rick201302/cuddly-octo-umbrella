@@ -12,7 +12,7 @@ r"""街区建筑外立面构件套件：Blender 生成 14 个独立 GLB。
 原点约定：
     window_surround  洞口中心在墙面 (0,0,0)，洞口 1.2 × 1.5
     door_surround    门槛中心在墙面 (0,0,0)，洞口 1.5 × 2.25
-    shop_front       台座底边中点在墙面，2.4 × 2.4
+    shop_front       台座底边中点在墙面，2.4 × 2.4（中间橱窗洞口留空）
     band_4m          长度中点、底面在墙面，4.0 × 0.18 × 0.10
     cornice_4m       长度中点、底面在墙面，4.0 × 0.28 × 0.22
     balcony          楼板底面中点在墙面，1.8 × 0.5 × 1.0（牛腿在 y<0，安装时会被墙挡住）
@@ -26,6 +26,13 @@ r"""街区建筑外立面构件套件：Blender 生成 14 个独立 GLB。
 
 材质：平色 Principled BSDF（base_color + metallic + roughness），不贴图。
 每个构件导出前用 join_by_material() 按材质合并，单件三角面控制在 3000 以内。
+
+ 留空约定（窗与店面）：window_surround / shop_front 只做洞口外侧的窗套、窗楣、窗台、
+ 框线与店面外框，**不带玻璃、窗扇和窗棂**。窗洞里的可击碎玻璃（BreakableGlass）与
+ 可开窗扇（WindowSash）由运行时 tile_kit.gd 的 open_window → _window_glass 生成，
+ _facade_window 再把本套件贴在墙外皮；GLB 里再放一块不透明玻璃就会挡住真玻璃，
+ 打碎或开窗后也挡着。窗套不得侵入洞口净空（window: |x|<0.6, |y|<0.75；
+ shop_front: |x|<0.86, 0.51<y<1.96）。tools/blender/facade_review.py 会实检这两点。
 """
 import bpy
 import bmesh
@@ -172,6 +179,30 @@ def tri_prism(pts, x, thick, material, name=""):
     return o
 
 
+def taper_box(w0, w1, h, depth, cy, z0, material, name="", cx=0.0):
+    """正面看是下宽 w0、上宽 w1 的梯形块（拱心石、柱础），从 z0 起外凸 depth。"""
+    y0, y1 = cy - h / 2.0, cy + h / 2.0
+    pts = [(-w0 / 2.0, y0), (w0 / 2.0, y0), (w1 / 2.0, y1), (-w1 / 2.0, y1)]
+    verts = []
+    for zz in (z0, z0 + depth):
+        for (dx, yy) in pts:
+            verts.append(g2b((cx + dx, yy, zz)))
+    faces = [(0, 1, 2, 3), (7, 6, 5, 4), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    me = bpy.data.meshes.new(name or "taper")
+    me.from_pydata(verts, [], faces)
+    me.validate()
+    me.update()
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new(name or "taper", me)
+    bpy.context.scene.collection.objects.link(o)
+    o.data.materials.append(material)
+    return o
+
+
 def rect_frame(w, h, bar, depth, z0, cx, cy, material, name=""):
     """以 (cx, cy) 为中心、w × h 的矩形边框，料宽 bar，沿 Z 从 z0 起 depth 深。"""
     box((w, bar, depth), (cx, cy + h / 2 - bar / 2, z0 + depth / 2), material, name=name + "_t")
@@ -188,7 +219,7 @@ def reset():
 
 
 def palette():
-    """外墙构件公共色板：水泥、抹灰、石材、钢、玻璃、帆布。"""
+    """外墙构件公共色板：水泥、抹灰、石材、钢、帆布。（玻璃由运行时生成，这里不再设玻璃材质。）"""
     return {
         "wall": mat("facade_stucco", (0.50, 0.48, 0.435), rough=0.92),
         "concrete": mat("facade_concrete", (0.40, 0.395, 0.375), rough=0.93),
@@ -197,7 +228,6 @@ def palette():
         "trim_dark": mat("facade_trim_dk", (0.43, 0.42, 0.39), rough=0.78),
         "stone": mat("facade_stone", (0.50, 0.485, 0.45), rough=0.85),
         "shadow": mat("facade_shadow", (0.16, 0.16, 0.155), rough=0.96),
-        "glass": mat("facade_glass", (0.075, 0.105, 0.115), metal=0.2, rough=0.05),
         "steel": mat("facade_steel", (0.075, 0.08, 0.085), metal=0.85, rough=0.42),
         "galv": mat("facade_galv", (0.40, 0.42, 0.435), metal=1.0, rough=0.35),
         "rust": mat("facade_rust", (0.27, 0.135, 0.075), metal=0.4, rough=0.78),
@@ -219,59 +249,95 @@ def palette():
 # ---------------------------------------------------------------- 1 窗套
 
 def build_window_surround():
-    """1.2 × 1.5 洞口：内衬、两级窗套、窗楣、外挑 0.05 的窗台、窗扇、4 格窗棂、玻璃。"""
+    """1.2 × 1.5 洞口：内衬、三级窗套、隅石、石窗楣 + 齿饰 + 拱心石、石窗台 + 托石 + 裙板。
+
+    只做洞口外侧的包围件：洞口净空 (|x| < 0.6, |y| < 0.75) 内没有任何几何。玻璃和
+    可开窗扇由运行时 tile_kit.gd 的 _window_glass 在洞口内侧生成，这里再画一块
+    不透明玻璃或固定窗棂就会把它挡住（见文件头「留空约定」）。
+    """
     p = palette()
     W, H = 1.2, 1.5
     hw, hh = W / 2.0, H / 2.0
 
-    # 洞口内衬：向墙里退 0.09
+    # 洞口内衬：只压洞口外沿 0.028（不占净空），正面露一道阴影缝
     rev = 0.028
     box((W + 2 * rev, rev, 0.15), (0, hh + rev / 2, -0.03), p["shadow"], name="win_reveal_t")
     box((W + 2 * rev, rev, 0.15), (0, -hh - rev / 2, -0.03), p["shadow"], name="win_reveal_b")
     box((rev, H, 0.15), (-hw - rev / 2, 0, -0.03), p["shadow"], name="win_reveal_l")
     box((rev, H, 0.15), (hw + rev / 2, 0, -0.03), p["shadow"], name="win_reveal_r")
 
-    # 窗套主料：0.10 宽，外凸 0.055
-    cw, cd = 0.10, 0.055
-    box((cw, H + 2 * cw, cd), (-hw - cw / 2, 0, cd / 2), p["trim"], bevel=0.004,
+    # 主窗套：0.10 宽 × 0.065 凸，三面包洞口（下沿落在窗台上）
+    cw, cd = 0.10, 0.065
+    x1, y1 = hw + rev, hh + rev                      # 洞口外沿 0.628 / 0.778
+    box((cw, 2 * (y1 + cw), cd), (-(x1 + cw / 2), 0, cd / 2), p["trim"], bevel=0.004,
         name="win_casing_l")
-    box((cw, H + 2 * cw, cd), (hw + cw / 2, 0, cd / 2), p["trim"], bevel=0.004,
+    box((cw, 2 * (y1 + cw), cd), (x1 + cw / 2, 0, cd / 2), p["trim"], bevel=0.004,
         name="win_casing_r")
-    box((W, cw, cd), (0, hh + cw / 2, cd / 2), p["trim"], bevel=0.004, name="win_casing_t")
+    box((2 * (x1 + cw), cw, cd), (0, y1 + cw / 2, cd / 2), p["trim"], bevel=0.004,
+        name="win_casing_t")
+    # 窗套正面的浅凹槽（细阴影线；不切进洞口）
+    for sx in (-1.0, 1.0):
+        box((0.012, 2 * y1 + 0.06, 0.010), (sx * (x1 + cw * 0.60), 0, cd + 0.001),
+            p["shadow"], name="win_casing_slot")
+    box((2 * x1 + 0.10, 0.012, 0.010), (0, y1 + cw * 0.60, cd + 0.001), p["shadow"],
+        name="win_casing_slot_t")
 
-    # 第二级线脚：再外扩 0.03、外凸 0.085
-    e2 = 0.03
-    box((e2, H + 2 * cw, 0.085), (-hw - cw - e2 / 2, 0, 0.0425), p["trim_dark"],
-        bevel=0.003, name="win_bead_l")
-    box((e2, H + 2 * cw, 0.085), (hw + cw + e2 / 2, 0, 0.0425), p["trim_dark"],
-        bevel=0.003, name="win_bead_r")
-    box((W + 2 * cw + 2 * e2, e2, 0.085), (0, hh + cw + e2 / 2, 0.0425), p["trim_dark"],
-        bevel=0.003, name="win_bead_t")
+    # 外二级线脚：0.028 宽 / 0.095 凸，退台一道
+    e2 = 0.028
+    x2, y2 = x1 + cw, y1 + cw                        # 0.728 / 0.878
+    box((e2, 2 * (y2 + e2), 0.095), (-x2 - e2 / 2, 0, 0.0475), p["trim_dark"], bevel=0.003,
+        name="win_bead_l")
+    box((e2, 2 * (y2 + e2), 0.095), (x2 + e2 / 2, 0, 0.0475), p["trim_dark"], bevel=0.003,
+        name="win_bead_r")
+    box((2 * (x2 + e2), e2, 0.095), (0, y2 + e2 / 2, 0.0475), p["trim_dark"], bevel=0.003,
+        name="win_bead_t")
 
-    # 窗楣：0.07 高挑出 0.11，上面再压一道薄帽石
-    box((W + 2 * cw + 0.16, 0.07, 0.11), (0, hh + cw + 0.035, 0.055), p["stone"],
-        bevel=0.005, name="win_lintel")
-    box((W + 2 * cw + 0.10, 0.028, 0.128), (0, hh + cw + 0.083, 0.064), p["stone"],
-        bevel=0.003, name="win_lintel_cap")
+    # 上角隅石块 + 黄铜圆饰：把竖套与窗楣的交角压住，也给平窗套一个重点
+    cq = cw + 0.02
+    for sx in (-1.0, 1.0):
+        qx, qy = sx * (x1 + cw / 2), y1 + cw / 2
+        box((cq, cq, 0.078), (qx, qy, 0.039), p["trim"], bevel=0.005, name="win_block")
+        cyl(0.027, 0.012, (qx, qy, 0.082), p["brass"], rot=rx(HALF), verts=12,
+            name="win_rosette")
 
-    # 窗台：比窗套每边外挑 0.05，带鼻头和滴水线
-    sw = W + 2 * cw + 0.10
-    sy = -hh - cw - 0.028
-    box((sw, 0.058, 0.135), (0, sy, 0.0675), p["stone"], bevel=0.005, name="win_sill")
-    box((sw - 0.04, 0.026, 0.165), (0, sy - 0.041, 0.0825), p["stone"], name="win_sill_nose")
-    box((sw - 0.12, 0.014, 0.022), (0, sy - 0.034, 0.009), p["shadow"], name="win_sill_drip")
+    # 窗楣（石）：通长挑出的石梁 + 挑檐 + 一道盖顶 + 齿饰
+    yt = y2 + e2                                      # 0.906
+    hwl = x2 + e2 + 0.10                              # 0.852
+    box((2 * hwl, 0.062, 0.125), (0, yt + 0.031, 0.0625), p["stone"], bevel=0.004,
+        name="win_lintel")
+    box((2 * hwl + 0.06, 0.034, 0.155), (0, yt + 0.079, 0.0775), p["stone"], bevel=0.004,
+        name="win_lintel_cap")
+    box((2 * hwl + 0.02, 0.012, 0.168), (0, yt + 0.102, 0.083), p["stone"],
+        name="win_hood_top")
+    for i in range(13):
+        dx = -0.66 + i * 0.11
+        box((0.052, 0.026, 0.038), (dx, yt + 0.049, 0.129), p["stone"], name="win_dentil")
+    # 拱心石：下窄上宽，压在窗楣正中，顶出挑檐一点；正面再嵌一块浅色芯石
+    ky0, ky1 = y1 + cw - 0.005, yt + 0.115            # 0.873 .. 1.021
+    taper_box(0.095, 0.155, ky1 - ky0, 0.135, (ky0 + ky1) / 2, 0.0, p["stone"],
+              name="win_keystone")
+    taper_box(0.052, 0.098, ky1 - ky0 - 0.060, 0.016, (ky0 + ky1) / 2 + 0.010, 0.135,
+              p["trim"], name="win_keystone_face")
 
-    # 窗扇：1.16 × 1.46，料 0.05
-    fw, fh = 1.16, 1.46
-    rect_frame(fw, fh, 0.05, 0.045, 0.005, 0, 0, p["trim"], name="win_sash")
-    box((fw - 0.10, fh - 0.10, 0.008), (0, 0, 0.023), p["glass"], name="win_glass")
-    # 4 格窗棂：一竖一横
-    box((0.038, fh - 0.10, 0.03), (0, 0, 0.038), p["trim"], name="win_muntin_v")
-    box((fw - 0.10, 0.038, 0.03), (0, 0, 0.038), p["trim"], name="win_muntin_h")
-    # 锁扣与两只合页
-    box((0.055, 0.024, 0.02), (-0.06, 0.02, 0.062), p["brass"], name="win_latch")
-    for hy in (-0.52, 0.52):
-        box((0.02, 0.10, 0.03), (-0.56, hy, 0.03), p["galv"], name="win_hinge")
+    # 窗台：加厚石台 + 圆鼻 + 滴水线 + 两只三阶托石 + 窗下裙板
+    sy0 = -y2 - e2                                    # -0.906
+    sw = 2 * (x2 + e2) + 0.14                         # 1.644
+    box((sw, 0.060, 0.150), (0, sy0 - 0.025, 0.075), p["stone"], bevel=0.005,
+        name="win_sill")
+    box((sw - 0.05, 0.030, 0.192), (0, sy0 - 0.068, 0.096), p["stone"], bevel=0.005,
+        name="win_sill_nose")
+    box((sw - 0.22, 0.013, 0.024), (0, sy0 - 0.085, 0.010), p["shadow"],
+        name="win_sill_drip")
+    for sx in (-1.0, 1.0):
+        bx = sx * 0.67
+        box((0.085, 0.040, 0.125), (bx, sy0 - 0.072, 0.0625), p["stone"], name="win_corbel_1")
+        box((0.070, 0.036, 0.088), (bx, sy0 - 0.110, 0.044), p["stone"], name="win_corbel_2")
+        box((0.056, 0.032, 0.052), (bx, sy0 - 0.144, 0.026), p["stone"], name="win_corbel_3")
+    apy = sy0 - 0.083
+    box((1.06, 0.086, 0.062), (0, apy, 0.031), p["stone"], bevel=0.004, name="win_apron")
+    box((0.86, 0.040, 0.010), (0, apy, 0.064), p["trim_dark"], name="win_apron_panel")
+    box((0.72, 0.018, 0.006), (0, apy, 0.071), p["trim"], name="win_apron_bead")
+
 
 
 # ---------------------------------------------------------------- 2 门套
@@ -293,11 +359,17 @@ def build_door_surround():
         name="door_jamb_r")
     box((W + 2 * cw, 0.12, cd), (0, H + 0.06, cd / 2), p["trim"], bevel=0.004,
         name="door_head")
-    # 门楣：两级挑檐
+    # 门楣：两级挑檐 + 齿饰 + 拱心石
     box((W + 2 * cw + 0.07, 0.05, 0.10), (0, H + 0.145, 0.05), p["stone"], bevel=0.004,
         name="door_head_cap1")
     box((W + 2 * cw + 0.15, 0.038, 0.125), (0, H + 0.187, 0.0625), p["stone"],
         bevel=0.004, name="door_head_cap2")
+    for i in range(9):
+        box((0.055, 0.025, 0.037), (-0.64 + i * 0.16, H + 0.132, 0.0735), p["stone"],
+            name="door_dentil")
+    taper_box(0.11, 0.165, 0.155, 0.095, H + 0.085, 0.0, p["stone"], name="door_keystone")
+    taper_box(0.060, 0.100, 0.095, 0.012, H + 0.083, 0.095, p["trim"],
+              name="door_keystone_face")
 
     # 门槛：石材，前缘一道踏步
     box((W + 2 * cw + 0.06, 0.05, 0.21), (0, 0.025, 0.105), p["stone"], bevel=0.004,
@@ -311,20 +383,20 @@ def build_door_surround():
     box((dw, dh, dt), (0, dy0 + dh / 2, 0.02 + dt / 2), p["wood"], bevel=0.006,
         name="door_leaf")
 
-    # 两块门芯板：外圈凸线脚 + 内圈深色板
+    # 两块门芯板：外圈凸线脚（四条边对接的 rect_frame，不再叠压出黑角）+ 内圈细线
+    # + 凹下去的芯板面 + 中间一块浅色凸嵌板
     for (py0, py1) in ((0.22, 1.10), (1.22, 1.98)):
         cy = dy0 + (py0 + py1) / 2
         ph = py1 - py0
         pw = 1.08
-        for sx in (-1.0, 1.0):
-            box((0.032, ph, 0.014), (sx * (pw / 2 - 0.016), cy, 0.082), p["wood_trim"],
-                name="door_stile")
-        box((pw, 0.032, 0.014), (0, cy + ph / 2 - 0.016, 0.082), p["wood_trim"],
-            name="door_rail")
-        box((pw, 0.032, 0.014), (0, cy - ph / 2 + 0.016, 0.082), p["wood_trim"],
-            name="door_rail")
-        box((pw - 0.07, ph - 0.07, 0.007), (0, cy, 0.0775), p["wood_dark"],
+        rect_frame(pw, ph, 0.036, 0.018, 0.079, 0, cy, p["wood_trim"],
+                   name="door_panel_frame")
+        rect_frame(pw - 0.072, ph - 0.072, 0.012, 0.010, 0.081, 0, cy, p["wood_dark"],
+                   name="door_panel_groove")
+        box((pw - 0.096, ph - 0.096, 0.008), (0, cy, 0.078), p["wood"],
             name="door_panel_face")
+        box((pw - 0.30, ph - 0.30, 0.006), (0, cy, 0.086), p["wood_trim"], bevel=0.004,
+            name="door_panel_field")
 
     # 执手：底板 + 颈 + 把手 + 锁孔
     hx, hy = -0.50, 1.02
@@ -333,54 +405,141 @@ def build_door_surround():
     box((0.14, 0.028, 0.028), (hx - 0.058, hy, 0.126), p["brass"], bevel=0.008,
         name="door_lever")
     box((0.016, 0.05, 0.008), (hx, hy - 0.105, 0.079), p["brass"], name="door_keyhole")
-    # 底部踢脚板 + 合页
-    box((1.24, 0.20, 0.007), (0, dy0 + 0.14, 0.0785), p["galv"], name="door_kickplate")
+
+    # 中横档上的投信口：黄铜面板 + 盖片 + 槽口
+    box((0.27, 0.042, 0.006), (0, 1.21, 0.077), p["brass"], bevel=0.003, name="door_mail_plate")
+    box((0.21, 0.008, 0.004), (0, 1.20, 0.081), p["shadow"], name="door_mail_slot")
+    box((0.22, 0.026, 0.006), (0, 1.228, 0.084), p["brass"], name="door_mail_flap")
+    # 门牌：右上角黄铜牌
+    box((0.13, 0.052, 0.006), (0.42, 2.095, 0.077), p["brass"], bevel=0.003,
+        name="door_number_plate")
+    box((0.085, 0.012, 0.003), (0.42, 2.095, 0.081), p["shadow"], name="door_number_inset")
+    # 猫眼：上芯板中央的黄铜圈
+    cyl(0.024, 0.012, (0, 1.80, 0.092), p["brass"], rot=rx(HALF), verts=12, name="door_peephole")
+    cyl(0.010, 0.004, (0, 1.80, 0.097), p["shadow"], rot=rx(HALF), verts=10,
+        name="door_peephole_glass")
+    # 底部踢脚板（让开芯板下沿）+ 上口压条 + 两颗螺钉
+    box((1.24, 0.17, 0.008), (0, 0.165, 0.0795), p["galv"], name="door_kickplate")
+    box((1.24, 0.012, 0.010), (0, 0.253, 0.081), p["steel"], name="door_kick_lip")
+    for kx in (-0.56, 0.56):
+        for ky in (0.105, 0.225):
+            cyl(0.009, 0.004, (kx, ky, 0.085), p["steel"], rot=rx(HALF), verts=8,
+                name="door_kick_screw")
+    # 合页：移出门板边缘并带一根竖销
     for hy2 in (0.42, 1.72):
-        box((0.022, 0.11, 0.032), (0.685, hy2, 0.048), p["galv"], name="door_hinge")
+        box((0.026, 0.11, 0.030), (0.706, hy2, 0.062), p["galv"], name="door_hinge")
+        cyl(0.011, 0.135, (0.720, hy2, 0.066), p["galv"], rot=rx(HALF), verts=8,
+            name="door_hinge_pin")
+
 
 
 # ---------------------------------------------------------------- 3 店面橱窗
 
 def build_shop_front():
-    """2.4 × 2.4：0.4 高台座、大玻璃、三道竖梃分格、上横档、雨棚檐口、两侧壁柱。"""
+    """2.4 × 2.4 店面外框：台座、壁柱、留空橱窗洞口、招牌带、齿饰檐口。
+
+    不含玻璃、窗棂和窗扇：洞口净空 (|x| < 0.86, 0.51 < y < 1.96) 全部留给运行时的
+    _window_glass。当前 WIN_W = 1.2 时 _facade_window 的 ww >= 1.5 分支不会走到，
+    本件保留为可复用的店面模块（大窗宽调用时才会叠上去）。
+    """
     p = palette()
     W, H = 2.4, 2.4
     hw = W / 2.0
+    OX, OY0, OY1 = 0.86, 0.51, 1.96            # 留空洞口：1.72 × 1.45
+    ymid = (OY0 + OY1) / 2.0
 
-    # 台座：主体 + 压顶 + 三条凹板带
-    box((W, 0.40, 0.18), (0, 0.20, 0.09), p["concrete"], bevel=0.008, name="shop_plinth")
-    box((W, 0.045, 0.20), (0, 0.4225, 0.10), p["stone"], bevel=0.004, name="shop_plinth_cap")
-    for px in (-0.78, 0.0, 0.78):
-        box((0.62, 0.03, 0.026), (px, 0.325, 0.176), p["concrete_dark"], name="shop_plinth_rib")
-        box((0.62, 0.03, 0.026), (px, 0.115, 0.176), p["concrete_dark"], name="shop_plinth_rib")
+    # 台座：基脚 + 主体 + 压顶 + 三块凸板（板心再压一道深色凹槽）
+    box((W, 0.07, 0.190), (0, 0.035, 0.095), p["concrete_dark"], bevel=0.004,
+        name="shop_plinth_foot")
+    box((W, 0.33, 0.165), (0, 0.235, 0.0825), p["concrete"], bevel=0.006,
+        name="shop_plinth")
+    box((W, 0.05, 0.205), (0, 0.425, 0.1025), p["stone"], bevel=0.004,
+        name="shop_plinth_cap")
+    for px in (-0.79, 0.0, 0.79):
+        box((0.66, 0.21, 0.030), (px, 0.235, 0.180), p["concrete"], bevel=0.006,
+            name="shop_plinth_panel")
+        box((0.55, 0.060, 0.008), (px, 0.235, 0.156), p["concrete_dark"],
+            name="shop_plinth_slot")
+        box((0.68, 0.012, 0.012), (px, 0.375, 0.163), p["concrete_dark"],
+            name="shop_plinth_line")
 
-    # 玻璃框：外框 2.36 × 1.60，料 0.07
-    rect_frame(2.36, 1.60, 0.07, 0.10, 0.0, 0, 1.24, p["trim_dark"], name="shop_frame")
-    box((2.22, 1.46, 0.008), (0, 1.24, 0.048), p["glass"], name="shop_glass")
+    # 洞口内衬：只压洞口外沿 0.022 的阴影线
+    rev = 0.022
+    box((2 * (OX + rev), rev, 0.15), (0, OY1 + rev / 2, -0.03), p["shadow"],
+        name="shop_reveal_t")
+    box((2 * (OX + rev), rev, 0.15), (0, OY0 - rev / 2, -0.03), p["shadow"],
+        name="shop_reveal_b")
+    box((rev, OY1 - OY0, 0.15), (-OX - rev / 2, ymid, -0.03), p["shadow"],
+        name="shop_reveal_l")
+    box((rev, OY1 - OY0, 0.15), (OX + rev / 2, ymid, -0.03), p["shadow"],
+        name="shop_reveal_r")
 
-    # 竖向分格：三根竖梃 + 一根上横档
-    for mx in (-0.56, 0.0, 0.56):
-        box((0.05, 1.46, 0.055), (mx, 1.24, 0.058), p["trim"], name="shop_mullion_v")
-    box((2.22, 0.045, 0.055), (0, 1.72, 0.058), p["trim"], name="shop_transom")
-    box((1.10, 0.02, 0.004), (0.40, 1.42, 0.055), p["trim_dark"], name="shop_decal")
+    # 石头窗台：压住台座压顶，两头收在壁柱内沿；圆鼻 + 滴水线
+    sx0 = OX + 0.075 + 0.024                   # 洞口外沿 + 框 + 外线脚 = 0.959
+    box((2 * sx0, 0.060, 0.170), (0, 0.480, 0.085), p["stone"], bevel=0.005,
+        name="shop_sill")
+    box((2 * sx0 - 0.05, 0.030, 0.205), (0, 0.467, 0.1025), p["stone"], bevel=0.004,
+        name="shop_sill_nose")
+    box((2 * sx0 - 0.20, 0.012, 0.024), (0, 0.451, 0.010), p["shadow"],
+        name="shop_sill_drip")
 
-    # 侧壁柱：包住玻璃两翼
+    # 洞口框线：两侧 0.075、上 0.10 宽，外凸 0.115；洞内不放任何东西
+    # 竖框只到 OY1，与横楣上下相接而不在角部重叠（否则共面前脸会 z-fight 出黑块）
+    box((0.075, OY1 - OY0, 0.115), (-(OX + 0.0375), (OY0 + OY1) / 2, 0.0575),
+        p["trim"], bevel=0.004, name="shop_jamb_l")
+    box((0.075, OY1 - OY0, 0.115), (OX + 0.0375, (OY0 + OY1) / 2, 0.0575),
+        p["trim"], bevel=0.004, name="shop_jamb_r")
+    box((2 * OX + 0.15, 0.10, 0.115), (0, OY1 + 0.05, 0.0575), p["trim"], bevel=0.004,
+        name="shop_head")
+    # 外二级线脚：0.024 宽，外凸 0.085
+    e2 = 0.024
+    box((e2, 2.084 - OY0, 0.085), (-(sx0 - e2 / 2), (OY0 + 2.084) / 2, 0.0425),
+        p["trim_dark"], name="shop_bead_l")
+    box((e2, 2.084 - OY0, 0.085), (sx0 - e2 / 2, (OY0 + 2.084) / 2, 0.0425),
+        p["trim_dark"], name="shop_bead_r")
+    box((2 * sx0, e2, 0.085), (0, 2.084 - e2 / 2, 0.0425), p["trim_dark"],
+        name="shop_bead_t")
+
+    # 侧壁柱：0.24 宽，带两条竖向凹槽、双层柱础与柱头
+    pxp = hw - 0.125                         # 1.075；柱身 0.232、柱础 0.25 都收在 ±1.2 内
     for sx in (-1.0, 1.0):
-        box((0.08, 1.80, 0.14), (sx * (hw - 0.04), 1.24, 0.07), p["trim"], bevel=0.004,
+        box((0.232, 1.535, 0.155), (sx * pxp, 1.2425, 0.0775), p["trim"], bevel=0.004,
             name="shop_pilaster")
-        box((0.10, 0.06, 0.17), (sx * (hw - 0.05), 2.11, 0.085), p["stone"],
-            name="shop_pil_cap")
-        box((0.10, 0.06, 0.17), (sx * (hw - 0.05), 0.47, 0.085), p["stone"],
+        for gx in (-0.048, 0.048):
+            box((0.020, 1.10, 0.008), (sx * pxp + gx, 1.30, 0.157), p["trim_dark"],
+                name="shop_pil_groove")
+        box((0.250, 0.055, 0.185), (sx * pxp, 0.505, 0.0925), p["stone"], bevel=0.003,
             name="shop_pil_base")
+        box((0.250, 0.042, 0.168), (sx * pxp, 0.554, 0.084), p["stone"],
+            name="shop_pil_base2")
+        box((0.250, 0.045, 0.180), (sx * pxp, 1.9925, 0.090), p["stone"], bevel=0.003,
+            name="shop_pil_cap1")
+        box((0.250, 0.050, 0.165), (sx * pxp, 2.037, 0.0825), p["stone"],
+            name="shop_pil_cap2")
 
-    # 招牌带 + 雨棚檐口（两级）
-    box((W, 0.20, 0.12), (0, 2.14, 0.06), p["trim_dark"], name="shop_fascia")
-    for i in range(3):
-        box((W - 0.24, 0.012, 0.014), (0, 2.08 + i * 0.055, 0.125), p["shadow"],
-            name="shop_fascia_rib")
-    box((W, 0.07, 0.20), (0, 2.28, 0.10), p["stone"], bevel=0.004, name="shop_cornice1")
-    box((W, 0.085, 0.28), (0, 2.3575, 0.14), p["stone"], bevel=0.004, name="shop_cornice2")
-    box((W - 0.10, 0.014, 0.03), (0, 2.238, 0.19), p["shadow"], name="shop_drip")
+    # 招牌带：深色带身 + 压条 + 凹入的铜边字牌（三块抽象铜字）
+    box((W, 0.188, 0.145), (0, 2.154, 0.0725), p["trim_dark"], bevel=0.004,
+        name="shop_fascia")
+    box((W, 0.026, 0.175), (0, 2.261, 0.0875), p["stone"],
+        name="shop_fascia_bead")
+    sign_w, sign_h = 1.46, 0.115
+    box((sign_w, sign_h, 0.012), (0, 2.154, 0.148), p["sign_face"], name="shop_sign_plate")
+    rect_frame(sign_w + 0.04, sign_h + 0.03, 0.015, 0.018, 0.144, 0, 2.154,
+               p["brass"], name="shop_sign_border")
+    for (lx, lw) in ((-0.36, 0.22), (-0.06, 0.17), (0.23, 0.28)):
+        box((lw, 0.048, 0.006), (lx, 2.160, 0.158), p["brass"], name="shop_sign_letter")
+    box((0.76, 0.012, 0.004), (0, 2.118, 0.157), p["galv"], name="shop_sign_rule")
+
+    # 檐口：齿饰带 + 两级挑檐，收在 2.4 高 / 0.28 出挑内
+    box((W, 0.046, 0.13), (0, 2.297, 0.065), p["concrete"], name="shop_dentil_bed")
+    for i in range(15):
+        dx = -1.078 + i * 0.154
+        box((0.062, 0.040, 0.050), (dx, 2.296, 0.155), p["stone"], name="shop_dentil")
+    box((W, 0.055, 0.235), (0, 2.3425, 0.1175), p["stone"], bevel=0.004,
+        name="shop_cornice")
+    box((W, 0.030, 0.280), (0, 2.385, 0.140), p["stone"], bevel=0.003,
+        name="shop_cornice_cap")
+
 
 
 # ---------------------------------------------------------------- 4 腰线
@@ -392,16 +551,17 @@ def build_band_4m():
     box((L, 0.13, 0.07), (0, 0.095, 0.035), p["concrete"], bevel=0.005, name="band_body")
     box((L, 0.05, 0.10), (0, 0.155, 0.05), p["concrete_dark"], bevel=0.004, name="band_cap")
     box((L, 0.03, 0.042), (0, 0.015, 0.021), p["concrete_dark"], bevel=0.003, name="band_drip")
-    # 两道水平凹线，让 0.18 高的带子有层次
+    # 两道水平凹线（用深水泥色而不是近黑，远看不至于变成两道黑杠）
     for gy in (0.062, 0.135):
-        box((L, 0.012, 0.008), (0, gy, 0.0705), p["shadow"], name="band_groove")
+        box((L, 0.012, 0.008), (0, gy, 0.0705), p["concrete_dark"], name="band_groove")
         box((L, 0.010, 0.006), (0, gy + 0.022, 0.0705), p["stone"], name="band_shadow")
-    # 预制块拼缝：每 1 米一道，双线缝
+    # 压顶下沿投影线（浅挑出一道细线脚）
+    box((L, 0.010, 0.010), (0, 0.124, 0.073), p["shadow"], name="band_cap_shadow")
+    # 预制块拼缝：每 0.8 米一道，单条深水泥色窄缝（退在凹线之后，交叉处不共面）
     for jx in (-1.6, -0.8, 0.0, 0.8, 1.6):
-        for off in (-0.012, 0.012):
-            box((0.010, 0.18, 0.006), (jx + off, 0.09, 0.0715), p["shadow"],
-                name="band_joint")
-    # 锚栓：每 0.8 米一颗，埋在压顶下
+        box((0.014, 0.120, 0.006), (jx, 0.103, 0.0705), p["concrete_dark"], name="band_joint")
+        box((0.024, 0.016, 0.004), (jx, 0.168, 0.1002), p["shadow"], name="band_joint_cap")
+    # 锚栓：每 0.4 米一颗，埋在压顶下
     for i in range(10):
         bx = -1.8 + i * 0.4
         if abs(bx) in (0.8, 1.6):
@@ -417,23 +577,26 @@ def build_cornice_4m():
     p = palette()
     L = 4.0
     box((L, 0.05, 0.10), (0, 0.025, 0.05), p["concrete"], bevel=0.004, name="cor_bed")
+    box((L, 0.018, 0.115), (0, 0.009, 0.0575), p["concrete_dark"], bevel=0.002,
+        name="cor_bed_fillet")
     box((L, 0.06, 0.15), (0, 0.08, 0.075), p["concrete"], bevel=0.004, name="cor_step1")
     box((L, 0.08, 0.18), (0, 0.15, 0.09), p["concrete"], bevel=0.004, name="cor_step2")
     box((L, 0.06, 0.20), (0, 0.22, 0.10), p["concrete"], bevel=0.004, name="cor_fascia")
     box((L, 0.04, 0.22), (0, 0.26, 0.11), p["concrete_dark"], bevel=0.004, name="cor_cap")
-    # 齿饰：压在第二级与檐板之间
+    # 齿饰：从第二级正面挑出、顶到檐板下沿（以前只凸出 2 mm，远处看不见）
     for i in range(11):
         dx = -1.8 + i * 0.36
-        box((0.10, 0.055, 0.032), (dx, 0.145, 0.166), p["stone"], name="cor_dentil")
-    # 檐板上三道细线脚
+        box((0.10, 0.050, 0.045), (dx, 0.145, 0.195), p["stone"], name="cor_dentil")
+    # 檐板上三道细线脚（深灰水泥，比纯黑柔和）
     for dy in (0.20, 0.215, 0.235):
-        box((L, 0.008, 0.012), (0, dy, 0.206), p["shadow"], name="cor_line")
+        box((L, 0.008, 0.012), (0, dy, 0.206), p["concrete_dark"], name="cor_line")
     # 檐下滴水线
     box((L - 0.08, 0.014, 0.032), (0, 0.231, 0.198), p["shadow"], name="cor_drip")
     # 两端收边
     for sx in (-1.0, 1.0):
         box((0.02, 0.28, 0.22), (sx * (L / 2 - 0.01), 0.14, 0.11), p["concrete_dark"],
             name="cor_end")
+
 
 
 # ---------------------------------------------------------------- 6 阳台
@@ -598,41 +761,54 @@ def build_awning():
 # ---------------------------------------------------------------- 10 消防梯
 
 def build_fire_escape():
-    """1.2 × 3.0：两层平台（1.05 / 2.10，格栅面）、栏杆、层间踏步与斜梁、竖梯、墙面挂耳。"""
+    """1.2 × 3.0：两层平台（1.05 / 2.10，格栅面）、栏杆、托梁/墙托架、层间踏步与斜梁、竖梯。"""
     p = palette()
     W, D = 1.2, 0.72
     hw = W / 2.0
     levels = (1.05, 2.10)
     deck_t = 0.05
     rail_h = 0.90
-
+    deck_w = W - 0.10
     for ly in levels:
-        # 平台：边框 + 格栅条
-        box((W, deck_t, D), (0, ly - deck_t / 2, D / 2), p["steel"], name="fe_deck")
-        for i in range(7):
-            box((W - 0.10, 0.028, 0.05), (0, ly + 0.012, 0.07 + i * 0.09), p["galv"],
-                name="fe_grate")
+        # 平台：中间板 + 两侧槽钢边梁（对接，不再叠压共面）+ 格栅条
+        box((deck_w, deck_t, D), (0, ly - deck_t / 2, D / 2), p["steel"], name="fe_deck")
+        for i in range(8):
+            box((deck_w - 0.06, 0.028, 0.045), (0, ly + 0.013, 0.06 + i * 0.085),
+                p["galv"], name="fe_grate")
         for sx in (-1.0, 1.0):
-            box((0.05, 0.10, D), (sx * (hw - 0.025), ly - deck_t / 2, D / 2), p["steel"],
+            box((0.05, 0.085, D), (sx * (hw - 0.025), ly - 0.020, D / 2), p["steel"],
                 name="fe_edge")
-        # 墙面挂耳
+            box((0.028, 0.045, D - 0.04), (sx * (hw - 0.014), ly - 0.087, D / 2 + 0.02),
+                p["steel"], name="fe_edge_under")
+        # 平台底：两根横托梁 + 墙边三角托架 + 挂耳螺栓
+        for bz in (0.18, 0.54):
+            box((deck_w, 0.06, 0.05), (0, ly - 0.08, bz), p["steel"], name="fe_joist")
+        for sx in (-1.0, 1.0):
+            tri_prism([(ly - 0.44, 0.0), (ly - 0.11, 0.0), (ly - 0.11, 0.38)],
+                      sx * 0.46, 0.045, p["steel"], name="fe_wall_brace")
         for tx in (-0.42, 0.42):
             box((0.10, 0.14, 0.05), (tx, ly - 0.06, 0.025), p["steel"], name="fe_wall_tab")
+            cyl(0.013, 0.012, (tx, ly - 0.11, 0.052), p["galv"], rot=rx(HALF), verts=8,
+                name="fe_tab_bolt")
 
-        # 栏杆：立柱 + 上下横杆
+        # 栏杆：立柱 + 上/中/下横杆
         top = ly + rail_h
         for (px, pz) in ((-hw + 0.04, 0.04), (hw - 0.04, 0.04),
                          (-hw + 0.04, D - 0.04), (hw - 0.04, D - 0.04),
                          (0.0, D - 0.04)):
             box((0.04, rail_h, 0.04), (px, (ly + top) / 2, pz), p["steel"],
                 name="fe_post")
+            box((0.055, 0.012, 0.055), (px, top - 0.006, pz), p["steel"], name="fe_post_cap")
         box((W, 0.045, 0.045), (0, top - 0.0225, D - 0.04), p["steel"], name="fe_rail_top")
         box((W, 0.035, 0.035), (0, ly + 0.47, D - 0.04), p["steel"], name="fe_rail_mid")
+        box((W, 0.030, 0.030), (0, ly + 0.20, D - 0.04), p["steel"], name="fe_rail_low")
         for sx in (-1.0, 1.0):
             box((0.045, 0.045, D - 0.02), (sx * (hw - 0.04), top - 0.0225, (D - 0.02) / 2),
                 p["steel"], name="fe_rail_top_side")
             box((0.035, 0.035, D - 0.02), (sx * (hw - 0.04), ly + 0.47, (D - 0.02) / 2),
                 p["steel"], name="fe_rail_mid_side")
+            box((0.030, 0.030, D - 0.02), (sx * (hw - 0.04), ly + 0.20, (D - 0.02) / 2),
+                p["steel"], name="fe_rail_low_side")
 
     # 层间踏步：从下层平台沿 +X 升到上层，7 级
     y0, y1 = levels[0] + 0.02, levels[1]
@@ -648,11 +824,18 @@ def build_fire_escape():
     for sz in (0.10, D - 0.02):
         box((ln, 0.05, 0.032), (0.0, (y0 + y1) / 2, sz), p["steel"], rot=rz(ang),
             name="fe_stringer")
-    # 踏步外侧扶手：低于顶层栏杆，不越出 3.0
+    # 踏步两侧扶手（外侧 + 内侧）+ 3 根扶手小立杆
     strut((-0.50, y0 + 0.78, D - 0.02), (0.48, y0 + 1.55, D - 0.02), 0.019, p["steel"],
           verts=8, name="fe_stair_rail")
+    strut((-0.50, y0 + 0.78, 0.10), (0.48, y0 + 1.55, 0.10), 0.019, p["steel"],
+          verts=8, name="fe_stair_rail_in")
+    for bx in (-0.40, 0.0, 0.40):
+        yr = y0 + 0.78 + (bx + 0.50) * (0.77 / 0.98)
+        ys = y0 + (bx + 0.50) * (y1 - y0) / (run * n)
+        strut((bx, ys, D - 0.02), (bx, yr, D - 0.02), 0.011, p["steel"], verts=6,
+              name="fe_stair_baluster")
 
-    # 竖梯：两根扁钢 + 6 根踏步，从地面通到下层平台
+    # 竖梯：两根扁钢 + 6 根踏步，从地面通到下层平台；两道墙撑 + 2 根横撑
     for sx in (-1.0, 1.0):
         box((0.04, levels[0], 0.04), (sx * 0.21, levels[0] / 2, D + 0.05), p["rust"],
             name="fe_ladder_rail")
@@ -661,28 +844,46 @@ def build_fire_escape():
             verts=8, name="fe_rung")
     for sy in (0.70, 1.00):
         box((0.42, 0.035, 0.032), (0, sy, D + 0.02), p["rust"], name="fe_ladder_tie")
+    for sx in (-1.0, 1.0):
+        for sy in (0.30, 0.92):
+            box((0.035, 0.035, D + 0.04), (sx * 0.21, sy, (D + 0.04) / 2), p["rust"],
+                name="fe_ladder_standoff")
+
 
 
 # ---------------------------------------------------------------- 11 雨落管
 
 def build_downpipe():
-    """0.1 直径 × 3.0 高：管身、两个卡箍 + 墙撑、顶部雨水斗、底部弯头。"""
+    """0.1 直径 × 3.0 高：管身 + 接缝箍 + 两个卡箍/墙撑/螺栓、顶部雨水斗与背板、底部弯头。"""
     p = palette()
     r = 0.05
     zc = 0.065
 
     cyl(r, 2.82, (0, 1.43, zc), p["galv"], verts=16, name="dp_pipe")
-    # 顶部雨水斗：口大底小，上沿翻边（整体收在 3.0 高以内）
+    # 顶部雨水斗：口大底小，上沿翻边；贴墙背板 + 颈部收口
     hzc = 0.150
+    box((0.22, 0.20, 0.018), (0, 2.885, 0.009), p["galv"], name="dp_hopper_back")
     cone(r + 0.004, 0.15, 0.20, (0, 2.90, hzc), p["galv"], verts=16, name="dp_hopper")
     torus(0.148, 0.008, (0, 2.992, hzc), p["galv"], name="dp_hopper_rim")
-    # 两个卡箍 + 墙撑
+    cyl(r + 0.008, 0.030, (0, 2.795, zc), p["galv"], verts=16, name="dp_hopper_neck")
+    # 管身接缝箍（两道）
+    for jy in (0.50, 1.60):
+        cyl(r + 0.005, 0.035, (0, jy, zc), p["galv"], verts=16, name="dp_joint")
+    # 两个卡箍 + 墙撑 + 两侧螺栓
     for cy in (0.85, 2.35):
         cyl(r + 0.018, 0.075, (0, cy, zc), p["steel"], verts=16, name="dp_clamp")
         box((0.09, 0.055, 0.05), (0, cy, 0.025), p["steel"], name="dp_bracket")
+        for bx in (-0.036, 0.036):
+            cyl(0.008, 0.010, (bx, cy, zc + r + 0.019), p["galv"], rot=rx(HALF), verts=8,
+                name="dp_clamp_bolt")
+    # 顶部吊箍：雨水斗下方再拉一道墙撑
+    box((0.12, 0.045, 0.050), (0, 2.70, 0.025), p["galv"], name="dp_top_bracket")
     # 底部弯头：向下折出，贴墙
     cyl(r, 0.16, (0, 0.13, zc + 0.01), p["galv"], verts=16, name="dp_collar")
     strut((0, 0.10, zc), (0, 0.05, zc + 0.12), r, p["galv"], verts=16, name="dp_elbow")
+
+
+
 
 
 # ---------------------------------------------------------------- 12 屋顶水箱
@@ -723,11 +924,24 @@ def build_roof_tank():
         name="rt_valve_body")
     torus(0.052, 0.011, (0.560, BH + 0.12, 0), p["rust"], rot=(0.0, HALF, 0.0),
           name="rt_valve_wheel")
-    # 溢流管与侧面爬梯
-    cyl(0.024, 0.40, (-0.42, BH + 0.56, -0.45), p["galv"], verts=10, name="rt_overflow")
+    # 溢流管：贴着桶身外侧（原先在 (-0.42, ..., -0.45) 离桶外壁 0.14 悬空），
+    # 上下各接一截水平短管回桶身。
+    ox = -(R + 0.03)
+    cyl(0.024, 0.62, (ox, BH + 0.55, 0), p["galv"], verts=10, name="rt_overflow")
+    for oy in (BH + 0.24, BH + 0.86):
+        cyl(0.024, 0.100, (ox + 0.05, oy, 0), p["galv"], rot=(0.0, HALF, 0.0), verts=10,
+            name="rt_overflow_elbow")
+    # 侧面爬梯：两根竖轨 + 4 根横档 + 3 组靠桶支脚（原先四根横档单独浮在桶边）
+    for rz in (-1.0, 1.0):
+        box((0.030, 0.82, 0.030), (R + 0.03, BH + 0.55, rz * 0.135), p["galv"],
+            name="rt_ladder_rail")
     for i in range(4):
-        box((0.028, 0.028, 0.28), (R + 0.02, BH + 0.20 + i * 0.20, 0), p["galv"],
+        box((0.026, 0.026, 0.270), (R + 0.03, BH + 0.20 + i * 0.20, 0), p["galv"],
             name="rt_rung")
+    for sy in (BH + 0.18, BH + 0.56, BH + 0.94):
+        for rz in (-1.0, 1.0):
+            box((0.085, 0.035, 0.035), (R - 0.012, sy, rz * 0.135), p["steel"],
+                name="rt_ladder_standoff")
 
 
 # ---------------------------------------------------------------- 13/14 外墙板
