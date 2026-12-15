@@ -2148,7 +2148,8 @@ class ReconCanvas extends Control:
 	## 头部节点存在就贴着头顶，否则按身高估一个 1.85 米。
 	func _mark_pos(e: Node3D) -> Vector3:
 		var head = e.get("head")
-		if head is Node3D and is_instance_valid(head):
+		# 先判存活：死者头部节点释放后，直接做 `is` 会每帧抛脚本错误。
+		if is_instance_valid(head) and head is Node3D:
 			return (head as Node3D).global_position + Vector3(0.0, 0.28, 0.0)
 		return e.global_position + Vector3(0.0, 1.95, 0.0)
 

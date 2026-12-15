@@ -2160,7 +2160,18 @@ func _ready() -> void:
 				first_required = i
 				break
 		if first_required >= 0:
+			# 取回/护送目标第一次调用只算「拿到手」，真正送达才发完成信号；
+			# 若第一个必做目标恰是这类，先完成送达，再验证遭遇导演增援。
+			var first_kind := String((mission_objs[first_required] as Dictionary).get("kind", ""))
+			if first_kind in ["recover", "rescue"]:
+				player.global_position = director.get("_extraction_pos")
+				director.call("_update_carry_returns")
 			director.call("_complete_objective", first_required)
+		# 世界冻结时完成的波次会挂到解冻后的下一帧；给信号驱动的增援留出处理帧。
+		for _frame in 120:
+			if squad.enemies.size() > enemy_before:
+				break
+			await get_tree().process_frame
 		var enemies_after_wave: int = squad.enemies.size()
 		if enemies_after_wave > enemy_before:
 			print("SMOKE: 遭遇导演按目标补增援 OK (%d -> %d)" % [enemy_before, enemies_after_wave])

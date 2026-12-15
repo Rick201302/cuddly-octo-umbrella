@@ -90,7 +90,7 @@ func _find_trigger() -> Node3D:
 		groups = [TRIGGER_GROUP_PLAYER, TRIGGER_GROUP_REMOTE]
 	for group in groups:
 		for node in get_tree().get_nodes_in_group(group):
-			if node is Node3D and is_instance_valid(node):
+			if is_instance_valid(node) and node is Node3D:
 				if global_position.distance_to(node.global_position) <= radius:
 					return node
 	return null

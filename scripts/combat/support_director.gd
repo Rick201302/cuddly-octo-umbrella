@@ -2484,7 +2484,8 @@ func _recon_has_sight(eye: Vector3, body: Node3D) -> bool:
 		return false
 	var head = body.get("head")
 	var to := body.global_position + Vector3(0.0, 1.5, 0.0)
-	if head is Node3D:
+	# 目标可能在侦察途中被移除：先验存活，避免对已释放对象做 `is` 判定。
+	if is_instance_valid(head) and head is Node3D:
 		to = (head as Node3D).global_position
 	var query := PhysicsRayQueryParameters3D.create(eye, to, 1)
 	return space.intersect_ray(query).is_empty()
