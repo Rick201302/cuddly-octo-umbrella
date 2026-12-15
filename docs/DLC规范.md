@@ -1,160 +1,111 @@
-# DLC 规范
+# TacticalStrike DLC 规范
 
-TacticalStrike 的 DLC 是**纯数据包**：只有一个 `dlc.json` 加若干资源文件（模型、贴图、音频），
-不执行任何脚本，不允许 `res://` 之外的绝对路径。加载器在 `scripts/game/dlc_manager.gd`，
-原版四章战役本身就是第一个 DLC：`res://dlc/core_campaign/dlc.json`。
+> 校验与模板的操作说明以 [DLC校验与模板](DLC校验与模板.md) 为准；本文只讲数据规范。DLC 是**纯数据包**，不执行脚本，不能改引擎/工程版本，也不能改结算、经济与 AI 决策。
 
-## 目录与搜索顺序
+## 1. 包结构与加载
 
-| 目录 | 用途 |
+- 一个 DLC 是文件夹，至少包含 `dlc.json`，可选包内资源（GLB 模型等）。
+- 运行时搜索目录：`res://dlc/<名>/dlc.json`、`user://dlc/<名>/dlc.json`、`user://mods/dlc/<名>/dlc.json`；只扫描这些目录的直接子目录，不递归到 `templates/` 下的模板。
+- 按上述顺序扫描；后扫描的同 `id` 包会整包替换先扫描到的。坏包被隔离，不影响其它包。
+- 启用状态保存在 `user://dlc_state.cfg` 的 `[dlc]` 段，`<id>=true/false`；未写配置时默认启用。顶层 `enabled` 也参与加载判断。
+- 原版战役自身以 `dlc/core_campaign/dlc.json` 作为数据包表达；新包不得复用原版章节 id。
+
+## 2. 顶层字段
+
+只认以下 8 个字段：
+
+| 字段 | 要求 |
 |---|---|
-| `res://dlc/<任意名>/dlc.json` | 随游戏分发的内置 DLC |
-| `user://dlc/<任意名>/dlc.json` | 玩家安装的 DLC |
-| `user://mods/dlc/<任意名>/dlc.json` | 模组页目录下的 DLC |
+| `id` | 非空字符串，全局唯一 |
+| `name` | 非空字符串 |
+| `version` | 版本字符串 |
+| `author` | 作者字符串 |
+| `description` | 说明字符串 |
+| `enabled` | 布尔值 |
+| `chapters` | 章节数组，可为空（空章节包回退内置战役） |
+| `content` | 内容对象，只认下节列出的键 |
 
-每层只认一级子目录，包自身的目录名不作要求。按上表顺序扫描；**同一个 `id` 出现在多处时，后扫描到的整个包替换先扫描到的**。
-启用状态存在 `user://dlc_state.cfg`（`[dlc]` 段，`id=true/false`），与存档槽无关，换槽依然生效；
-没写过的包默认启用（`dlc_manager.gd:284`）。
+## 3. 内容覆盖（`content`）
 
-## dlc.json 结构
+`content` 只认 `items`、`item_overrides`、`weapons`、`weapon_overrides`、`enemies`、`enemy_overrides`、`models`。
 
-```json
-{
-  "id": "core_campaign",
-  "name": "原版战役",
-  "version": "1.0.0",
-  "author": "TacticalStrike",
-  "description": "原版四章战役：入城、断电、求救、清算。",
-  "enabled": true,
-  "chapters": [],
-  "content": {
-    "items": [],
-    "item_overrides": {},
-    "weapons": [],
-    "weapon_overrides": {},
-    "enemies": [],
-    "enemy_overrides": {},
-    "models": {}
-  }
-}
-```
+- `items`：新增消耗品/弹药/任务物品（`consumable` / `ammo` / `mission_item`），`id` 不得与内置表冲突。
+- `item_overrides`：只用于修改内置的耗材、弹药、任务物品表，浅合并且只能覆盖已有条目；不能改本包新增物品、配件或护甲。
+- `weapons`：新增武器，字段只能使用 `WeaponDefs._make()` 读取的名字，见下节。`id` 不能与内置或包内已有武器重复。
+- `weapon_overrides`：按武器 id 覆盖内置武器或本包新增武器；允许改数值字段，**不能改 `id`**。
+- `enemies`：新增兵种条目，必须有 `id` 和 `kind`，`kind` 不能撞内置或包内重复。新 kind 只有兜底 AI，不建议在 DLC 里造新兵种。
+- `enemy_overrides`：键是兵种 `kind`，只能覆盖已有 kind 的数值，**不能改 `kind`**。
+- `models`：见第 5 节。
 
-顶层键只有这 8 个会被读取（`dlc_manager.gd:17`），其余忽略。全部可省略：
-缺 `id` 时用目录名兜底，缺 `name` 时同样用目录名。
+## 4. 武器字段（以 `WeaponDefs._make()` 为准）
 
-- `enabled`：默认启用状态，会被 `user://dlc_state.cfg` 里的用户选择覆盖。
-- **坏包不会让游戏崩**：`dlc.json` 不是合法 JSON 对象时，该包装载失败、`error` 字段记原因、
-  强制停用，其它包照常工作。字段类型不对一律当没写。
+必填：`id, name, caliber, slot, mode, style, fire_interval, mag, reserve, reload, range, optic, price, hip, ads`。
+可选：`ammo, caliber_id, scale, pellets, shell, len, special, weight, sfx`。
 
-## chapters：剧情章节
+- `id`：字符串，唯一；覆盖层不可改。
+- `name`：显示名。`caliber`：口径字符串，如 `"5.56x45mm"`、`"9x19mm"`。
+- `slot`：`large` 或 `sidearm`（旧文档里的 `primary` 已不存在）。
+- `style`：`rifle` / `smg` / `shotgun` / `sniper` / `pistol` / `lmg`；`mode`：`auto` / `semi` / `bolt`，只有 `auto` 会推导为全自动。
+- `fire_interval`、`reload`、`range`、`hip`、`ads` 为正数；`mag`、`reserve` 为非负整数；`price` 为正整数。
+- `optic` 必须是内置配件表 `optic` 槽中的已有 id（模板示例用 `reddot_tube`；无瞄具可用机瞄 id，以 `weapon_defs.gd` 与配件表为准）。
+- 旧字段名 `display_name`、`firing_mode`、`mag_size`、`max_range` 等不是合法 JSON 字段，会报错并提示正确字段；可选的 `caliber_id` 是合法字段。
 
-数组，每项是一章，字段与 `scripts/game/campaign.gd` 的 `CHAPTERS` 完全一致：
+修正后的新增武器示例（放进 `content.weapons` 数组；字段名以 `_make()` 为准，数值仅为示例）：
 
 ```json
 {
-  "id": "01", "name": "入城", "subtitle": "...",
-  "map_id": "ruined", "map_size": "small", "time_mode": "day", "night": false,
-  "faction": "bandit", "enemy_count": 6,
-  "objectives": ["clear_area", "intel"], "extraction": true,
-  "boss": false, "allies": 2, "reward_points": 0, "reward_credits": 1500,
-  "loadout": {}, "tips": []
+  "id": "example_carbine_556",
+  "name": "示例卡宾枪",
+  "caliber": "5.56x45mm",
+  "slot": "large",
+  "mode": "auto",
+  "style": "rifle",
+  "fire_interval": 0.1,
+  "mag": 30,
+  "reserve": 120,
+  "reload": 2.4,
+  "range": 300,
+  "optic": "reddot_tube",
+  "price": 1800,
+  "hip": 2.2,
+  "ads": 0.25
 }
 ```
 
-- 只校验 `id` 非空（`name` 缺失时用 `id` 填）；其余字段原样透传给 `campaign.gd`。
-- **章节 id 全局唯一**：多个已启用 DLC 声明同一 id 时，以扫描顺序靠前的包为准，后面的静默丢弃
-  （`dlc_manager.gd:313-318`，避免同名章节把玩家存档指向另一章）。
-- 所有已启用包的章节按包顺序拼接，大厅「剧情」页按包分组显示，解锁顺序沿用 `campaign.gd`
-  （第一章恒开，其余要前一章通关）。
-- 一个 `chapters` 为空的包不影响原版战役：`campaign.gd` 在 `chapters()` 返回空时退回内置 `CHAPTERS`。
-
-## content.items / content.item_overrides：物品
-
-`items` 是**新增物品**，每项必须带 `id` 与 `kind`，否则整条丢弃（`dlc_manager.gd:342-346`）。
-`kind` 决定它进哪张表：`consumable` / `ammo` / `mission_item`（其它 kind 目前不会被查询到）。
-
-`item_overrides` 是 `{ "物品id": { 要覆盖的字段 } }`，只能改**已存在**的 id，
-未命中的新 id 被忽略（新增请用 `items`）。合并方式是字典浅合并：给出的键覆盖原值，
-没给出的键保持原值（`Items._dlc_patch` 用 `duplicate()` 后 `merge(extra, true)`）。
+覆盖内置武器时只写要改的字段，且不写 `id`：
 
 ```json
-{
-  "item_overrides": {
-    "bandage": { "name": "战地绷带", "price": 320 }
-  },
-  "items": [
-    { "id": "test_stim", "kind": "consumable", "name": "试验兴奋剂", "price": 260,
-      "heal": 10, "adrenaline": 6 }
-  ]
+"weapon_overrides": {
+  "ar15": { "price": 1900 }
 }
 ```
 
-生效位置：`Items.consumable()` / `all_consumables()` / `ammo_def()` / `ammo()` / `mission_item()`，
-以及统一入口 `Items.item(id)`（`scripts/game/items.gd`）。
+注意：`id`/`name` 等对象属性名与 JSON 字段名不同；以本节的 `_make()` 字段为准，不要把旧的 `display_name`、`mag_size`、`firing_mode` 写进 DLC。
 
-**能改的字段就是这些查询函数返回字典里本来就有的键**，例如耗材的 `name`/`price`/`desc`/`heal`/
-`blood`/`stop_bleed`/`pain`/`stamina`/`weight`，弹药的 `name`/`price`/`damage`/`pen` 等。
-**物品效果的计算写死在 `scripts/player/player.gd` 的 `use_medical()` / `_finish_medical()`**，
-DLC 只能改这些字段的数值，改不了效果逻辑（要新效果就得改代码，不在 DLC 范围内）。
+## 5. 模型映射（`models`）
 
-## content.weapons / content.weapon_overrides：武器
+- 键只能是 `weapon:<武器id>` 或 `character:<兵种kind>`，被引用的武器或兵种必须在原版或本包中存在。
+- 路径必须使用正斜杠、以 `.glb` 结尾，且位于下列前缀之一：`res://dlc/<目录名>/`、`user://dlc/<目录名>/`、`user://mods/dlc/<目录名>/`；`<目录名>` 必须等于 `dlc.json` 所在文件夹名，不允许 `..` 跳出。
+- `res://` 前缀会检查文件是否实际存在；`user://` 属于玩家数据目录，离线只检查路径结构。模型缺失或非法时回退默认模型。
 
-`weapons` 新增武器，`id` 必填。数值走 `WeaponDefs._make()` 同一条构造链，
-合法键与 `scripts/weapons/weapon_defs.gd` 的 `DATA` 表一致：`id`/`display_name`/`caliber`/
-`slot`/`firing_mode`/`ammo_id`/`caliber_id`/`damage_scale`/`fire_interval`/`mag_size`/
-`reserve`/`reload`/`shell_reload`/`max_range`/`pellets`/`automatic`/`optic`/`price` 等。
+## 6. 章节字段
 
-`weapon_overrides` 是 `{ "武器id": { 覆盖字段 } }`，在 `_make()` 第一行合并，所以**任何 DATA 表里的
-武器都能改**（伤害系数、射速、弹匣、后坐、价格、显示名）。
+章节字段与内置战役 `campaign.gd` 的 `CHAPTERS` 一致，常用字段如 `id, name, subtitle, map_id, map_size, time_mode, night, faction, enemy_count, objectives, extraction, boss, allies, reward_points, reward_credits, loadout, tips`；具体合法值与类型由校验器对照运行时表检查。
 
-```json
-{
-  "weapon_overrides": { "ar15": { "display_name": "测试 M4", "price": 12345 } },
-  "weapons": [ { "id": "test_smg", "display_name": "试验冲锋枪", "caliber": "9mm",
-                 "slot": "primary", "mag_size": 30, "fire_interval": 0.06 } ]
-}
+- `id` 必填、包内唯一，第三方包不能使用内置章节 id `01`–`04`。
+- `tips` 每项只认 `at`（数值且 ≥ 0）和非空 `text`。
+- `loadout.slots` 只认 `large1`、`large2`、`sidearm`；`attachments` 里的武器必须在 `slots` 中且配件 id 属于内置配件表；`ammo` 的槽位必须有已配武器且 `type` 为已知弹药；医疗只认内置 `MEDICAL_IDS`（`vital_monitor` 不在其中）。
+- 可直接以 [最小模板](../dlc/templates/minimal/dlc.json) 为起点：一个 `ruined`/`small`/`day` 的 `bandit` 清剿章节，配原版 `ar15`、`pistol`，`content` 为空，不覆盖任何原版内容。模板位于 `dlc/templates/minimal/`，不会被运行时当成真实 DLC 加载；制作时复制到 `dlc/<目录名>/` 或 `user://dlc/<目录名>/` 后再改。
+
+## 7. 校验流程
+
+在项目根目录执行：
+
+```powershell
+& 'C:\Program Files\python\python.exe' tools/validate_dlc.py dlc/core_campaign/dlc.json dlc/templates/minimal/dlc.json
+& 'C:\Program Files\python\python.exe' dev/dlc_validator_check.py
 ```
 
-新武器会自动进 `all()` / `by_id()` / `by_slot()`，因而军械库、商店、配装都能看到；
-是否算「特殊武器」由 `is_special()` 的既有规则决定，DLC 不额外开洞。
-
-## content.enemies / content.enemy_overrides：敌人
-
-`enemy_overrides` 形状照抄 `scripts/ai/factions.gd:121` 的 `apply_modifiers()`：
-`{ "兵种kind": { 覆盖字段 } }`，用 `duplicate(true)` 后 `merge` 进 `EnemyTypes.by_kind()` 的返回值。
-可以改 `health`/`speed`/`damage_scale`/`accuracy`/`reaction`/`fov`/`armor`/`weapon`/`loot` 等
-`enemy_types.gd` 里各 `_kind()` 返回的键。
-
-`enemies` 新增兵种：`id` 必填，会追加进 `EnemyTypes.all()`。**但 AI 行为、赏金、提前量、
-武器分支在代码里按 kind 硬编码**（`scripts/ai/enemy.gd:3486-3511` 的提前量 match、`game_state.gd:451-462`
-的赏金表、`squad.gd` 的角色分配），所以新 kind 目前只能继承 `by_kind()` 的兜底行为，
-**不建议在 DLC 里造新兵种**；改数值请用 `enemy_overrides`。
-
-## content.models：模型路径覆盖
-
-`{ "键": "res://路径.glb" }`，键的格式：
-
-| 键 | 影响 |
-|---|---|
-| `weapon:<武器id>` | 该武器用的 GLB（`WeaponGlb.model_path()`） |
-| `character:<兵种kind>` | 该兵种的士兵模型（`EnemyTypes._dlc_apply()` 写入 `body_glb`） |
-
-**资源不存在时静默回退**：`model_path()` 检查 `ResourceLoader.exists()`，不通过就返回空串，
-武器回到 `res://assets/weapons/<id>.glb`、兵种回到默认 `soldier_body.glb`（`dlc_manager.gd:212-220`）。
-模型文件必须随包放在 `res://dlc/<包名>/` 或 `user://dlc/<包名>/` 下，
-GDScript 侧只认 `.glb`（Godot 导入后的 `.glb.import` 由引擎自己生成，不要手写）。
-
-## 编写与验证流程
-
-1. 建目录 `user://dlc/<你的包名>/`，写 `dlc.json`（Windows 下 `user://` 是 `%APPDATA%\Godot\app_userdata\Tactical Strike\`）。
-2. 游戏里打开大厅 →「模组」页，能看到「剧情 DLC」列表和该包；点「启用/停用」立刻重载覆盖层，不用重启。
-3. 大厅「剧情」页看章节是否出现；军械库/商店看物品与武器；训练场开一局看敌人血量与模型。
-4. 自检：`godot --headless --path . res://dev/dlc_check.tscn`，末行 `DLC: 失败=0`。
-   该场景会造临时包与坏包，验证覆盖、回退、坏包隔离，跑完自己清理。
-
-## 明确不支持
-
-- 执行脚本、注册回调、改结算/经济/AI 决策逻辑（需要用代码改，不走 DLC）。
-- 覆盖地图几何与关卡布局（地图走 `user://maps` 与 `building_kit`，不是 DLC 机制）。
-- 加新 `kind` 的 AI 兵种行为（见上）。
-- 依赖其它 DLC 或声明版本要求（没有依赖解析，只有扫描顺序）。
+- 第一个命令是离线校验器：可传一个或多个 `dlc.json`，也可直接传包目录；退出码 0 通过、1 校验错误/路径不存在、2 运行时约束表读取失败。
+- 第二个命令是校验器自测：当前 40 项全部通过（离线测试，不启动游戏）。
+- 校验器是离线静态检查，不检查模型渲染、手感与数值平衡，也不能替代真机实际加载测试；通过后仍需进游戏实测自己的 DLC。完整校验范围见 [DLC校验与模板](DLC校验与模板.md)。
