@@ -41,6 +41,8 @@ const HOUSE_DIMS := {
 	"house_8x4": Vector2(8.0, 4.0),
 	"house_8x8": Vector2(8.0, 8.0),
 	"house_3story": Vector2(8.0, 8.0),
+	"house_shopflat": Vector2(8.0, 4.0),
+	"house_cornerstore": Vector2(8.0, 4.0),
 	"wall_door": Vector2(4.0, 4.0),
 }
 
@@ -52,6 +54,8 @@ const HOUSE_DOOR_SIDES := {
 	"house_8x4": [1, 2],
 	"house_8x8": [0, 1],
 	"house_3story": [0, 1],
+	"house_shopflat": [1],
+	"house_cornerstore": [1, 3],
 	"wall_door": [0, 1, 2, 3],
 }
 

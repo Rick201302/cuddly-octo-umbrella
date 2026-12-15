@@ -46,6 +46,10 @@ static func build(kit, parent: Node3D, id: String) -> void:
 		"tire_single": _tire_single(kit, parent)
 		"dead_tree": _dead_tree(kit, parent)
 		"traffic_cone": _traffic_cone(kit, parent)
+		"vending_machine": _vending_machine(kit, parent)
+		"phone_booth": _phone_booth(kit, parent)
+		"dumpster": _dumpster(kit, parent)
+		"utility_transformer": _utility_transformer(kit, parent)
 
 
 ## 空心盒的导航塞板：只带碰撞、没有网格，挂在车身/箱体自己的静态体上。
@@ -473,3 +477,120 @@ static func _traffic_cone(kit, p: Node3D) -> void:
 	cone.material_override = orange
 	cone.position = Vector3(0, 0.36, 0)
 	p.add_child(cone)
+
+
+## 自动售货机：1.0×0.7 米机身，正面自发光商品窗、按钮列和取货口；单块 1.95 米高碰撞。
+static func _vending_machine(kit, p: Node3D) -> void:
+	var body = kit.mat_simple(Color(0.11, 0.24, 0.25), "metal", 0.7)
+	var trim = kit.mat_simple(Color(0.28, 0.33, 0.34), "metal", 0.6)
+	var dark = kit.mat_metal_dark()
+	kit.add_box(p, Vector3(0, 1.0, 0), Vector3(0.95, 1.95, 0.70), body)
+	kit.add_box(p, Vector3(0, 0.07, 0), Vector3(1.0, 0.14, 0.76), dark)
+	kit.add_box(p, Vector3(0, 2.0, 0), Vector3(1.02, 0.09, 0.78), trim)
+	kit.add_visual(p, Vector3(-0.16, 1.30, 0.356), Vector3(0.50, 0.86, 0.02),
+		kit.mat_simple(Color(0.05, 0.09, 0.11), "metal", 0.25))
+	var lights := [Color(0.85, 0.36, 0.22), Color(0.86, 0.68, 0.28), Color(0.28, 0.58, 0.50)]
+	for row in 3:
+		for col in 3:
+			var cm = _glow(kit, lights[(row + col) % 3], 1.0)
+			kit.add_visual(p, Vector3(-0.33 + float(col) * 0.17, 1.04 + float(row) * 0.27, 0.372),
+				Vector3(0.11, 0.21, 0.035), cm)
+	kit.add_visual(p, Vector3(0, 1.84, 0.36), Vector3(0.80, 0.15, 0.025),
+		_glow(kit, Color(0.38, 0.68, 0.70), 1.2))
+	kit.add_visual(p, Vector3(0.34, 1.31, 0.36), Vector3(0.15, 0.64, 0.025), trim)
+	for i in 6:
+		kit.add_visual(p, Vector3(0.34, 1.56 - float(i) * 0.085, 0.378), Vector3(0.065, 0.04, 0.02),
+			_glow(kit, Color(0.65, 0.65, 0.55), 0.4))
+	kit.add_visual(p, Vector3(-0.18, 0.48, 0.365), Vector3(0.42, 0.22, 0.03), dark)
+	kit.add_visual(p, Vector3(0.18, 0.48, 0.365), Vector3(0.14, 0.12, 0.03), trim)
+	kit.add_visual(p, Vector3(0.30, 0.90, 0.36), Vector3(0.055, 0.22, 0.025), dark)
+	kit.add_visual(p, Vector3(-0.30, 0.20, 0.36), Vector3(0.20, 0.16, 0.02),
+		kit.mat_simple(Color(0.42, 0.22, 0.12), "metal", 0.9))
+
+
+## 公用电话亭：0.98×0.98 米占地，四角金属框 + 深色玻璃围板 + 顶灯条，内部挂电话机。
+## 碰撞用一个 0.92×2.08×0.92 的实心盒（亭子不可进入，和街机/电话亭玩法一致）。
+static func _phone_booth(kit, p: Node3D) -> void:
+	var frame = kit.mat_simple(Color(0.17, 0.29, 0.30), "metal", 0.7)
+	var glass = kit.mat_glass()
+	var dark = kit.mat_metal_dark()
+	kit.add_box(p, Vector3(0, 0.06, 0), Vector3(0.98, 0.12, 0.98),
+		kit.mat_simple(Color(0.24, 0.25, 0.24), "concrete", 0.8))
+	kit.add_collider(p, Vector3(0, 1.16, 0), Vector3(0.92, 2.08, 0.92))
+	for sx in [-0.43, 0.43]:
+		for sz in [-0.43, 0.43]:
+			kit.add_visual(p, Vector3(sx, 1.17, sz), Vector3(0.07, 2.1, 0.07), frame)
+	kit.add_box(p, Vector3(0, 2.27, 0), Vector3(1.04, 0.14, 1.04), frame)
+	kit.add_visual(p, Vector3(0, 1.20, -0.43), Vector3(0.80, 1.95, 0.035), glass)
+	kit.add_visual(p, Vector3(-0.43, 1.20, 0), Vector3(0.035, 1.95, 0.80), glass)
+	kit.add_visual(p, Vector3(0.43, 1.20, 0), Vector3(0.035, 1.95, 0.80), glass)
+	kit.add_visual(p, Vector3(0, 0.50, 0.43), Vector3(0.80, 0.68, 0.035), glass)
+	kit.add_visual(p, Vector3(0, 1.80, 0.43), Vector3(0.80, 0.70, 0.035), glass)
+	kit.add_visual(p, Vector3(0.30, 1.12, 0.455), Vector3(0.035, 0.32, 0.035), dark)
+	# 电话机：深色机身 + 亮屏 + 3×3 按键 + 橙色听筒
+	kit.add_visual(p, Vector3(0, 1.42, -0.36), Vector3(0.36, 0.50, 0.14),
+		kit.mat_simple(Color(0.10, 0.11, 0.12), "metal", 0.55))
+	kit.add_visual(p, Vector3(0, 1.54, -0.28), Vector3(0.22, 0.14, 0.04),
+		_glow(kit, Color(0.34, 0.66, 0.60), 0.9))
+	for r in 3:
+		for c in 3:
+			kit.add_visual(p, Vector3(-0.055 + float(c) * 0.055, 1.34 - float(r) * 0.045, -0.28),
+				Vector3(0.038, 0.026, 0.02), kit.mat_simple(Color(0.55, 0.56, 0.52), "metal", 0.6))
+	kit.add_visual(p, Vector3(-0.28, 1.44, -0.35), Vector3(0.10, 0.34, 0.10),
+		kit.mat_simple(Color(0.62, 0.24, 0.08), "metal", 0.7))
+	for i in 3:
+		kit.add_visual(p, Vector3(-0.24 + float(i) * 0.24, 2.28, 0.535), Vector3(0.18, 0.10, 0.03),
+		_glow(kit, Color(0.45, 0.68, 0.72), 1.0))
+
+
+## 废料垃圾斗：1.92×0.96 米箱体 + 斜盖、侧面加强筋、警示牌、四轮与锈斑；全高 1.25 米。
+static func _dumpster(kit, p: Node3D) -> void:
+	var green = kit.mat_simple(Color(0.16, 0.32, 0.23), "metal", 0.8)
+	var lidmat = kit.mat_simple(Color(0.11, 0.24, 0.18), "metal", 0.8)
+	var dark = kit.mat_metal_dark()
+	var rib = kit.mat_simple(Color(0.22, 0.40, 0.29), "metal", 0.75)
+	kit.add_box(p, Vector3(0, 0.56, 0), Vector3(1.92, 0.96, 0.96), green)
+	kit.add_box(p, Vector3(0, 1.11, -0.05), Vector3(2.0, 0.12, 1.04), lidmat, Vector3(-0.16, 0.0, 0.0))
+	for x in [-0.78, -0.39, 0.0, 0.39, 0.78]:
+		kit.add_visual(p, Vector3(x, 0.56, 0.49), Vector3(0.065, 0.78, 0.045), rib)
+		kit.add_visual(p, Vector3(x, 0.56, -0.49), Vector3(0.065, 0.78, 0.045), rib)
+	for x in [-0.74, 0.74]:
+		for z in [-0.33, 0.33]:
+			kit.add_cylinder(p, Vector3(x, 0.15, z), 0.15, 0.10, dark, Vector3(PI * 0.5, 0.0, 0.0), false)
+	kit.add_visual(p, Vector3(0.0, 0.68, 0.512), Vector3(0.58, 0.30, 0.025),
+		kit.mat_simple(Color(0.78, 0.60, 0.14), "metal", 0.75))
+	kit.add_visual(p, Vector3(0.0, 0.68, 0.53), Vector3(0.42, 0.055, 0.012), dark)
+	kit.add_visual(p, Vector3(-0.26, 0.22, 0.512), Vector3(0.30, 0.16, 0.02),
+		kit.mat_simple(Color(0.36, 0.20, 0.11), "metal", 0.95))
+	kit.add_visual(p, Vector3(0.48, 1.01, 0.0), Vector3(0.12, 0.10, 0.05), dark)
+
+
+## 箱式变压器：1.55×1.12 米混凝土基座、带散热片的钢箱、黄底警示牌与三只瓷绝缘子。
+## 外观是街边独立电力设备，不是已有的小型室内 generator。
+static func _utility_transformer(kit, p: Node3D) -> void:
+	var tank = kit.mat_simple(Color(0.29, 0.36, 0.32), "metal", 0.7)
+	var fin = kit.mat_simple(Color(0.21, 0.27, 0.25), "metal", 0.65)
+	var dark = kit.mat_metal_dark()
+	var insul = kit.mat_simple(Color(0.64, 0.60, 0.50), "concrete", 0.65)
+	kit.add_box(p, Vector3(0, 0.09, 0), Vector3(1.55, 0.18, 1.12),
+		kit.mat_simple(Color(0.50, 0.50, 0.47), "concrete", 0.8))
+	kit.add_box(p, Vector3(0, 0.95, 0), Vector3(1.16, 1.42, 0.86), tank)
+	kit.add_visual(p, Vector3(0, 1.68, 0), Vector3(1.22, 0.06, 0.92), fin)
+	for sx in [-0.62, 0.62]:
+		for i in 7:
+			kit.add_visual(p, Vector3(sx, 0.96, -0.34 + float(i) * 0.11),
+				Vector3(0.075, 1.16, 0.045), fin)
+	kit.add_visual(p, Vector3(0, 0.88, 0.435), Vector3(1.0, 1.12, 0.02), fin)
+	kit.add_visual(p, Vector3(0, 1.16, 0.452), Vector3(0.43, 0.34, 0.02),
+		kit.mat_simple(Color(0.82, 0.62, 0.12), "metal", 0.7))
+	kit.add_visual(p, Vector3(-0.012, 1.19, 0.468), Vector3(0.055, 0.17, 0.015), dark, Vector3(0, 0, -0.35))
+	kit.add_visual(p, Vector3(0.018, 1.11, 0.468), Vector3(0.055, 0.17, 0.015), dark, Vector3(0, 0, -0.35))
+	for i in 5:
+		kit.add_visual(p, Vector3(0.0, 0.46 + float(i) * 0.055, 0.448), Vector3(0.72, 0.022, 0.02), dark)
+	for ix in [-0.34, 0.0, 0.34]:
+		kit.add_cylinder(p, Vector3(ix, 1.83, -0.20), 0.07, 0.30, insul, Vector3.ZERO, false)
+		kit.add_visual(p, Vector3(ix, 1.98, -0.20), Vector3(0.12, 0.035, 0.12), dark)
+	kit.add_visual(p, Vector3(0.61, 0.58, 0.20), Vector3(0.09, 0.72, 0.09), dark)
+	kit.add_visual(p, Vector3(0.61, 0.97, 0.20), Vector3(0.09, 0.09, 0.28), dark)
+	kit.add_visual(p, Vector3(-0.44, 1.26, 0.452), Vector3(0.14, 0.06, 0.02),
+		kit.mat_simple(Color(0.62, 0.22, 0.10), "metal", 0.8))

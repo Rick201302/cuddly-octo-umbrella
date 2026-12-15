@@ -108,6 +108,8 @@ const TILES := {
 	"house_2story": {"cat": "house", "label": "两层民居", "w": 1, "d": 1, "rot90": true, "cover": false, "building": true},
 	"house_3story": {"cat": "house", "label": "三层公寓", "w": 2, "d": 2, "rot90": true, "cover": false, "building": true},
 	"house_awning": {"cat": "house", "label": "雨棚店铺", "w": 2, "d": 1, "rot90": true, "cover": false, "building": true},
+	"house_shopflat": {"cat": "house", "label": "商住骑楼", "w": 2, "d": 1, "rot90": true, "cover": false, "building": true},
+	"house_cornerstore": {"cat": "house", "label": "转角便利店", "w": 2, "d": 1, "rot90": true, "cover": false, "building": true},
 
 	# ---- 屋顶 ----
 	"roof_flat": {"cat": "roof", "label": "平顶", "w": 1, "d": 1, "rot90": true, "cover": false, "building": false},
@@ -150,6 +152,10 @@ const TILES := {
 	"tire_single": {"cat": "street", "label": "单只轮胎", "w": 1, "d": 1, "rot90": false, "cover": false, "building": false},
 	"dead_tree": {"cat": "street", "label": "枯树", "w": 1, "d": 1, "rot90": false, "cover": false, "building": false},
 	"traffic_cone": {"cat": "street", "label": "交通锥", "w": 1, "d": 1, "rot90": false, "cover": false, "building": false},
+	"vending_machine": {"cat": "prop", "label": "自动售货机", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"phone_booth": {"cat": "street", "label": "公用电话亭", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"dumpster": {"cat": "prop", "label": "废料垃圾斗", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
+	"utility_transformer": {"cat": "street", "label": "箱式变压器", "w": 1, "d": 1, "rot90": true, "cover": true, "building": false},
 }
 
 
@@ -210,6 +216,10 @@ const COVER_SHAPES := {
 	# ---- 街道小件 ----
 	"concrete_block": {"hx": 0.8, "hz": 0.55, "sides": "xXzZ", "top": 1.25},
 	"cable_spool": {"hx": 0.32, "hz": 0.55, "sides": "zZ", "top": 1.1},
+	"vending_machine": {"hx": 0.52, "hz": 0.4, "sides": "xXzZ", "top": 1.95},
+	"phone_booth": {"hx": 0.48, "hz": 0.48, "sides": "xXzZ", "top": 2.3},
+	"dumpster": {"hx": 0.98, "hz": 0.55, "sides": "xXzZ", "top": 1.25},
+	"utility_transformer": {"hx": 0.8, "hz": 0.62, "sides": "xXzZ", "top": 2.05},
 	# ---- 沙丘坡：本地 +Z 是坡脚、-Z 是坡顶；陡坎从 z=-0.4 起 ----
 	# 只在坡脚给一个点：站在平沙上、被整条沙坎挡住；坡顶和脊顶是制高点，不给点。
 	"dune_slope": {"points": [[0.0, 0.5]], "blocks": [[0.0, -0.4]], "top": 2.0},

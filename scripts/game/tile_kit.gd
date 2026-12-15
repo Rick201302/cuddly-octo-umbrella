@@ -201,6 +201,8 @@ func build(parent: Node3D, id: String, center: Vector3, rot_y: float, visual_onl
 		"house_2story": _house_2story(pivot)
 		"house_3story": _house_3story(pivot)
 		"house_awning": _house_awning(pivot)
+		"house_shopflat": _house_shopflat(pivot)
+		"house_cornerstore": _house_cornerstore(pivot)
 		"roof_flat": _roof_flat(pivot)
 		"roof_slope": _roof_slope(pivot)
 		"roof_damaged": _roof_damaged(pivot)
@@ -335,7 +337,7 @@ func building_meta(id: String, center: Vector3, rot_y: float) -> Dictionary:
 	var size := Vector2(fp.x * TileDefsScript.CELL, fp.y * TileDefsScript.CELL)
 	if absf(sin(rot_y)) > 0.5:
 		size = Vector2(size.y, size.x)
-	var floors := 2 if id == "house_2story" else 1
+	var floors := 2 if (id == "house_2story" or id == "house_shopflat") else 1
 	if id == "house_3story":
 		floors = 3
 	var height := FLOOR_H
@@ -346,6 +348,10 @@ func building_meta(id: String, center: Vector3, rot_y: float) -> Dictionary:
 	# dev/map_check 的楼梯断言直接读这张表，不再把踏步尺寸拄写一份在两边。
 	var runs: Array = []
 	if id == "house_2story":
+		height = FLOOR_H * 2.0
+		runs = [_stair_run(TWO_X, TWO_Z0, 1.0, 0.0, TWO_STEPS, TWO_RISE, TWO_RUN, 0.8)]
+	elif id == "house_shopflat":
+		# 8×4 商住骑楼：东侧 3.96 米通宽门店上空铺二层楼板，西侧保留一条直跑梯。
 		height = FLOOR_H * 2.0
 		runs = [_stair_run(TWO_X, TWO_Z0, 1.0, 0.0, TWO_STEPS, TWO_RISE, TWO_RUN, 0.8)]
 	elif id == "house_3story":
@@ -371,6 +377,10 @@ func building_meta(id: String, center: Vector3, rot_y: float) -> Dictionary:
 	# 每层"确定有导航面"的楼面锚点（局部坐标）：跨层连通性就量这几层之间。
 	var nav_levels: Array = []
 	if id == "house_2story":
+		floor_tops = [0.0, TWO_SLAB_TOP]
+		for y in [0.1, TWO_SLAB_TOP + 0.1]:
+			nav_levels.append(Vector3(TWO_NAV_X, y, TWO_NAV_Z))
+	elif id == "house_shopflat":
 		floor_tops = [0.0, TWO_SLAB_TOP]
 		for y in [0.1, TWO_SLAB_TOP + 0.1]:
 			nav_levels.append(Vector3(TWO_NAV_X, y, TWO_NAV_Z))
@@ -2020,6 +2030,100 @@ func _house_2story(p: Node3D) -> void:
 	stair_link.end_position = Vector3(TWO_NAV_X, TWO_SLAB_TOP + 0.05, TWO_NAV_Z)
 	stair_link.bidirectional = true
 	p.add_child(stair_link)
+
+
+## 商住骑楼（8×4 = 2×1 格，两层 6 米）：一层南面是双大橱窗 + 雨棚的店面与收银台，
+## 二层是东侧 3.96 米通宽、西侧留梯井的住宅层。直跑梯复用 house_2story 已实测的
+## 12 级尺寸（TWO_*），楼面/护栏/导航链接的方式保持一致。
+func _house_shopflat(p: Node3D) -> void:
+	_house_shell(p, 8.0, 4.0, FLOOR_H * 2.0, [1], [0, 2, 3], 2,
+		[0.0, TWO_SLAB_TOP], "shop", DOOR_W, {1: 2.6})
+	var slab_mat := mat_simple(Color(0.32, 0.31, 0.29), "concrete")
+	var slab_y := TWO_SLAB_TOP - SLAB_T * 0.5
+	# 二层楼板盖满东侧三开间（x -0.20..3.76），西侧 x < -0.20 上方留作直跑梯井。
+	add_box(p, Vector3(1.78, slab_y, 0.0), Vector3(3.96, SLAB_T, 3.52), slab_mat)
+	add_box(p, Vector3(-0.15, slab_y - 0.09, 0.0), Vector3(0.10, 0.18, 3.52), slab_mat)
+	add_stair_flight(p, TWO_X, TWO_Z0, 1.0, 0.0, TWO_STEPS, TWO_RISE, TWO_RUN,
+		TWO_STAIR_W, mat_metal_dark())
+	# 梯井护栏：中段让出上梯口（z 0.95..1.76），北端补一段防止从二层翻进梯井。
+	add_box(p, Vector3(-0.23, TWO_SLAB_TOP + 0.45, 0.0), Vector3(0.06, 0.9, 1.9), slab_mat)
+	add_box(p, Vector3(-0.23, TWO_SLAB_TOP + 0.45, -1.355), Vector3(0.06, 0.9, 0.81), slab_mat)
+	_add_house_lamps(p, CLEAR_H, 8.0, 4.0)
+	# ---- 一层店面：收银台靠东墙、货架靠北墙，让开南门到梯脚的通道 ----
+	var counter_mat := mat_simple(Color(0.28, 0.22, 0.16), "wood", 0.8)
+	add_box(p, Vector3(3.43, 0.525, -0.55), Vector3(0.56, 1.05, 2.3), counter_mat)
+	add_box(p, Vector3(3.43, 1.085, -0.55), Vector3(0.68, 0.07, 2.42),
+		mat_simple(Color(0.52, 0.48, 0.40), "concrete", 0.7))
+	var till_mat := mat_simple(Color(0.16, 0.18, 0.18), "metal", 0.8)
+	add_visual(p, Vector3(3.42, 1.26, -1.05), Vector3(0.34, 0.27, 0.28), till_mat)
+	add_visual(p, Vector3(3.42, 1.44, -1.05), Vector3(0.26, 0.10, 0.03),
+		mat_simple(Color(0.25, 0.55, 0.40), "metal", 0.8))
+	var shelf_mat := mat_simple(Color(0.25, 0.26, 0.27), "metal", 0.85)
+	add_box(p, Vector3(2.55, 1.0, -1.62), Vector3(1.8, 2.0, 0.28), shelf_mat)
+	for row in 3:
+		add_visual(p, Vector3(2.55, 0.52 + float(row) * 0.55, -1.465),
+			Vector3(1.62, 0.07, 0.04), mat_simple(Color(0.50, 0.45, 0.34), "wood", 0.8))
+		for col in 4:
+			add_visual(p, Vector3(2.03 + float(col) * 0.35, 0.67 + float(row) * 0.55, -1.46),
+				Vector3(0.18, 0.22, 0.12),
+				mat_simple(Color(0.48, 0.20 + float((col + row) % 2) * 0.16, 0.12), "concrete", 0.8))
+	# 骑楼式挑檐：纯视觉、无碰撞，挑出南墙 1.1 米，不改变瓦片占位和导航。
+	var awn_mat := mat_simple(Color(0.28, 0.13, 0.10), "metal", 0.85)
+	add_visual(p, Vector3(0.0, 2.72, 2.55), Vector3(7.56, 0.10, 1.12), awn_mat)
+	add_visual(p, Vector3(0.0, 2.93, 2.04), Vector3(7.56, 0.34, 0.08),
+		mat_simple(Color(0.44, 0.31, 0.18), "metal", 0.8))
+	for i in 5:
+		add_visual(p, Vector3(-2.4 + float(i) * 1.2, 2.93, 2.09), Vector3(0.72, 0.15, 0.02),
+			mat_simple(Color(0.82, 0.72, 0.46), "metal", 0.7))
+	for bx in [-3.55, 3.55]:
+		add_visual(p, Vector3(bx, 2.36, 2.52), Vector3(0.06, 0.06, 1.08), awn_mat, Vector3(-0.55, 0.0, 0.0))
+		add_visual(p, Vector3(bx, 2.60, 2.04), Vector3(0.07, 0.42, 0.07), awn_mat)
+	# ---- 二层家具靠墙：不碰楼板导航锚点 (TWO_NAV_X, TWO_NAV_Z) 和梯口 ----
+	_ts_prop(p, "locker", Vector3(3.18, TWO_SLAB_TOP, -1.47))
+	_ts_prop(p, "fridge", Vector3(2.70, TWO_SLAB_TOP, 1.45))
+	var stair_link := NavigationLink3D.new()
+	stair_link.name = "ShopStairLink"
+	stair_link.start_position = Vector3(TWO_NAV_X, 0.05, TWO_NAV_Z)
+	stair_link.end_position = Vector3(TWO_NAV_X, TWO_SLAB_TOP + 0.05, TWO_NAV_Z)
+	stair_link.bidirectional = true
+	p.add_child(stair_link)
+
+
+## 转角便利店（8×4 = 2×1 格，单层 3 米）：南门偏东、东门偏北，南/东两面橱窗转角
+## 相接，单层但有两个独立入口，可从不同方向进出并绕行收银台。无楼梯，默认单层元数据。
+func _house_cornerstore(p: Node3D) -> void:
+	_house_shell(p, 8.0, 4.0, FLOOR_H, [1, 3], [0, 2], 1, [0.0], "shop", DOOR_W,
+		{1: 1.2, 3: -0.95})
+	_add_house_lamps(p, CLEAR_H, 8.0, 4.0)
+	var wood := mat_simple(Color(0.28, 0.22, 0.16), "wood", 0.8)
+	# 收银台靠北墙西半段：南门与东门正前方都留空，不压导航走廊。
+	add_box(p, Vector3(-1.7, 0.5, -1.05), Vector3(2.2, 1.0, 0.62), wood)
+	add_box(p, Vector3(-1.7, 1.04, -1.05), Vector3(2.32, 0.08, 0.74),
+		mat_simple(Color(0.52, 0.48, 0.40), "concrete", 0.7))
+	var till := mat_simple(Color(0.16, 0.18, 0.18), "metal", 0.8)
+	add_visual(p, Vector3(-1.95, 1.22, -1.05), Vector3(0.36, 0.28, 0.30), till)
+	add_visual(p, Vector3(-1.95, 1.41, -1.05), Vector3(0.26, 0.10, 0.03),
+		mat_simple(Color(0.25, 0.55, 0.40), "metal", 0.8))
+	# 西墙整排货架（厚 0.34 米，不碰西窗）。
+	var shelf := mat_simple(Color(0.25, 0.26, 0.27), "metal", 0.85)
+	add_box(p, Vector3(-3.58, 0.95, 0.15), Vector3(0.34, 1.9, 2.7), shelf)
+	for r in 4:
+		add_visual(p, Vector3(-3.40, 0.33 + float(r) * 0.44, 0.15), Vector3(0.04, 0.06, 2.5),
+			mat_simple(Color(0.55, 0.50, 0.38), "wood", 0.8))
+		for c in 5:
+			add_visual(p, Vector3(-3.37, 0.46 + float(r) * 0.44, -0.85 + float(c) * 0.5),
+				Vector3(0.10, 0.20, 0.24),
+				mat_simple(Color(0.50, 0.26 + float((r + c) % 2) * 0.20, 0.13), "concrete", 0.8))
+	# 南面 + 东面转角条纹遮阳篷：只加视觉，不扩碰撞占位。
+	var cream := mat_simple(Color(0.76, 0.68, 0.48), "metal", 0.8)
+	var orange := mat_simple(Color(0.65, 0.29, 0.11), "metal", 0.8)
+	for i in 10:
+		var wmat: Material = orange if i % 2 == 0 else cream
+		add_visual(p, Vector3(-3.5 + float(i) * 0.76, 2.68, 2.5), Vector3(0.76, 0.10, 1.0), wmat)
+	for i in 5:
+		var emat: Material = cream if i % 2 == 0 else orange
+		add_visual(p, Vector3(4.5, 2.68, -1.5 + float(i) * 0.76), Vector3(1.0, 0.10, 0.76), emat)
+	add_visual(p, Vector3(4.3, 2.68, 2.3), Vector3(0.48, 0.10, 0.48), orange)
 
 
 ## 三层公寓（8×8 = 2×2 格，CQB 主楼）：楼面 0 / 3.0 / 6.0，屋面 9.0，building_meta 的
