@@ -49,10 +49,17 @@ var _players: Dictionary = {}
 var _weights: Dictionary = {}
 var _real_audio: Dictionary = {}
 var _synth_cache: Dictionary = {}
+var _synth_results: Dictionary = {}
+var _synth_mutex := Mutex.new()
 var _tween: Tween = null
 ## 合成线程：四层共用一次后台任务，算完用 call_deferred 交回主线程。
 var _synth_task: int = -1
 var _synth_done: bool = false
+## 最近一次 set_state 想要的目标。驻留时间没到时先记住，之后自动切换。
+var _pending_target: Dictionary = {}
+## 当前 tween 的目标，用来避免重复 fade；层信号的去重也靠 _emitted_layer。
+var _tween_target: Dictionary = {}
+var _emitted_layer: String = "explore"
 ## 当前层已经待了多久；每次换层归零，用来压住过于频繁的切换。
 var _dwell: float = 0.0
 ## 合成抖动种子：同一情绪每局乐句略有不同，靠它区分，不影响调性与速度。
@@ -88,10 +95,12 @@ func _ready() -> void:
 	_apply_weights()
 	# 开局直接就是探索层，没有淡入过程；把驻留时间置满，第一枪打响就该切战斗。
 	_dwell = FALL_DWELL
+	_emitted_layer = current_layer()
 
 
 func _process(delta: float) -> void:
 	_dwell += delta
+	_try_pending_transition()
 	# 主音量可能被暂停菜单改动，每 0.25 秒同步一次总线音量；不是逐帧写 AudioServer。
 	_sync_left -= delta
 	if _sync_left > 0.0:
@@ -201,20 +210,39 @@ func set_state(enemy_count: int, health_ratio: float, in_combat: bool) -> void:
 	if _result_active:
 		return
 	var target: Dictionary = compute_weights(enemy_count, health_ratio, in_combat)
-	# 权重变化太小就不动：状态在阈值附近抖动时不该反复重启淡化。
-	if _max_delta(target, _weights) < 0.10:
+	_pending_target = target
+	_try_pending_transition()
+
+
+## 驻留时间不足时保留目标，而不是丢掉这次请求：之后没有新 set_state 调用
+## （比如交火突然停止）也能在届满时自行切换。_process 每帧调用这个函数。
+func _try_pending_transition() -> void:
+	if _result_active or _pending_target.is_empty():
 		return
-	var rising: bool = int(LAYER_RANK.get(_dominant(target), 0)) \
-			> int(LAYER_RANK.get(current_layer(), 0))
+	# 权重变化太小就不动：状态在阈值附近抖动时不该反复重启淡化。
+	if _max_delta(_pending_target, _weights) < 0.10:
+		return
+	var normalized: Dictionary = _normalize(_pending_target)
+	if _tween != null and _tween.is_valid() and not _tween_target.is_empty() \
+			and _max_delta(normalized, _tween_target) < 0.01:
+		return
+	var current_power: float = 0.0
+	for layer: String in LAYERS:
+		var value: float = float(_weights.get(layer, 0.0))
+		current_power += value * value
+	# 静音后重新开音乐相当于淡入，不按降层等 15 秒。
+	var rising: bool = current_power <= 0.000001 \
+			or int(LAYER_RANK.get(_dominant(_pending_target), 0)) > int(LAYER_RANK.get(current_layer(), 0))
 	# 升层快、降层慢：紧张的音乐必须马上到，放松的音乐不急着回。
 	if _dwell < (RISE_DWELL if rising else FALL_DWELL):
 		return
-	_fade_to(target, FADE_RISE if rising else FADE_NORMAL)
+	_fade_to(_pending_target, FADE_RISE if rising else FADE_NORMAL)
 
 
 ## 结算层：撤离成功给大三和弦，阵亡延续濒死层。
 func play_result(victory: bool) -> void:
 	_result_active = true
+	_pending_target = {}
 	_victory = victory
 	if victory:
 		_fade_to({"explore": 0.0, "combat": 0.0, "critical": 0.0, "result": 1.0}, FADE_RESULT)
@@ -224,6 +252,7 @@ func play_result(victory: bool) -> void:
 
 func stop(fade_seconds: float = 1.5) -> void:
 	_result_active = false
+	_pending_target = {}
 	_fade_to({"explore": 0.0, "combat": 0.0, "critical": 0.0, "result": 0.0}, fade_seconds)
 
 
@@ -275,28 +304,81 @@ func _fade_to(target: Dictionary, seconds: float) -> void:
 	if _tween != null and _tween.is_valid():
 		_tween.kill()
 	_dwell = 0.0
+	_tween_target = normalized.duplicate()
 	var from: Dictionary = _weights.duplicate()
+	if seconds <= 0.001:
+		_apply_blend(1.0, from, normalized)
+		return
 	_tween = create_tween()
 	_tween.set_trans(Tween.TRANS_SINE)
 	_tween.set_ease(Tween.EASE_IN_OUT)
 	_tween.tween_method(_apply_blend.bind(from, normalized), 0.0, 1.0, seconds)
 
 
-## 等功率交叉：对「逐层线性插值后的权重」再做 L2 归一化，
-## 两层各 0.5 时总功率仍是 1，听感上不会在中间掉一块音量。
+## 等功率交叉：对「逐层线性插值后的权重」再做 L2 归一化。
+## 但淡出到全静音时必须真的把总功率降到 0——旧实现每帧归一化，音量会
+## 一直保持到最后一刻才跳成静音，而不是淡出。
 func _apply_blend(t: float, from: Dictionary, to: Dictionary) -> void:
-	var blended: Dictionary = {}
+	_weights = _blended_weights(from, to, t)
+	_apply_weights()
 	var power: float = 0.0
 	for layer: String in LAYERS:
-		var value: float = lerpf(float(from.get(layer, 0.0)), float(to.get(layer, 0.0)), t)
-		blended[layer] = value
+		var value: float = float(_weights.get(layer, 0.0))
 		power += value * value
-	var inv: float = 1.0 / sqrt(maxf(power, 0.000001))
+	if power <= 0.000001:
+		# 淡出到静音后把驻留置满，下一次 set_state 可以立刻淡入；静音本身不报「切到探索」。
+		_dwell = FALL_DWELL
+		return
+	var dominant: String = current_layer()
+	if dominant != _emitted_layer:
+		_emitted_layer = dominant
+		emit_signal("layer_changed", dominant)
+
+
+## 计算某一时刻的交叉权重（纯函数，便于断言）。
+## 两端都有能量时保持两端总功率之间等功率插值；一端是静音时退化为
+## 功率线性（振幅 sqrt）淡入或淡出，保证 stop() 在 fade_seconds 内真的到 0。
+static func _blended_weights(from: Dictionary, to: Dictionary, t: float) -> Dictionary:
+	var out: Dictionary = {}
+	var power_from: float = 0.0
+	var power_to: float = 0.0
+	var from_vals: Dictionary = {}
+	var to_vals: Dictionary = {}
 	for layer: String in LAYERS:
-		blended[layer] = float(blended[layer]) * inv
-	_weights = blended
-	_apply_weights()
-	emit_signal("layer_changed", current_layer())
+		var a: float = maxf(0.0, float(from.get(layer, 0.0)))
+		var b: float = maxf(0.0, float(to.get(layer, 0.0)))
+		from_vals[layer] = a
+		to_vals[layer] = b
+		power_from += a * a
+		power_to += b * b
+	if power_from <= 0.000000001 and power_to <= 0.000000001:
+		for layer: String in LAYERS:
+			out[layer] = 0.0
+		return out
+	if power_to <= 0.000000001:
+		var fade_factor: float = sqrt(maxf(0.0, 1.0 - clampf(t, 0.0, 1.0)))
+		for layer: String in LAYERS:
+			out[layer] = float(from_vals[layer]) * fade_factor
+		return out
+	if power_from <= 0.000000001:
+		var rise_factor: float = sqrt(clampf(t, 0.0, 1.0))
+		var to_inv: float = 1.0 / sqrt(power_to)
+		for layer: String in LAYERS:
+			out[layer] = float(to_vals[layer]) * to_inv * rise_factor
+		return out
+	var inv_from: float = 1.0 / sqrt(power_from)
+	var inv_to: float = 1.0 / sqrt(power_to)
+	var temp_power: float = 0.0
+	for layer: String in LAYERS:
+		var mixed: float = lerpf(float(from_vals[layer]) * inv_from,
+				float(to_vals[layer]) * inv_to, clampf(t, 0.0, 1.0))
+		out[layer] = mixed
+		temp_power += mixed * mixed
+	var direction_inv: float = 1.0 / sqrt(maxf(temp_power, 0.000000001))
+	var amplitude: float = sqrt(lerpf(power_from, power_to, clampf(t, 0.0, 1.0)))
+	for layer: String in LAYERS:
+		out[layer] = float(out[layer]) * direction_inv * amplitude
+	return out
 
 
 func _normalize(source: Dictionary) -> Dictionary:
@@ -327,10 +409,32 @@ func _apply_weights() -> void:
 		var weight: float = float(_weights.get(layer, 0.0))
 		if weight <= 0.001:
 			player.volume_db = SILENT_DB
+			if player.playing:
+				player.stop()
 			continue
 		player.volume_db = linear_to_db(weight) + MUSIC_TRIM_DB
 		if not player.playing and player.stream != null:
-			player.play()
+			_start_layer_player(layer)
+
+
+## 从刚淡出的层起播时，对齐它已经播到的位置：换层时音乐仍在同一条
+## 时间线上，重新淡入的旧层不会从第 0 秒另起一段。
+func _start_layer_player(layer: String) -> void:
+	var player: AudioStreamPlayer = _players.get(layer, null)
+	if player == null or player.stream == null:
+		return
+	var offset: float = 0.0
+	var stream_length: float = player.stream.get_length()
+	if stream_length > 0.0:
+		for other: String in LAYERS:
+			if other == layer:
+				continue
+			var other_player: AudioStreamPlayer = _players.get(other, null)
+			if other_player != null and other_player.playing and other_player.stream != null \
+					and float(_weights.get(other, 0.0)) > 0.001:
+				offset = fposmod(other_player.get_playback_position(), stream_length)
+				break
+	player.play(offset)
 
 
 ## 后台线程里一次算完四层。合成一段 16 秒乐句要几十万个采样点，
@@ -338,15 +442,31 @@ func _apply_weights() -> void:
 func _start_synth_build() -> void:
 	if not SYNTH_FALLBACK or _synth_task >= 0:
 		return
+	_synth_results.clear()
 	_synth_task = WorkerThreadPool.add_task(_build_synth_all, false, "music_synth")
 
 
 func _build_synth_all() -> void:
 	# 注意：这里是后台线程，不要碰节点、节点属性或 emit 信号，只用局部变量。
-	var out: Dictionary = {}
+	var jobs: Array = []
 	for layer: String in LAYERS:
-		out[layer] = MusicSynthScript.build(layer, _variant)
+		jobs.append(WorkerThreadPool.add_task(_build_synth_layer_into.bind(layer), false, "music_synth_" + layer))
+	for task_id: int in jobs:
+		WorkerThreadPool.wait_for_task_completion(task_id)
+	_synth_mutex.lock()
+	var out: Dictionary = _synth_results.duplicate()
+	_synth_mutex.unlock()
 	_publish_synth.call_deferred(out)
+
+
+## 每个情绪在独立工作线程里并行合成。music_synth.build 只用局部状态，
+## 不读写节点；_variant 在开局确定后不再改变，工作线程可直接读取。
+## 4.8 的 wait_for_task_completion 不返回 Callable 结果，所以用互斥字典收结果。
+func _build_synth_layer_into(layer: String) -> void:
+	var stream: AudioStreamWAV = MusicSynthScript.build(layer, _variant)
+	_synth_mutex.lock()
+	_synth_results[layer] = stream
+	_synth_mutex.unlock()
 
 
 func _publish_synth(out: Dictionary) -> void:
@@ -370,7 +490,8 @@ func _retry_pending_layers() -> void:
 		_ensure_layer(layer)
 		if player.stream != null:
 			player.volume_db = linear_to_db(maxf(float(_weights.get(layer, 0.0)), 0.001)) + MUSIC_TRIM_DB
-			player.play()
+			if not player.playing:
+				_start_layer_player(layer)
 
 
 func _exit_tree() -> void:
