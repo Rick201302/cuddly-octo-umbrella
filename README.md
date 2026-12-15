@@ -10,11 +10,12 @@
 - 任务目标 13 种，敌人 13 兵种、6 派系；生涯 60 张合同，战役 4 章。
 - 已含真实外部 GLB 模型、WAV/OGG/MP3 音频与霞鹜文楷字体；不再是“纯程序化、无外部素材”。
 - `project.godot` 声明的引擎特性为 Godot 4.7、Forward Plus；本机实际用 4.8 引擎运行，不擅自改工程特性版本。
-- 真实引擎生涯回归已通过代表集 4/4（第 2、6、10、60 张）；全量 60 张、真人操作与战斗平衡验收仍未完成。38 把枪、临街/厂房构件、基地与废土道具均有可重建的 Blender 源；GLB 结构校验 76/76、临街构件审查 14/14、程序化音乐自检 97 项通过。DLC 离线校验器与 40 项自测通过，详见总览。
+- 最新一轮（2026-12-16）：五把手枪重做套筒/瞄具/控制件/握把，士兵重做为带可见面部、军服层次与战术防弹装具的一体式蒙皮，并预留换装数据接口（尚未接装备自动变装，仍是风格化程序化中低模，不是商业 AAA）；新增两层商住骑楼、转角便利店与四类街道设施，四张地图布局调整并补齐专项检查。统一回归 16 套全部通过，但全量 60 张生涯、真人操作/战斗平衡与图形实机验收仍未完成。模型与地图证据边界见总览。
+- 真实引擎生涯回归已通过代表集 4/4（第 2、6、10、60 张）；38 把枪、临街/厂房构件、基地与废土道具均有可重建的 Blender 源；GLB 结构校验 76/76、临街构件审查 14/14、程序化音乐 97 项断言通过。DLC 离线校验器与 40 项自测通过，详见总览。
 
 ## 运行与校验
 
-用 Godot 打开项目根目录的 `project.godot` 运行（本机引擎在 `D:\steam\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe`）。智能体不要主动启动图形前端；可做 headless 回归，动手前先读根工作区协作规则。
+用 Godot 打开项目根目录的 `project.godot` 运行（本机引擎在 `D:\steam\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe`）。智能体默认只做 headless 回归，非必要不主动启动图形前端；经授权的离线取证也优先用 Blender 串行渲染，避免并发 Godot 渲染实例，动手前先读根工作区协作规则。
 
 在项目根执行：
 
@@ -23,6 +24,8 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1
 # 单独跑完整冒烟等（日志写到 TEMP，超限自动终止子进程；-Suite all 跑全部）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1 -Suite smoke
+# 人物外观/渲染接线、新瓦片与地图专项（已登记为可选套件）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1 -Suite character_appearance_check,pvis_check,character_booth_check,new_tiles_check,ruined_map_check,ind04_map_check
 # DLC 离线校验（不启动游戏）
 & 'C:\Program Files\python\python.exe' tools/validate_dlc.py dlc/core_campaign/dlc.json dlc/templates/minimal/dlc.json
 & 'C:\Program Files\python\python.exe' dev/dlc_validator_check.py
@@ -30,6 +33,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1
 & 'C:\Program Files\python\python.exe' tools/check_glb.py --quiet
 # 临街套件合同：无假玻璃、洞口留空、材质前缀与退化面
 & 'C:\Program Files\python\python.exe' tools/blender/facade_review.py
+# 手枪/人物工作室渲染与结构校验（输出到 TEMP，不写仓库）
+& 'D:\software\Blender 5.3\blender.exe' --background --python tools/blender/pistol_review.py -- assets/weapons/p320.glb "$env:TEMP\p320_review" side,hero
+& 'D:\software\Blender 5.3\blender.exe' --background --python tools/blender/character_review.py -- --glb assets/characters/soldier_body.glb --out "$env:TEMP\ts_char_review\review" --tag review --views front,face --samples 16
 ```
 
 ## 目录
