@@ -10,6 +10,7 @@ const FactionsScript := preload("res://scripts/ai/factions.gd")
 const PlayerVisualScript := preload("res://scripts/player/player_visual.gd")
 const WorldWeaponScript := preload("res://scripts/weapons/world_weapon.gd")
 const CharacterMaterialsScript := preload("res://scripts/ai/character_materials.gd")
+const HumanoidMotionScript := preload("res://scripts/ai/humanoid_motion.gd")
 const ARM_NAMES := ["upper_arm_l", "forearm_l", "hand_l", "upper_arm_r", "forearm_r", "hand_r"]
 
 var failures := 0
@@ -35,6 +36,7 @@ func _run() -> void:
 	await _test_player_visual()
 	_test_character_materials()
 	_test_procedural_fallback()
+	_test_nan_velocity_robustness()
 
 
 func _new_agent(holder: Node3D, type_def: Dictionary) -> Dictionary:
@@ -286,5 +288,47 @@ func _test_procedural_fallback() -> void:
 	_check(not bool(agent._skinned_arms), "procedural_body=true 回退旧路径（_skinned_arms=false）")
 	_check(rig != null and rig.skeleton != null and rig.skeleton.get_bone_count() == 7, "旧路径仍只有 7 骨（%d）" % (rig.skeleton.get_bone_count() if rig != null and rig.skeleton != null else -1))
 	_check(refs.get("gun") != null, "旧路径也有枪")
+	holder.queue_free()
+	agent.free()
+
+
+## 回归：物理过渡态可能瞬时给出 NaN/INF 的速度/朝向。motion 弹簧是积分器，
+## 旧版会把 NaN 积进状态永久中毒，逐帧污染整副骨架并刷屏几十万行（生涯 slot10
+## 实测 335862 行告警、career_live FAIL）。这里连续喂 NaN 输入，断言每帧全部
+## 13 骨的全局 pose 仍有限，且恢复正常输入后握姿重新对齐——证明 NaN 被挡在弹簧外。
+func _test_nan_velocity_robustness() -> void:
+	var holder := Node3D.new()
+	holder.name = "RigNanHost"
+	add_child(holder)
+	var type_def: Dictionary = FactionsScript.apply_modifiers("bandit", EnemyTypesScript.by_kind("rifleman"))
+	var refs: Dictionary = _new_agent(holder, type_def)
+	var agent = refs["agent"]
+	var rig = refs["rig"]
+	var gun: Node3D = refs["gun"] as Node3D
+	var upper := holder.find_child("UpperBody", true, false) as Node3D
+	var skeleton: Skeleton3D = rig.skeleton if rig != null else null
+	if skeleton == null or gun == null or upper == null:
+		_check(false, "NaN 回归：蒙皮 agent 建骨架/枪/上半身")
+		return
+	var motion = HumanoidMotionScript.new()
+	var nan := Vector3(NAN, NAN, NAN)
+	var all_finite := true
+	var worst_frame := -1
+	for f in 40:
+		# 速度/朝向全 NaN，叠加换弹权重——正是生涯 boss 战触发中毒的过渡态。
+		motion.update(1.0 / 60.0, nan, nan, 0.3, 0.2, false, 0.7, false)
+		motion.apply_to(rig)
+		for bi in skeleton.get_bone_count():
+			var xf: Transform3D = skeleton.get_bone_global_pose(bi)
+			if not xf.origin.is_finite() or not xf.basis.x.is_finite() \
+					or not xf.basis.y.is_finite() or not xf.basis.z.is_finite():
+				all_finite = false
+				worst_frame = f
+	_check(all_finite, "连续 40 帧 NaN 速度/朝向+换弹，13 骨全局 pose 始终有限（首个中毒帧=%d）" % worst_frame)
+	# 恢复正常输入：弹簧未被毒化，握姿应重新精确对齐握点。
+	for f in 30:
+		motion.update(1.0 / 60.0, Vector3(0.0, 0.0, -2.0), Vector3(0.0, 0.0, -1.0), 0.0, 0.0, false, 0.0, false)
+		motion.apply_to(rig)
+	_assert_alignment(rig, upper, gun, "NaN 冲击后恢复正常输入")
 	holder.queue_free()
 	agent.free()

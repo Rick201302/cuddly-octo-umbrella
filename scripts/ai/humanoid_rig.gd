@@ -194,6 +194,12 @@ func solve_weapon_arms() -> void:
 	var spine_xf := skeleton.get_bone_global_pose(int(_idx["spine"]))
 	var spine_basis := spine_xf.basis.orthonormalized()
 	var gun_xf := spine_xf * _weapon_holder.transform * gun.transform
+	# 守卫：换弹/换枪/死亡过渡态可能让枪或躯干基瞬时退化（零缩放）或
+	# 非有限（NaN/INF）。一旦把 NaN 写进骨 pose，它会逐帧传播并刷屏几十万行；
+	# 这里直接跳过本帧、保留上一帧好姿态，绝不把退化基喂给下游四元数构造。
+	if not _basis_usable(spine_basis) or not _xform_usable(gun_xf):
+		arm_ik_ready = false
+		return
 	arm_ik_reach_shortfall = 0.0
 	arm_shoulder_shift = 0.0
 	arm_support_slide = 0.0
@@ -215,6 +221,8 @@ func solve_weapon_arms() -> void:
 		# 旧 holder：指 -Z、掌 -Y、拇指右=-X；新 skinned 手：指≈-Y、掌 +Z、拇指右=-X。
 		# 绕 X +90° 把旧轴映射到新 rest，再作为手骨要达成的全局朝向。
 		var hand_basis := (grip.basis * Basis(Vector3.RIGHT, PI * 0.5)).orthonormalized()
+		if not _basis_usable(hand_basis):
+			continue
 		var palm_local: Vector3 = _arm_palm_local[side]
 		var wrist_target := marker_xf.origin - hand_basis * palm_local
 		wrist_target = _accommodate_arm_reach(side, spine_basis, wrist_target, gun_xf)
@@ -319,7 +327,8 @@ func _solve_arm_side(side: String, spine_basis: Basis, wrist_target: Vector3,
 
 ## 最短弧四元数；同向返回 identity，反向（少见的直臂回折）给稳定 180° 轴。
 func _rotation_between(from: Vector3, to: Vector3) -> Quaternion:
-	if from.length_squared() < 0.000001 or to.length_squared() < 0.000001:
+	if not from.is_finite() or not to.is_finite() \
+			or from.length_squared() < 0.000001 or to.length_squared() < 0.000001:
 		return Quaternion.IDENTITY
 	var a := from.normalized()
 	var b := to.normalized()
@@ -334,6 +343,16 @@ func _rotation_between(from: Vector3, to: Vector3) -> Quaternion:
 			axis = a.cross(Vector3.BACK)
 		return Quaternion(axis.normalized(), PI)
 	return Quaternion(a, b)
+
+
+## 基是否可用：三列都有限且行列式非零（排除零缩放/NaN/INF 退化基）。
+func _basis_usable(b: Basis) -> bool:
+	return b.x.is_finite() and b.y.is_finite() and b.z.is_finite() \
+		and absf(b.determinant()) > 1e-8
+
+
+func _xform_usable(xf: Transform3D) -> bool:
+	return xf.origin.is_finite() and _basis_usable(xf.basis)
 
 
 ## node 相对 root 的变换（握点 Marker 可能隔在枪模型容器下）。

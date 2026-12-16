@@ -230,6 +230,14 @@ func update(delta: float, velocity: Vector3, facing: Vector3, crouch: float,
 	var dt := clampf(delta, 0.0, 0.05)
 	_dt = dt
 
+	# 输入净化：物理过渡态（击退/爆炸/死亡切换）可能瞬时给出 NaN/INF 的速度或
+	# 朝向。弹簧是积分器，一旦把 NaN 积进状态就永久中毒、逐帧污染整副骨架并刷屏
+	# 几十万行。这里把非有限输入挡在弹簧之外：速度归零、朝向退回 -Z，姿态保持上一帧。
+	if not velocity.is_finite():
+		velocity = Vector3.ZERO
+	if not facing.is_finite():
+		facing = Vector3(0.0, 0.0, -1.0)
+
 	var flat := Vector3(velocity.x, 0.0, velocity.z)
 	_speed = flat.length()
 
@@ -339,6 +347,9 @@ func _update_mode(sprint: bool, crouch: float) -> void:
 ## 显式欧拉在 omega*dt 大时会发散，所以先积分速度再限幅，最后才加位置；
 ## 速度上限取 omega*3，是「一帧最多走多远」的保险丝，正常姿态下永远碰不到。
 func _spring(i: int, target: float, omega: float, zeta: float, delta: float) -> float:
+	# 目标非有限时不积分，保留上一帧好值——任何上游漏网的 NaN 都不许毒化弹簧状态。
+	if not is_finite(target):
+		return _spr_pos[i]
 	var pos: float = _spr_pos[i]
 	var vel: float = _spr_vel[i]
 	vel += (target - pos) * omega * omega * delta
