@@ -47,11 +47,49 @@ static func _noise_tex(key: String, freq: float, octaves: int,
 	return tex
 
 
-## 布料织纹法线：细密起伏，近看能看出是布不是塑料。
-## 注意 NoiseTexture2D 是按像素坐标采样的，频率太大就变成噪点沙纸：
-## 0.18 对应约 6 像素一个织纹节，正好是布的粗细。
-static func cloth_normal() -> NoiseTexture2D:
-	return _noise_tex("cloth_n", 0.30, 3, 0.22, true)
+## 平纹布的经纬线高度：经线沿 Y、纬线沿 X，在交叉处交替一上一下。
+## 用连续函数保证平铺无缝；不是把 Blender 的法线烘图留作唯一来源。
+static func _weave_height(u: float, v: float, threads: float) -> float:
+	var su := u * threads
+	var sv := v * threads
+	var fu := fposmod(su, 1.0)
+	var fv := fposmod(sv, 1.0)
+	var iu := floori(su)
+	var iv := floori(sv)
+	var warp := pow(sin(fu * PI), 1.2) * (0.5 + 0.5 * cos((sv + float(iu)) * PI))
+	var weft := pow(sin(fv * PI), 1.2) * (0.5 + 0.5 * cos((su + float(iv) + 1.0) * PI))
+	return 0.15 + 0.55 * warp + 0.45 * weft
+
+
+## 运行时生成的平纹布料织纹法线（64×64，可平铺）。
+## 原先的 cloth_n 只是各向同性的噪点，近看像沙纸；这里改由经/纬高度场求梯度，
+## 效果不依赖 GLB 内嵌法线（那些会被运行时材质覆盖），也不依赖导入缓存。
+static func cloth_normal() -> Texture2D:
+	if _tex_cache.has("cloth_weave_n"):
+		return _tex_cache["cloth_weave_n"] as Texture2D
+	const SIZE := 64
+	const THREADS := 16.0
+	var height := PackedFloat32Array()
+	height.resize(SIZE * SIZE)
+	for y in SIZE:
+		for x in SIZE:
+			height[y * SIZE + x] = _weave_height(float(x) / SIZE, float(y) / SIZE, THREADS)
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGB8)
+	const STRENGTH := 5.5
+	for y in SIZE:
+		for x in SIZE:
+			var xl := (x + SIZE - 1) % SIZE
+			var xr := (x + 1) % SIZE
+			var yu := (y + SIZE - 1) % SIZE
+			var yd := (y + 1) % SIZE
+			var nx := (height[y * SIZE + xl] - height[y * SIZE + xr]) * STRENGTH
+			var ny := (height[yu * SIZE + x] - height[yd * SIZE + x]) * STRENGTH
+			var inv := 1.0 / sqrt(nx * nx + ny * ny + 1.0)
+			img.set_pixel(x, y, Color(nx * inv * 0.5 + 0.5, ny * inv * 0.5 + 0.5, inv * 0.5 + 0.5))
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache["cloth_weave_n"] = tex
+	return tex
 
 
 ## 皮革 / 橡胶颗粒法线：比布粗，用于手套、靴子、护具。
@@ -128,7 +166,7 @@ static func camo_texture(base: Color, key: String) -> NoiseTexture2D:
 ## 组装一个带三平面细节的材质。
 ## vertex_ao: 开 vertex_color_use_as_albedo（网格必须有 COLOR_0，否则会变黑）。
 static func _make(key: String, albedo: Color, metallic: float, roughness: float,
-		normal_tex: NoiseTexture2D, normal_scale: float, rough_var: float,
+		normal_tex: Texture2D, normal_scale: float, rough_var: float,
 		triplanar_scale: float, vertex_ao: bool, emissive: float,
 		uv_scale: Vector3 = Vector3.ONE) -> StandardMaterial3D:
 	if _mat_cache.has(key):

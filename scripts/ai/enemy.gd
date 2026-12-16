@@ -130,6 +130,10 @@ const HEAD_LOOK_HEIGHT := 1.35
 var body_root: Node3D
 ## 人形骨架：把躯干/头/双腿/护甲板挂到骨头上（手臂和枪故意不上骨，见 humanoid_rig.gd）。
 var rig: RefCounted
+## 这具人形是否使用完整 13 骨蒙皮 GLB（SoldierMesh 的 skin 命中六根新手臂骨）。
+## 只有这一路径会建 13 骨、走 HumanoidRig 双腕 IK 并跳过旧的静态手臂/手套网格；
+## 旧 7 骨资产、程序化方块人、Boss 都保持原样。
+var _skinned_arms := false
 ## 动画层实例（HumanoidMotion）：rig 建好之后才有，为空时退回旧摆腿逻辑。
 var motion: RefCounted
 # 上半身独立节点：lean/peek 只动 body_root，枪和头必须挂在这里面才跟得上。
@@ -3825,6 +3829,9 @@ static var _soldier_glb_checked := false
 ## 按路径缓存的蒙皮身体场景：type_def["body_glb"] 指向不同模型时每个路径只 load 一次。
 ## 加载失败的那次也缓存（值是默认兵体），同一路径不会反复重试。
 static var _body_scene_cache: Dictionary = {}
+## 身体场景 instance id → 是否具备完整手臂蒙皮（13 骨名称 + SoldierMesh skin）。
+## PackedScene 是全局缓存对象，同一路径不必每次实例化检查；旧 GLB 也缓存为 false。
+static var _skinned_arm_scene_cache: Dictionary = {}
 ## Boss 身体（蒙皮）+ 手臂/手甲（IK 驱动，不蒙皮，单独导出）。
 static var _boss_body_scene: PackedScene = null
 static var _boss_arm_meshes: Dictionary = {}
@@ -3894,6 +3901,38 @@ static func _resolve_body_scene(type_def: Dictionary) -> PackedScene:
 	return scene
 
 
+## 只有「新 13 骨蒙皮」才启用手臂 IK：必须有 SoldierMesh 的非空 Skin、至少 13 个
+## bind，并实际含六根手臂骨。旧 7 骨 GLB 会落到 false，继续静态臂路径，不崩不重臂。
+static func _scene_supports_skinned_arms(scene: PackedScene) -> bool:
+	if scene == null:
+		return false
+	var key := scene.get_instance_id()
+	if _skinned_arm_scene_cache.has(key):
+		return bool(_skinned_arm_scene_cache[key])
+	var ok := false
+	var inst := scene.instantiate()
+	if inst != null:
+		var skel: Skeleton3D = inst as Skeleton3D
+		if skel == null:
+			var skels := inst.find_children("*", "Skeleton3D", true, false)
+			if not skels.is_empty():
+				skel = skels[0] as Skeleton3D
+		var soldier: MeshInstance3D = inst as MeshInstance3D
+		if soldier == null:
+			soldier = inst.find_child("SoldierMesh", true, false) as MeshInstance3D
+		if skel != null and soldier != null and soldier.skin != null \
+				and soldier.skin.get_bind_count() >= 13:
+			ok = true
+			for bone_name in ["upper_arm_l", "forearm_l", "hand_l",
+					"upper_arm_r", "forearm_r", "hand_r"]:
+				if skel.find_bone(bone_name) < 0:
+					ok = false
+					break
+		inst.free()
+	_skinned_arm_scene_cache[key] = ok
+	return ok
+
+
 func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	var body_color: Color = type_def["body_color"]
 	var gear_color: Color = type_def["gear_color"]
@@ -3914,6 +3953,8 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	var body_scene := _resolve_body_scene(type_def)
 	var use_glb_body := (not boss) and (body_scene != null) \
 		and not bool(type_def.get("procedural_body", false))
+	# 必须在 _build_rifle 之前判定：拿掉旧静态臂/手套就靠这个标记。
+	_skinned_arms = use_glb_body and _scene_supports_skinned_arms(body_scene)
 	# Boss 有专门的护甲 GLB：有就用，没有才退回方盒子 Boss。
 	var use_glb_boss := boss and (_boss_body_scene != null)
 	var use_glb_skin := use_glb_body or use_glb_boss
@@ -3974,7 +4015,7 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 		_build_boss_armor(root, upper, head, use_glb_boss)
 	# 扩展兵种的小件：每个兵种只加 1~2 件，剪影分得开就够（不改变装备体系）。
 	_build_kind_gear(upper)
-	_build_rig(root, upper)
+	_build_rig(root, upper, _skinned_arms)
 	if use_glb_body:
 		_attach_glb_soldier_mesh(body_color, gear_color, body_scene)
 	elif use_glb_boss:
@@ -4203,9 +4244,9 @@ func _build_procedural_body(root: Node3D, upper: Node3D, uniform_mat: Material,
 
 ## 上骨：躯干挂胸椎、头挂头骨、双腿挂大腿骨、小腿挂膝、靴子挂踝，护甲板这些没上骨的散件跟胸椎走。
 ## 挂完后部件仍在原世界位置，否则模型会在第一次生成时就“跳一下”。
-func _build_rig(root: Node3D, upper: Node3D) -> void:
+func _build_rig(root: Node3D, upper: Node3D, with_arms: bool = false) -> void:
 	rig = HumanoidRigScript.new()
-	if rig.build(root) == null:
+	if rig.build(root, with_arms) == null:
 		rig = null
 		return
 	rig.attach("spine", upper)
@@ -4227,6 +4268,9 @@ func _build_rig(root: Node3D, upper: Node3D) -> void:
 	rig.attach_loose_meshes("spine", root)
 	# 动画层跟骨架一起建：每帧由它算躯干/头/腿的姿态，再写进 rig。
 	motion = HumanoidMotionScript.new()
+	if with_arms:
+		# 枪已经是 UpperBody 的儿子：从现在起双腕只读枪上 Marker，不维护第二套臂目标。
+		rig.bind_weapon_holder(upper)
 
 	# 暗影小队特殊标记：全黑护目带 + 胸口黑色识别片，远处也能认出这支精锐。
 	if faction_id == "blackfox":
@@ -4453,6 +4497,12 @@ func _build_rifle(upper: Node3D, length: float, uniform_mat: Material,
 		_muzzle_marker.name = "MuzzleFallback"
 		_muzzle_marker.position = Vector3(0, 0.012, -length * 0.60)
 		gun.add_child(_muzzle_marker)
+
+	# 完整 13 骨蒙皮：枪留在 UpperBody 下做唯一权威，六根手臂骨由 HumanoidRig IK
+	# 每帧按 GripRear/GripFront 求解。这里必须停下，不能再建一套静态上臂/前臂/
+	# 关节球/手套——那会和新蒙皮手臂重复、互相穿插（旧资产仍走下面原路径）。
+	if _skinned_arms:
+		return
 
 	# 手的位置取模型上的真实握点，换枪/换镜后不会脱把。
 	# 直接复用第一人称的 grip_pose：它自带掌根偏移与左右手的包裹角，
@@ -5145,6 +5195,10 @@ func _update_walk_animation(delta: float) -> void:
 	motion.update(delta, velocity, -global_basis.z, _crouch,
 		-_enemy_lean * LEAN_TORSO_ROLL, sprinting, reload_w, false)
 	motion.apply_to(rig)
+	# 躯干/骨盆/腿写完后重解双腕：spine 写入点也会解，但这里保证死亡回退等
+	# 其它调用顺序下最后一帧握姿仍跟当前枪 Marker 对齐。旧 7 骨为空操作。
+	if _skinned_arms and rig.has_method("solve_weapon_arms"):
+		rig.solve_weapon_arms()
 
 
 ## ---- 部件工厂 ----

@@ -2336,7 +2336,7 @@ func _ready() -> void:
 	# 等它落完再去测支援计数器，否则那 3 团烟会落进后面「2×3」的采样窗口。
 	await get_tree().create_timer(7.5).timeout
 
-	# ---- 骨骼绑定：每个活着的人形都要有 7 根骨（含左右小腿）的骨架，且上骨没让部件位移 ----
+	# ---- 骨骼绑定：每个活着的人形要有 7 根旧骨或 13 根全身蒙皮骨（含左右小腿），且上骨没让部件位移 ----
 	if squad and not squad.enemies.is_empty():
 		var rig_checked := 0
 		var rig_ok := true
@@ -2348,9 +2348,10 @@ func _ready() -> void:
 				rig_ok = false
 				rig_detail = "没有骨架"
 				break
-			if e.rig.skeleton.get_bone_count() != 7:
+			var bone_count: int = e.rig.skeleton.get_bone_count()
+			if bone_count != 7 and bone_count != 13:
 				rig_ok = false
-				rig_detail = "骨头数 %d" % e.rig.skeleton.get_bone_count()
+				rig_detail = "骨头数 %d（应为 7 或 13）" % bone_count
 				break
 			# 小腿骨必须在（真屈膝的折点）：5 根骨时小腿挂在大腿枢轴上，蹲下只能整条腿压短。
 			if e.rig.skeleton.find_bone("shin_l") < 0 or e.rig.skeleton.find_bone("shin_r") < 0:
@@ -2372,7 +2373,7 @@ func _ready() -> void:
 				break
 			rig_checked += 1
 		if rig_ok:
-			print("SMOKE: 人形骨骼绑定 OK (%d 个角色 / 7 根骨)" % rig_checked)
+			print("SMOKE: 人形骨骼绑定 OK (%d 个角色 / 7 或 13 根骨)" % rig_checked)
 		else:
 			push_error("SMOKE: 骨骼绑定异常（%s）" % rig_detail)
 			_fail()
@@ -2594,9 +2595,12 @@ func _ready() -> void:
 				smokes_made, Support.MORTAR_SHELLS, strikes_made])
 			_fail()
 
-		# 3) 无人机侦察：从地图边外进场 4 秒、入圈转向 0.9 秒之后才开始打标，
-		#    不能再用固定等待，直接等第一个亮标出现（窗口 10 秒是六发里最长的一条）。
-		var mark_deadline := Time.get_ticks_msec() + 14000
+		# 3) 无人机侦察：延迟 DRONE_DELAY + 进场 DRONE_FLY_IN + 转向 DRONE_TURN_IN 之后
+		#    才激活侦察圈开始打标。等待上限按常量推导再留余量——旧的魔数 14 秒只比
+		#    名义就位时间 9.4 秒多 4.6 秒，本机负载高时 tween/计时漂移会把首标顶出窗口
+		#    （实测失败批整场 91 秒 vs 通过批 79 秒），属于测试时序 flaky，不是产品缺陷。
+		var mark_deadline := Time.get_ticks_msec() + int(
+			(Support.DRONE_DELAY + Support.DRONE_FLY_IN + Support.DRONE_TURN_IN + 8.0) * 1000.0)
 		while Support.recon_mark_count() < 1 and Time.get_ticks_msec() < mark_deadline:
 			await get_tree().create_timer(0.2).timeout
 		if Support.recon_mark_count() >= 1 and recon_bait.get("recon_revealed") == true:
@@ -2605,24 +2609,45 @@ func _ready() -> void:
 		else:
 			push_error("SMOKE: 无人机没有标出任何敌人 (亮标 %d)" % Support.recon_mark_count())
 			_fail()
-		# 宽限：饵走出去（40 米 > 18 米半径）后 3 秒内标记必须还挂着，过了 3 秒才摘。
+		# 宽限：饵走出去（40 米 > DRONE_RADIUS）后 RECON_GRACE 秒内标记必须还挂着，
+		#    过了宽限期才摘。检查点按常量取 40%/125%，不再用贴边的 1.2/3.7 魔数。
+		# 宽限流程需要「出圈→等宽限→摘标」约 RECON_GRACE*1.25 秒，再加收队段
+		#    回圈重挂的等待。侦察是单次呼叫（_run_drone_recon 跑完即收队，不自动重飞），
+		#    若本机负载把首标顶到窗口尾部、剩余时间不够走完宽限+收队，就等本轮收队后
+		#    用非玩家身份重新呼叫一架（from_player=false 不吃冷却/次数，与 Boss 呼叫同路），
+		#    从新窗口起测。正常时序下首标 ~9.6 秒、窗口到 ~17.4 秒，本分支不会触发。
+		var grace_need := Support.RECON_GRACE * 1.25 + 2.5
+		var window_end := Support.DRONE_DELAY + Support.DRONE_FLY_IN \
+			+ Support.DRONE_TURN_IN + Support.DRONE_DURATION
+		if float(Time.get_ticks_msec() - recon_start) / 1000.0 + grace_need > window_end:
+			var clear_wait := Time.get_ticks_msec() + int((Support.DRONE_DURATION + 6.0) * 1000.0)
+			while (Support.drone_recon_active or Support.recon_mark_count() > 0) \
+					and Time.get_ticks_msec() < clear_wait:
+				await get_tree().create_timer(0.2).timeout
+			recon_start = Time.get_ticks_msec()
+			Support.request_support("drone", drone_pos, false)
+			var remark_wait := Time.get_ticks_msec() + int(
+				(Support.DRONE_DELAY + Support.DRONE_FLY_IN + Support.DRONE_TURN_IN + 8.0) * 1000.0)
+			while Support.recon_mark_count() < 1 and Time.get_ticks_msec() < remark_wait:
+				await get_tree().create_timer(0.2).timeout
 		recon_bait.global_position = drone_pos + Vector3(40, 0, 0)
-		await get_tree().create_timer(1.2).timeout
+		await get_tree().create_timer(Support.RECON_GRACE * 0.4).timeout
 		var grace_kept: bool = recon_bait.get("recon_revealed") == true
-		await get_tree().create_timer(2.5).timeout
+		await get_tree().create_timer(Support.RECON_GRACE * 0.85).timeout
 		var grace_dropped: bool = recon_bait.get("recon_revealed") != true
 		if grace_kept and grace_dropped:
-			print("SMOKE: 无人机 3 秒宽限 OK (出圈 1.2 秒仍挂 / 3.7 秒已摘)")
+			print("SMOKE: 无人机 %.0f 秒宽限 OK (出圈 %.1f 秒仍挂 / %.2f 秒已摘)" % [
+				Support.RECON_GRACE, Support.RECON_GRACE * 0.4, Support.RECON_GRACE * 1.25])
 		else:
-			push_error("SMOKE: 无人机宽限异常 (1.2 秒后仍挂=%s，3.7 秒后已摘=%s)" % [
-				str(grace_kept), str(grace_dropped)])
+			push_error("SMOKE: 无人机宽限异常 (%.1f 秒后仍挂=%s，%.2f 秒后已摘=%s)" % [
+				Support.RECON_GRACE * 0.4, str(grace_kept), Support.RECON_GRACE * 1.25, str(grace_dropped)])
 			_fail()
 
 		# 4) 收队：饵走回圈内重新挂标，窗口到期时亮标必须全清。
 		recon_bait.global_position = drone_pos
 		await get_tree().create_timer(1.3).timeout
 		var re_marked: bool = recon_bait.get("recon_revealed") == true
-		# 窗口 = 延迟 2 + 进场 4 + 转向 0.9 + 持续 10 + 1.6 余量。
+		# 窗口 = DRONE_DELAY + DRONE_FLY_IN + DRONE_TURN_IN + DRONE_DURATION + 1.6 余量。
 		var recon_left := Support.DRONE_DELAY + Support.DRONE_FLY_IN + Support.DRONE_TURN_IN \
 			+ Support.DRONE_DURATION + 1.6 - float(Time.get_ticks_msec() - recon_start) / 1000.0
 		if recon_left > 0.0:

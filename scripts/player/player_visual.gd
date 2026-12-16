@@ -27,6 +27,8 @@ const MAX_CROUCH_THETA := 0.852
 const LEAN_ROLL := 0.22
 ## 第一人称下头骨的缩放：0.02 等于把头/盔收成一个点，避免穿帮。
 const FP_HEAD_SCALE := 0.02
+## 第一人称下两条上臂骨的缩放：全身蒙皮的手臂也缩成点，避免与第一人称手臂重叠。
+const FP_ARM_SCALE := 0.001
 const DEFAULT_WEAPON_LENGTH := 0.55
 ## 整身尸体刚体存活时间（秒），到点自动回收。
 const CORPSE_LIFETIME := 14.0
@@ -55,6 +57,7 @@ var _first_person := false
 var _layers := 1
 var _cast_shadow := true
 var _head_bone := -1
+var _arm_bones: Array[int] = []
 
 
 ## 默认外观包。字段名就是联机同步用的字段名，两端必须一致。
@@ -147,6 +150,7 @@ func build(cfg: Dictionary) -> void:
 	left_leg = null
 	right_leg = null
 	_head_bone = -1
+	_arm_bones.clear()
 	_gear.clear()
 
 	# 建模器只认这几个键；盔/甲/背包不靠它（GLB 身体它不会建护甲件），
@@ -173,6 +177,12 @@ func build(cfg: Dictionary) -> void:
 		skeleton = rig.skeleton
 		if skeleton != null:
 			_head_bone = skeleton.find_bone("head")
+			# 13 骨蒙皮的手臂不再挂在 UpperBody 下：第一人称靠缩骨隔离，
+			# 只收上臂，前臂/手/整条手臂的蒙皮顶点随父骨一起缩成点。
+			for bone_name in ["upper_arm_l", "upper_arm_r"]:
+				var bone_idx := skeleton.find_bone(bone_name)
+				if bone_idx >= 0:
+					_arm_bones.append(bone_idx)
 
 	_build_gear()
 	_apply_first_person()
@@ -323,6 +333,10 @@ func _apply_first_person() -> void:
 	if skeleton != null and _head_bone >= 0:
 		var scale_factor := FP_HEAD_SCALE if _first_person else 1.0
 		skeleton.set_bone_pose_scale(_head_bone, Vector3.ONE * scale_factor)
+	if skeleton != null and not _arm_bones.is_empty():
+		var arm_factor := FP_ARM_SCALE if _first_person else 1.0
+		for bone_idx in _arm_bones:
+			skeleton.set_bone_pose_scale(bone_idx, Vector3.ONE * arm_factor)
 	if upper != null:
 		upper.visible = not _first_person
 	# 头挂点上的头盔/面罩也必须一起藏：BoneAttachment3D 不继承骨骼缩放，
@@ -332,6 +346,9 @@ func _apply_first_person() -> void:
 	if _first_person:
 		_cast_shadow = false
 		_apply_shadow()
+	elif rig != null and rig.has_method("solve_weapon_arms"):
+		# 手臂恢复真实长度后重新贴回枪的 GripRear/GripFront。
+		rig.solve_weapon_arms()
 
 
 func set_layers(mask: int) -> void:

@@ -36,6 +36,35 @@ const BONES := [
 	{"name": "shin_r", "parent": "thigh_r", "pos": Vector3(0.0, -THIGH_LEN, 0.0)},
 ]
 
+## 可选手臂六骨（仅完整蒙皮 GLB 走这一套；旧 7 骨模型不建）。
+## 名字、父子关系与静止偏移由 character-artisan 的 13 骨契约固定。
+## 六骨 rest basis 均为 identity，所以可以直接用四元数把「静止时向下的臂段」
+## 旋到目标方向；骨长用真实 rest 偏移反算，不用 HM_UPPER_ARM 的约数。
+const ARM_BONES := [
+	{"name": "upper_arm_l", "parent": "spine", "pos": Vector3(-0.168, 0.275, -0.02)},
+	{"name": "upper_arm_r", "parent": "spine", "pos": Vector3(0.168, 0.275, -0.02)},
+	{"name": "forearm_l", "parent": "upper_arm_l", "pos": Vector3(-0.022, -0.314, -0.010)},
+	{"name": "forearm_r", "parent": "upper_arm_r", "pos": Vector3(0.022, -0.314, -0.010)},
+	{"name": "hand_l", "parent": "forearm_l", "pos": Vector3(-0.012, -0.319, -0.018)},
+	{"name": "hand_r", "parent": "forearm_r", "pos": Vector3(0.012, -0.319, -0.018)},
+]
+
+## 新蒙皮手没有指骨/握持空腔：掌面中心在腕原点沿「肘→腕」方向约 3cm，
+## 掌心法线是 rest 局部 +Z。握把目标应落在掌心外侧 1.5cm（朝掌心方向），
+## 这样手掌实体贴住握把、不会只在旁边转腕悬空。
+const GRIP_PALM_DISTANCE := 0.030
+const GRIP_PALM_INWARD := 0.015
+## 肘极向量（骨架/躯干局部）：左/右肘各自向外下，和旧静态臂同一朝向，
+## 避免举枪时肘尖折到胸前或穿过躯干。会乘当前 spine 的朝向一起摆。
+const ARM_POLE_R := Vector3(0.30, -0.90, 0.12)
+const ARM_POLE_L := Vector3(-0.85, -0.45, 0.10)
+## 真实肩带允许的「前伸」上限：锁骨/肩胛一小段平移，换几厘米可达距离。
+## 再多会拉扯肩部蒙皮，所以宁可由左支撑手沿护木回收到可达点。
+const SHOULDER_PROTRACT_MAX := 0.05
+## 旧静态臂的 _support_hand_pose 就允许沿枪轴回收 0.19m；这里沿用同一上限。
+const SUPPORT_SLIDE_MAX := 0.19
+const FpHandsUtil := preload("res://scripts/player/fp_hands.gd")
+
 const SWING_MAX := 0.5
 const BOB_MAX := 0.022
 ## 步态里的膝屈峰值（弧度，约 26°）：腿往后摆的那半周期小腿折起来抬脚，落地时收直。
@@ -61,15 +90,48 @@ var _last_pose: Array[float] = [0.0, 0.0, 0.0, 0.0]
 ## shin_l / shin_r → 踝关节节点。脚掌在这里反向补偿，鞋底始终水平贴地。
 var _feet: Dictionary = {}
 
+## —— 可选手臂 IK 状态 —— ##
+var _has_arms := false
+## side("l"/"r") → [upper_idx, forearm_idx, hand_idx]。
+var _arm_chain: Dictionary = {}
+## side → 腕局部坐标里的「掌心中心 + 朝掌内 1.5cm」偏移（米）。
+var _arm_palm_local: Dictionary = {}
+var _arm_pole: Dictionary = {}
+var _weapon_holder: Node3D
+## 双腕 IK 是否真的解过（诊断/自检用）。
+var arm_ik_ready := false
+## 最近一次 solve 中，目标因超出臂长被沿肩→腕方向拉回的最大距离（米）。
+var arm_ik_reach_shortfall := 0.0
+## 最近一次 solve 为够到左握点，肩骨前伸的最大距离（米）。
+var arm_shoulder_shift := 0.0
+## 最近一次 solve 左支撑手沿枪轴（护木→机匣）回收到可达点的距离（米）。
+var arm_support_slide := 0.0
+
 
 ## 在 parent 下建骨架，返回 Skeleton3D。parent 通常就是角色的 Body 节点。
-func build(parent: Node3D) -> Skeleton3D:
+## with_arms=true 时追加 13 骨蒙皮契约的六根手臂骨；旧 GLB/程序化/Boss 仍用 7 骨。
+func build(parent: Node3D, with_arms: bool = false) -> Skeleton3D:
 	if parent == null:
 		return null
+	_idx.clear()
+	_rest_global.clear()
+	_feet.clear()
+	_arm_chain.clear()
+	_arm_palm_local.clear()
+	_arm_pole.clear()
+	_has_arms = false
+	_weapon_holder = null
+	arm_ik_ready = false
+	arm_shoulder_shift = 0.0
+	arm_support_slide = 0.0
 	skeleton = Skeleton3D.new()
 	skeleton.name = "Rig"
 	parent.add_child(skeleton)
-	for bone: Dictionary in BONES:
+	var defs: Array = BONES
+	if with_arms:
+		defs = BONES.duplicate()
+		defs.append_array(ARM_BONES)
+	for bone: Dictionary in defs:
 		var idx := skeleton.get_bone_count()
 		var bone_name := String(bone["name"])
 		var local := Transform3D(Basis(), bone["pos"])
@@ -83,7 +145,205 @@ func build(parent: Node3D) -> Skeleton3D:
 		_idx[bone_name] = idx
 		_rest_global[bone_name] = parent_rest * local
 	skeleton.reset_bone_poses()
+	if with_arms and _idx.has("upper_arm_l") and _idx.has("forearm_l") \
+			and _idx.has("hand_l") and _idx.has("upper_arm_r") \
+			and _idx.has("forearm_r") and _idx.has("hand_r"):
+		_has_arms = true
+		for side in ["l", "r"]:
+			var upper_idx := int(_idx["upper_arm_" + side])
+			var fore_idx := int(_idx["forearm_" + side])
+			var hand_idx := int(_idx["hand_" + side])
+			_arm_chain[side] = [upper_idx, fore_idx, hand_idx]
+			var upper_rest: Transform3D = _rest_global["upper_arm_" + side]
+			var fore_rest: Transform3D = _rest_global["forearm_" + side]
+			var hand_rest: Transform3D = _rest_global["hand_" + side]
+			# 手骨 rest 局部 y 轴（沿前臂方向）——左/右分别指向自己的手腕。
+			var finger_dir := (hand_rest.origin - fore_rest.origin).normalized()
+			_arm_palm_local[side] = finger_dir * GRIP_PALM_DISTANCE \
+				+ Vector3(0.0, 0.0, GRIP_PALM_INWARD)
+			_arm_pole[side] = ARM_POLE_R if side == "r" else ARM_POLE_L
 	return skeleton
+
+
+## 绑定武器权威节点 UpperBody（枪必须是它的子节点 Gun）。双腕目标每帧从枪上
+## GripRear/GripFront Marker 现取，所以换枪/换镜/换长度不用重建骨架。
+func bind_weapon_holder(upper: Node3D) -> void:
+	_weapon_holder = upper
+	if _has_arms and upper != null:
+		solve_weapon_arms()
+
+
+## 新蒙皮双腕 IK：右手在 GripRear、左手在 GripFront。只写六根手臂骨的
+## pose rotation，不移动枪、不碰 Marker，因此射线/枪口焰仍以原枪模型为准。
+## 用当前 spine 的全局 pose 作躯干基：蹲、前倾、受击、倒地、换弹时手臂随躯干。
+func solve_weapon_arms() -> void:
+	if not _has_arms or _weapon_holder == null or skeleton == null \
+			or not _idx.has("spine"):
+		return
+	var gun := _weapon_holder.get_node_or_null("Gun") as Node3D
+	if gun == null:
+		gun = _weapon_holder.find_child("Gun", true, false) as Node3D
+	if gun == null:
+		arm_ik_ready = false
+		return
+	# 每次先归零上臂的肩带偏移，再按本帧目标决定要不要前伸。
+	for side in ["r", "l"]:
+		var upper_idx: int = int(_arm_chain[side][0])
+		skeleton.set_bone_pose_position(upper_idx, skeleton.get_bone_rest(upper_idx).origin)
+	# 不读 upper.global_transform（BoneAttachment3D 可能还没同步）：直接从骨架 pose 推导。
+	var spine_xf := skeleton.get_bone_global_pose(int(_idx["spine"]))
+	var spine_basis := spine_xf.basis.orthonormalized()
+	var gun_xf := spine_xf * _weapon_holder.transform * gun.transform
+	arm_ik_reach_shortfall = 0.0
+	arm_shoulder_shift = 0.0
+	arm_support_slide = 0.0
+	arm_ik_ready = true
+	for side in ["r", "l"]:
+		var marker_name: String = "GripRear" if side == "r" else "GripFront"
+		var marker := gun.find_child(marker_name, true, false) as Node3D
+		var marker_local := Transform3D.IDENTITY
+		if marker != null:
+			marker_local = _xform_in(gun, marker)
+		else:
+			# 极少数程序化自定义枪没有 Marker：用枪根作握点，至少不把手臂留在旧姿势。
+			marker_local = Transform3D(Basis(), Vector3(0.0, -0.08, 0.06 if side == "r" else -0.10))
+		var marker_xf := gun_xf * marker_local
+		var is_right: bool = (side == "r")
+		# 只取旧手套 holder 的朝向（它已把手指/掌面/包裹角对到握把），
+		# 不取旧原点和旧空腔偏移——新蒙皮手没有空腔，原点与掌心几何不同。
+		var grip := FpHandsUtil.grip_pose(marker_xf, is_right, "rifle")
+		# 旧 holder：指 -Z、掌 -Y、拇指右=-X；新 skinned 手：指≈-Y、掌 +Z、拇指右=-X。
+		# 绕 X +90° 把旧轴映射到新 rest，再作为手骨要达成的全局朝向。
+		var hand_basis := (grip.basis * Basis(Vector3.RIGHT, PI * 0.5)).orthonormalized()
+		var palm_local: Vector3 = _arm_palm_local[side]
+		var wrist_target := marker_xf.origin - hand_basis * palm_local
+		wrist_target = _accommodate_arm_reach(side, spine_basis, wrist_target, gun_xf)
+		_solve_arm_side(side, spine_basis, wrist_target, hand_basis)
+
+
+## 小臂长的精确和（rest 骨偏移反算；不是 HM_UPPER_ARM 的约数）。
+func _arm_total_length(side: String) -> float:
+	var upper_rest: Transform3D = _rest_global["upper_arm_" + side]
+	var fore_rest: Transform3D = _rest_global["forearm_" + side]
+	var hand_rest: Transform3D = _rest_global["hand_" + side]
+	return (fore_rest.origin - upper_rest.origin).length() \
+		+ (hand_rest.origin - fore_rest.origin).length()
+
+
+## 双腕可达性：先给锁骨/肩带最多 5cm 的平移前伸，仍够不到的左支撑手再沿
+## 枪轴（+Z，护木→机匣）滑到恰好可达的位置；滑的是「握点本身」，手始终在枪上。
+## 右握把和常规步枪不受影响、不会被拉离尾端；限制保留在 _solve_arm_side 的
+## 硬臂长夹紧里，确实不可达时 arm_ik_reach_shortfall 仍如实报告。
+func _accommodate_arm_reach(side: String, spine_basis: Basis, wrist_target: Vector3,
+		gun_xf: Transform3D) -> Vector3:
+	var upper_idx: int = int(_arm_chain[side][0])
+	var rest_pos := skeleton.get_bone_rest(upper_idx).origin
+	var shoulder := skeleton.get_bone_global_pose(upper_idx).origin
+	var max_reach := _arm_total_length(side) - 0.004
+	var target := wrist_target
+	var delta := target - shoulder
+	var dist := delta.length()
+	if dist > max_reach and dist > 0.0001:
+		var shift := minf(dist - max_reach, SHOULDER_PROTRACT_MAX)
+		var dir := delta / dist
+		skeleton.set_bone_pose_position(upper_idx, rest_pos + spine_basis.inverse() * dir * shift)
+		arm_shoulder_shift = maxf(arm_shoulder_shift, shift)
+		shoulder = skeleton.get_bone_global_pose(upper_idx).origin
+	# 左支撑手：优先沿护木滑到可达点（旧 _support_hand_pose 的同一策略）。
+	if side == "l":
+		delta = target - shoulder
+		dist = delta.length()
+		if dist > max_reach:
+			var axis := (gun_xf.basis.orthonormalized() * Vector3.BACK).normalized()
+			var b := delta.dot(axis)
+			var disc := b * b - (delta.length_squared() - max_reach * max_reach)
+			if disc >= 0.0:
+				var slide := clampf(-b - sqrt(disc), 0.0, SUPPORT_SLIDE_MAX)
+				target += axis * slide
+				arm_support_slide = slide
+	return target
+
+
+func _solve_arm_side(side: String, spine_basis: Basis, wrist_target: Vector3,
+		hand_basis: Basis) -> void:
+	var chain: Array = _arm_chain[side]
+	var upper_idx: int = int(chain[0])
+	var fore_idx: int = int(chain[1])
+	var hand_idx: int = int(chain[2])
+	var upper_rest: Transform3D = _rest_global["upper_arm_" + side]
+	var fore_rest: Transform3D = _rest_global["forearm_" + side]
+	var hand_rest: Transform3D = _rest_global["hand_" + side]
+	var v1: Vector3 = fore_rest.origin - upper_rest.origin
+	var v2: Vector3 = hand_rest.origin - fore_rest.origin
+	var l1 := v1.length()
+	var l2 := v2.length()
+	var shoulder := skeleton.get_bone_global_pose(upper_idx).origin
+	var delta := wrist_target - shoulder
+	var dist := delta.length()
+	var dir: Vector3 = delta / dist if dist > 0.0001 \
+		else (spine_basis * Vector3(0.0, -1.0, -0.15)).normalized()
+	var target := wrist_target
+	var max_reach := maxf(l1 + l2 - 0.002, 0.001)
+	var min_reach := absf(l1 - l2) + 0.002
+	if dist > max_reach:
+		target = shoulder + dir * max_reach
+		arm_ik_reach_shortfall = maxf(arm_ik_reach_shortfall, dist - max_reach)
+	elif dist < min_reach:
+		target = shoulder + dir * min_reach
+	# 两骨余弦解：肘落在「肩→腕」轴 + 极向量投影方向。极向量随躯干转，
+	# 这样前倾/侧倾/倒地时肘不会留在原地拧成反关节。
+	var pole: Vector3 = spine_basis * (_arm_pole[side] as Vector3)
+	var perp := pole - dir * pole.dot(dir)
+	if perp.length_squared() < 1e-6:
+		perp = Vector3.RIGHT if side == "l" else Vector3.LEFT
+		if perp.cross(dir).length_squared() < 1e-6:
+			perp = Vector3.BACK
+	var bend := perp.normalized()
+	var d := maxf(target.distance_to(shoulder), 0.001)
+	var a := (l1 * l1 - l2 * l2 + d * d) / (2.0 * d)
+	var h := sqrt(maxf(l1 * l1 - a * a, 0.0))
+	var elbow := shoulder + dir * a + bend * h
+	var q_upper := _rotation_between(v1, elbow - shoulder)
+	var q_fore_global := _rotation_between(q_upper * v2, target - elbow) * q_upper
+	var q_spine := Quaternion(spine_basis)
+	var q_hand_global := Quaternion(hand_basis)
+	# 每根骨的 pose rotation 是相对父骨当前 pose 的旋转；rest basis 全为 I，
+	# 所以直接右乘父级逆转即可精确落到目标朝向（腕部朝向不做「最短弧猜」）。
+	skeleton.set_bone_pose_rotation(upper_idx,
+		(q_spine.inverse() * q_upper).normalized())
+	skeleton.set_bone_pose_rotation(fore_idx,
+		(q_upper.inverse() * q_fore_global).normalized())
+	skeleton.set_bone_pose_rotation(hand_idx,
+		(q_fore_global.inverse() * q_hand_global).normalized())
+
+
+## 最短弧四元数；同向返回 identity，反向（少见的直臂回折）给稳定 180° 轴。
+func _rotation_between(from: Vector3, to: Vector3) -> Quaternion:
+	if from.length_squared() < 0.000001 or to.length_squared() < 0.000001:
+		return Quaternion.IDENTITY
+	var a := from.normalized()
+	var b := to.normalized()
+	var dot := a.dot(b)
+	if dot > 0.999999:
+		return Quaternion.IDENTITY
+	if dot < -0.999999:
+		var axis := a.cross(Vector3.RIGHT)
+		if axis.length_squared() < 0.00001:
+			axis = a.cross(Vector3.UP)
+		if axis.length_squared() < 0.00001:
+			axis = a.cross(Vector3.BACK)
+		return Quaternion(axis.normalized(), PI)
+	return Quaternion(a, b)
+
+
+## node 相对 root 的变换（握点 Marker 可能隔在枪模型容器下）。
+func _xform_in(root: Node3D, node: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var cur: Node3D = node
+	while cur != null and cur != root:
+		xf = cur.transform * xf
+		cur = cur.get_parent() as Node3D
+	return xf
 
 
 ## 把一个已有节点挂到骨头上，并保持它当前的世界位置不变（上骨不该让模型跳动）。
@@ -351,6 +611,10 @@ func _apply_spine() -> void:
 	skeleton.set_bone_pose_rotation(int(_idx["spine"]),
 		Quaternion(Vector3.UP, yaw) * Quaternion(Vector3.RIGHT, pitch)
 		* Quaternion(Vector3.BACK, roll))
+	# 躯干是持枪两臂的父级：本帧 spine 一改，旧的腕/肘解就算过时了。
+	# 12 骨 skinned 路径在这里重解；旧 7 骨/程序化没有 weapon holder，直接返回。
+	if _weapon_holder != null:
+		solve_weapon_arms()
 
 
 ## head 的唯一写入点：反向补偿一半躯干角（否则整个人像在点头），
