@@ -1,5 +1,8 @@
 extends Node3D
 
+## Boss 入场触发时发出（headless 也会发，供无渲染自检取证；实际相机演出只在有渲染窗口时播放）。
+signal boss_intro_triggered(title: String)
+
 ## 入口：搭环境、生成关卡、放置玩家与敌人小队、挂 HUD。
 
 # 用 preload 而不是全局类名：新脚本还没进编辑器类缓存时，headless 也能直接加载。
@@ -158,6 +161,13 @@ var _training_opened := false
 var _world_ready := false
 ## 任务行动启动请求曾因世界未就绪被推迟，等 _world_ready 后补发。
 var _mission_begin_pending := false
+## 本局战斗统计：武器在每颗弹丸开火/命中时累计 GameState.career_stats["shots"/"hits"]。
+## 部署时记下基线，结算取差值即本局数据（口径与游戏内命中率一致，含霰弹逐弹丸计数）。
+var _career_stats_shots0 := 0
+var _career_stats_hits0 := 0
+## Boss 入场每局只触发一次；_boss_intro_count 用于自检取证。
+var _boss_intro_done := false
+var _boss_intro_count := 0
 
 
 func _ready() -> void:
@@ -1091,6 +1101,7 @@ func _rebind_character_booth() -> void:
 ## 配置台关闭后收费。钱不够时不扣款，只提示，避免部署流程被旧界面卡住。
 func _on_deployed() -> void:
 	_deploy_done = true
+	_reset_career_combat_stats()
 	# 生涯合同在这一刻生效：配装已经定下来，整备费按真实携带估价，押金和佣金才算得准。
 	# 不是生涯局（普通单人 / 联机 / 训练场）就把大厅可能残留的合同清掉，免得别的模式结算时误算。
 	if GameState.career_pending:
@@ -1509,6 +1520,73 @@ func _request_mission_begin() -> void:
 		mission_director.set_forced_plan(GameState.campaign.objective_kinds(), plan_title,
 			bool(ch.get("extraction", true)))
 	mission_director.start()
+	# Boss 遭遇（固定 #10/#60 与按 cadence 插入的额外场）：开局稳定后播一次入场演出。
+	_maybe_play_boss_intro()
+
+
+## 新一局部署完成时快照开火/命中基线并清 Boss 入场标记（同一 Main 实例只跑一局，仍显式复位）。
+func _reset_career_combat_stats() -> void:
+	_career_stats_shots0 = GameState.career_stat_int("shots")
+	_career_stats_hits0 = GameState.career_stat_int("hits")
+	_boss_intro_done = false
+	_boss_intro_count = 0
+
+
+## 汇总本局 summary 的四项战斗数据：kills / elapsed（秒）/ shots / hits，
+## 同时喂给普通结算摘要与 career_settle，字段名固定供 career_result 读取。
+func _collect_career_run_stats(summary: Dictionary) -> Dictionary:
+	return {
+		"kills": int(summary.get("kills", 0)),
+		"elapsed": float(GameState.mission_elapsed()),
+		"shots": maxi(0, GameState.career_stat_int("shots") - _career_stats_shots0),
+		"hits": maxi(0, GameState.career_stat_int("hits") - _career_stats_hits0),
+	}
+
+
+## Boss 入场：每个 Boss 局只触发一次。信号先发（headless 也记录触发次数）；
+## 非 headless 时用 cinematic.play_boss_intro 做短促推进镜头 + 名卡 + 震屏，
+## 播完恢复鼠捕；ESC 可跳过，cinematic 收尾会恢复相机与玩家控制。
+func _maybe_play_boss_intro() -> void:
+	if _boss_intro_done or _settled or not GameState.boss_wars:
+		return
+	if squad == null or not is_instance_valid(squad) or not is_instance_valid(squad.commander):
+		return
+	_boss_intro_done = true
+	_boss_intro_count += 1
+	var boss_title := "暗影指挥官" if _final_battle else "暗影 · 处决者"
+	var subtitle := "终局 ｜ 死守三分钟，结清所有账" if _final_battle else "Boss 遭遇 ｜ 击毙目标后撤离"
+	if GameState.career_active():
+		var ctitle := String(GameState.career_contract.get("title", ""))
+		if ctitle != "":
+			subtitle = "%s ｜ %s" % [ctitle, subtitle]
+	boss_intro_triggered.emit(boss_title)
+	if DisplayServer.get_name() == "headless" or _pvp:
+		return
+	if cinematic == null or not is_instance_valid(cinematic) or player == null or not is_instance_valid(player):
+		return
+	var boss_node: Node3D = squad.commander as Node3D
+	if boss_node == null:
+		return
+	var boss_pos: Vector3 = boss_node.global_position
+	var right: Vector3 = boss_node.global_transform.basis.x
+	right.y = 0.0
+	if right.length() < 0.1:
+		right = Vector3.RIGHT
+	right = right.normalized()
+	var back: Vector3 = boss_node.global_transform.basis.z
+	var focus: Vector3 = boss_pos + Vector3.UP * 1.35
+	# 三段推进：从侧后方 4 米多的中景压到身侧 1 米多的近景，始终把 Boss 放在画面中心。
+	var points: Array = [
+		{"pos": boss_pos + right * 4.2 + Vector3.UP * 2.6 - back * 2.0, "look": focus},
+		{"pos": boss_pos + right * 2.4 + Vector3.UP * 1.9 - back * 1.2, "look": focus},
+		{"pos": boss_pos + right * 0.4 + Vector3.UP * 1.55 + back * 0.8, "look": focus},
+	]
+	var started := bool(cinematic.call("play_boss_intro", points, boss_title, subtitle, 2.4))
+	if not started:
+		return
+	await cinematic.finished
+	if Input.mouse_mode == Input.MOUSE_MODE_VISIBLE and player != null and is_instance_valid(player):
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _maybe_begin_mission() -> void:
@@ -1885,33 +1963,38 @@ func _on_final_objective_completed(index: int) -> void:
 	_open_final_choice()
 
 
+## 终局三选一的展示文案（纯函数，便于自检）：结局名唯一取自 RESOLUTION_ENDINGS，
+## 情报/档案不达标时写明差额。credits 传 GameState.credits，intel_found/story_found 取自生涯档案。
+static func final_choice_items(credits: int, intel_found: int, story_found: int) -> Array[Dictionary]:
+	var cost: int = CareerContractsScript.ESCAPE_COST
+	var can_escape: bool = credits >= cost
+	var can_intel: bool = intel_found >= CareerContractsScript.INTEL_TOTAL and story_found >= CareerContractsScript.STORY_REQUIRED
+	var name_escape := String(CareerContractsScript.ENDING_NAMES.get(String(CareerContractsScript.RESOLUTION_ENDINGS["escape"]), ""))
+	var name_intel := String(CareerContractsScript.ENDING_NAMES.get(String(CareerContractsScript.RESOLUTION_ENDINGS["intel"]), ""))
+	var name_kill := String(CareerContractsScript.ENDING_NAMES.get(String(CareerContractsScript.RESOLUTION_ENDINGS["kill"]), ""))
+	var intel_lack := ""
+	var intel_gap: int = maxi(0, CareerContractsScript.INTEL_TOTAL - intel_found)
+	var story_gap: int = maxi(0, CareerContractsScript.STORY_REQUIRED - story_found)
+	if intel_gap > 0:
+		intel_lack += "情报还差 %d 份（%d/%d）" % [intel_gap, intel_found, CareerContractsScript.INTEL_TOTAL]
+	if story_gap > 0:
+		if intel_lack != "":
+			intel_lack += "；"
+		intel_lack += "档案还差 %d 件（%d/%d）" % [story_gap, story_found, CareerContractsScript.STORY_REQUIRED]
+	var intel_detail := "结局「%s」：档案齐了才有谈判的资格。" % name_intel if can_intel else "结局「%s」：%s，还谈不成。" % [name_intel, intel_lack]
+	var escape_detail := "结局「%s」：付钱走人，这单到此为止。" % name_escape if can_escape else "结局「%s」：钱不够（还差 $%d），船不会来。" % [name_escape, maxi(0, cost - credits)]
+	return [
+		{"id": "escape", "label": "叫船撤离 · $%d" % cost, "detail": escape_detail, "enabled": can_escape},
+		{"id": "intel", "label": "摊开情报，让他收手", "detail": intel_detail, "enabled": can_intel},
+		{"id": "fight", "label": "继续打，击毙暗影指挥官", "detail": "结局「%s」：他死了，这一单才算真正结清。" % name_kill, "enabled": true},
+	]
+
+
 func _open_final_choice() -> void:
 	if _final_choice_open or _settled:
 		return
 	_final_choice_open = true
-	var cost := CareerContractsScript.ESCAPE_COST
-	var can_escape: bool = GameState.credits >= cost
-	var can_intel: bool = int(GameState.career.intel_found) >= CareerContractsScript.INTEL_TOTAL 			and (GameState.career.story_found as Array).size() >= CareerContractsScript.STORY_REQUIRED
-	var items: Array[Dictionary] = [
-		{
-			"id": "escape",
-			"label": "叫船撤离 · $%d" % cost,
-			"detail": "付钱走人，这单到此为止。" if can_escape else "钱不够，船不会来。",
-			"enabled": can_escape,
-		},
-		{
-			"id": "intel",
-			"label": "摊开情报，让他收手",
-			"detail": "档案齐了才有谈判的资格。" if can_intel else "手里的东西还不够换一条命。",
-			"enabled": can_intel,
-		},
-		{
-			"id": "fight",
-			"label": "继续打，击毙暗影指挥官",
-			"detail": "他死了，这一单才算真正结清。",
-			"enabled": true,
-		},
-	]
+	var items: Array[Dictionary] = final_choice_items(int(GameState.credits), int(GameState.career.intel_found), (GameState.career.story_found as Array).size())
 	var panel := ChoicePanelScript.new()
 	add_child(panel)
 	panel.show_choices("接应已到", "船长只等最后三分钟。", items, _on_final_choice)
@@ -2443,6 +2526,9 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 	var save_note := ""
 	var summary := GameState.settle_mission(cleared, time_bonus)
 	SaveSystem.record_mission(cleared)
+	# 本局战斗统计：kills 来自 settle_mission，elapsed 取真实任务计时，shots/hits 取武器累计的本局差值。
+	var career_run_stats := _collect_career_run_stats(summary)
+	summary.merge(career_run_stats, true)
 
 	# 生涯合同：赢拿佣金、输没收押金并记一笔责任扣款，摘要写进 last_summary 给大厅看。
 	var career_note := ""
@@ -2450,7 +2536,7 @@ func _settle(cleared: bool, time_bonus := 0.0, success_text := "") -> void:
 		# 先记战伤再结算：结算面板要显示这次带回来的伤，医疗险也按这一局新添的伤赔。
 		if cleared:
 			GameState.career_capture_injuries(player)
-		var csum := GameState.career_settle(cleared)
+		var csum := GameState.career_settle(cleared, -1, "", career_run_stats)
 		if not csum.is_empty():
 			var panel := CareerResultScript.new()
 			add_child(panel)

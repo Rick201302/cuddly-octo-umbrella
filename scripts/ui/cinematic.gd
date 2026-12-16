@@ -1,6 +1,6 @@
 extends CanvasLayer
 
-## 演出相机：开场推轨 / 撤离拉远。
+## 演出相机：开场推轨 / 撤离拉远 / Boss 入场（推进 + 名卡 + 震屏）。
 ##
 ## 相机运动用 Curve 采样（慢起 → 中段加速 → 收尾减速），注视点再用指数弹簧
 ## 跟一次，避免轨道转折处镜头「甩头」。播放期间屏蔽玩家输入与物理，结束
@@ -34,6 +34,12 @@ const DIALOGUE_BAND_H := 120.0
 const DIALOGUE_GAP := 16.0
 const DIALOGUE_PAD_X := 18
 const DIALOGUE_PAD_Y := 10
+## Boss 入场：短促有力，默认 2.4 秒，硬性钳制在 1.8~3.2 秒，ESC 可跳过。
+const BOSS_INTRO_DEFAULT := 2.4
+const BOSS_INTRO_MIN := 1.8
+const BOSS_INTRO_MAX := 3.2
+const BOSS_SHAKE_STRENGTH := 0.16
+const BOSS_SHAKE_DECAY := 8.0
 
 var _camera: Camera3D = null
 var _player: Node = null
@@ -60,6 +66,12 @@ var _stored_physics: bool = true
 var _stored_process: bool = true
 var _stored_input: bool = true
 var _stored_unhandled: bool = true
+var _boss_card: Control = null
+var _boss_card_tween: Tween = null
+var _boss_title_label: Label = null
+var _boss_sub_label: Label = null
+var _shake_strength: float = 0.0
+var _shot_clock: float = 0.0
 
 
 func _ready() -> void:
@@ -163,6 +175,24 @@ func play_dialogue(points: Array, lines: Array, total: float = -1.0) -> bool:
 	return true
 
 
+## Boss 入场演出：沿 points 把镜头推到 Boss（推进 / 环绕），同时上黑边、落名卡、
+## 前段叠加逐渐衰减的镜头震屏。时长默认 2.4 秒并钳制在 1.8~3.2 秒，期间 ESC 可跳过，
+## 收尾统一走 _finish_shot：交还相机、恢复玩家输入、收掉名卡，不会长时间阻塞操作。
+func play_boss_intro(points: Array, boss_title: String, subtitle: String = "", duration: float = -1.0) -> bool:
+	if _playing:
+		return false
+	if not _prepare_path(points, true):
+		return false
+	_kind = "boss_intro"
+	_duration = clampf(duration if duration > 0.0 else BOSS_INTRO_DEFAULT, BOSS_INTRO_MIN, BOSS_INTRO_MAX)
+	if not _begin():
+		return false
+	_shake_strength = BOSS_SHAKE_STRENGTH
+	_shot_clock = 0.0
+	_show_boss_card(boss_title, subtitle, _duration)
+	return true
+
+
 ## 跳过当前演出（ESC）。直接跳到终点并交还相机。
 func skip() -> void:
 	if not _playing:
@@ -173,8 +203,9 @@ func skip() -> void:
 
 
 func _begin() -> bool:
-	# 上一段字幕哪怕还没收（被外部打断），新演出开始前一律清干净。
+	# 上一段字幕 / 名卡哪怕还没收（被外部打断），新演出开始前一律清干净。
 	_hide_dialogue()
+	_hide_boss_card()
 	_prev_camera = get_viewport().get_camera_3d()
 	_prev_mouse_mode = Input.mouse_mode
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -212,13 +243,22 @@ func _on_progress(t: float) -> void:
 		return
 	var clamped: float = clampf(t, 0.0, 1.0)
 	var eased: float = _curve.sample_baked(clamped) if _curve != null else clamped
-	_camera.global_position = _sample(_path, eased)
+	var delta: float = maxf(get_process_delta_time(), 0.0001)
+	var pos: Vector3 = _sample(_path, eased)
+	if _shake_strength > 0.001:
+		_shot_clock += delta
+		var decay: float = exp(-BOSS_SHAKE_DECAY * _shot_clock)
+		# 双频正弦模拟镜头被冲击后的抖动：垂直分量更明显，随开场时间指数衰减。
+		pos += Vector3(sin(_shot_clock * 71.0) * _shake_strength * decay,
+			sin(_shot_clock * 53.0 + 1.3) * _shake_strength * decay * 0.8, 0.0)
+		if decay < 0.02:
+			_shake_strength = 0.0
+	_camera.global_position = pos
 	var look: Vector3 = _sample(_looks, eased)
 	if not _aim_ready:
 		_aim = look
 		_aim_ready = true
 	else:
-		var delta: float = maxf(get_process_delta_time(), 0.0001)
 		var k: float = 1.0 - exp(-AIM_SPRING * delta)
 		_aim = _aim.lerp(look, k)
 	if _camera.global_position.distance_to(_aim) > 0.02:
@@ -239,6 +279,8 @@ func _finish_shot() -> void:
 	_restore_player()
 	_hide_bars()
 	_hide_dialogue()
+	_hide_boss_card()
+	_shake_strength = 0.0
 	emit_signal("finished")
 
 
@@ -334,6 +376,7 @@ func _build_ui() -> void:
 	_top_bar = _make_bar(true)
 	_bottom_bar = _make_bar(false)
 	_build_dialogue()
+	_build_boss_card()
 
 
 func _make_bar(top: bool) -> ColorRect:
@@ -348,6 +391,74 @@ func _make_bar(top: bool) -> ColorRect:
 		bar.offset_top = 0.0
 	add_child(bar)
 	return bar
+
+
+## Boss 名卡：屏幕正中的一块暗色红边铭牌，标题 + 一行副标题。随演出淡入、停留、淡出；
+## 由 _hide_boss_card 统一清零，跳过或异常退出都不会残留遮挡。
+func _build_boss_card() -> void:
+	_boss_card = Control.new()
+	_boss_card.name = "BossNameCard"
+	_boss_card.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_boss_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_card.visible = false
+	_boss_card.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	add_child(_boss_card)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_card.add_child(center)
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_theme_stylebox_override("panel",
+		UIConstants.make_box(Color(0.02, 0.02, 0.03, 0.82), Color(0.78, 0.16, 0.12, 0.95), 2, 0, 34, 18))
+	center.add_child(panel)
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 6)
+	panel.add_child(box)
+	_boss_title_label = Label.new()
+	_boss_title_label.name = "BossTitle"
+	_boss_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_title_label.add_theme_font_size_override("font_size", 42)
+	_boss_title_label.add_theme_color_override("font_color", Color(0.97, 0.94, 0.88))
+	_boss_title_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
+	_boss_title_label.add_theme_constant_override("outline_size", 6)
+	box.add_child(_boss_title_label)
+	_boss_sub_label = Label.new()
+	_boss_sub_label.name = "BossSubtitle"
+	_boss_sub_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_sub_label.add_theme_font_size_override("font_size", UIConstants.FONT_LG)
+	_boss_sub_label.add_theme_color_override("font_color", Color(0.86, 0.42, 0.34))
+	box.add_child(_boss_sub_label)
+
+
+func _show_boss_card(title: String, subtitle: String, span: float) -> void:
+	if _boss_card == null or _boss_title_label == null or _boss_sub_label == null:
+		return
+	_boss_title_label.text = title
+	_boss_sub_label.text = subtitle
+	_boss_sub_label.visible = subtitle != ""
+	_boss_card.visible = true
+	_boss_card.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	if _boss_card_tween != null and _boss_card_tween.is_valid():
+		_boss_card_tween.kill()
+	var fade_in: float = minf(0.22, span * 0.2)
+	var hold: float = maxf(span - fade_in - 0.35, 0.2)
+	_boss_card_tween = create_tween()
+	_boss_card_tween.tween_property(_boss_card, "modulate:a", 1.0, fade_in)
+	_boss_card_tween.tween_interval(hold)
+	_boss_card_tween.tween_property(_boss_card, "modulate:a", 0.0, 0.30)
+
+
+func _hide_boss_card() -> void:
+	if _boss_card_tween != null and _boss_card_tween.is_valid():
+		_boss_card_tween.kill()
+	_boss_card_tween = null
+	if _boss_card != null:
+		_boss_card.visible = false
+		_boss_card.modulate = Color(1.0, 1.0, 1.0, 0.0)
 
 
 ## 字幕带：底部一条固定高度的透明区，居中放一块半透明底 + 单行自动换行的 Label。
@@ -492,7 +603,10 @@ func _exit_tree() -> void:
 		_tween.kill()
 	if _bars_tween != null and _bars_tween.is_valid():
 		_bars_tween.kill()
+	if _boss_card_tween != null and _boss_card_tween.is_valid():
+		_boss_card_tween.kill()
 	_stop_line_tween()
+	_shake_strength = 0.0
 	_restore_player()
 	if _camera != null:
 		_camera.current = false

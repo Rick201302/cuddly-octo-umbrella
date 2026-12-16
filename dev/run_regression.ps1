@@ -39,6 +39,9 @@ $Manifest = [ordered]@{
     'new_tiles_check'     = @{ Scene = 'dev/new_tiles_check.tscn';      Timeout = 180 }
     'ruined_map_check'    = @{ Scene = 'dev/ruined_map_check.tscn';     Timeout = 240 }
     'ind04_map_check'     = @{ Scene = 'dev/ind04_map_check.tscn';      Timeout = 240 }
+    'ragdoll_check'       = @{ Scene = 'dev/ragdoll_check.tscn';        Timeout = 180 }
+    'boss_encounter_check'= @{ Scene = 'dev/boss_encounter_check.tscn'; Timeout = 240 }
+    'product_fixes_check' = @{ Scene = 'dev/product_fixes_check.tscn';  Timeout = 240 }
 }
 $DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'career_check', 'career_live')
 

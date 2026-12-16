@@ -110,7 +110,7 @@ const TIME_LINE := {
 const WEATHER_LINE := {
 	"clear": "",
 	"fog": "那天有雾，远近都看不真切。",
-	"rain": "那天有雨，雨声能盖住枪声，也能盖住脚步。",
+	"rain": "那天有雨，天色压得很低。",
 }
 ## 收尾一句按序号轮换，48 张不至于读起来像同一份模板。
 const BRIEF_CLOSERS := [
@@ -179,6 +179,10 @@ const FIXED := [
 		"briefing": "灰隼在城里的最后一个据点被围了，带队的不是普通指挥官，是暗影自己的头。\n守住据点三分钟，接应的船才靠得上岸；想走、想留、想把人交出去，都在这三分钟之后。",
 		"objectives": ["坚守据点 3 分钟", "击毙暗影指挥官"], "pay": 9000, "xp": 30000, "intel": false},
 ]
+## Boss 遭遇节奏（可配置）：数组每一项是一幕（0 起算），该幕末尾的随机位会改成额外 Boss 战。
+## 默认幕二（#27）与幕三（#47）各加一场，加上固定 #10 与终局 #60 共四场，间隔 1~3 幕。
+## 想改成「每三幕一场」就删掉 1（只留 [2]）；想更密就加 0/3；终局 #60 永远保留。
+const BOSS_CADENCE_ACTS := [1, 2]
 ## 结局 A 的资金阈值：幕四最后三张内钱到线就能走（见 doc 17.6）。
 ## 三个结局的显示名与一句话说明。ending_for 只回 "A"/"B"/"C"，文案在这里。
 const ENDING_NAMES := {"A": "收网", "B": "留在里面", "C": "知道太多"}
@@ -309,6 +313,83 @@ static func fixed_def(slot: int) -> Dictionary:
 	return {}
 
 
+## 本幕的额外 Boss 位：取该幕末尾最后一个非固定位。默认幕二 #27、幕三 #47；终局 #60 另有固定项。
+static func extra_boss_slot(act: int) -> int:
+	if act < 0 or act >= ACT_BREAKS.size() - 1:
+		return 0
+	var slot: int = ACT_BREAKS[act + 1] - 1
+	while slot > ACT_BREAKS[act]:
+		if fixed_def(slot).is_empty():
+			return slot
+		slot -= 1
+	return 0
+
+
+## 全生涯所有 Boss 槽（升序）：固定 Boss（#10、终局 #60）+ BOSS_CADENCE_ACTS 配置的额外遭遇。
+static func boss_slots() -> Array:
+	var slots: Array = []
+	for row in FIXED:
+		if String(row.get("kind", "")) == "boss":
+			slots.append(int(row["slot"]))
+	for raw_act in BOSS_CADENCE_ACTS:
+		var slot: int = extra_boss_slot(int(raw_act))
+		if slot > 0 and not slots.has(slot):
+			slots.append(slot)
+	slots.sort()
+	return slots
+
+
+## 额外插入（非 FIXED 骨架）的 Boss 位。
+static func is_extra_boss_slot(slot: int) -> bool:
+	if not fixed_def(slot).is_empty():
+		return false
+	for raw_act in BOSS_CADENCE_ACTS:
+		if extra_boss_slot(int(raw_act)) == slot:
+			return true
+	return false
+
+
+static func is_boss_slot(slot: int) -> bool:
+	var fixed := fixed_def(slot)
+	if not fixed.is_empty():
+		return String(fixed.get("kind", "")) == "boss"
+	return is_extra_boss_slot(slot)
+
+
+## 额外 Boss 合同：类型固定为 boss（复用现有斩首关与 Boss 实体生成路径），
+## 评级 / 地图 / 天气 / 敌情仍由该槽原有的 (seed, slot) 随机源决定；
+## 佣金与经验沿用随机合同公式（pay=0 → settle_pay），不破坏 60 张合同的经济与结局阈值。
+static func _extra_boss_contract(seed: int, slot: int, act: int) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = _slot_seed(seed, slot)
+	var rating_pool: Array = ACT_RATINGS[act]
+	var rating := String(rating_pool[rng.randi_range(0, rating_pool.size() - 1)])
+	var map_id := String(MAPS[rng.randi_range(0, MAPS.size() - 1)])
+	var time_id := "night" if map_id == "night_street" else String(TIMES[rng.randi_range(0, TIMES.size() - 1)])
+	var weather := String(WEATHERS[rng.randi_range(0, WEATHERS.size() - 1)])
+	var mix := String(ENEMY_MIXES[rng.randi_range(0, ENEMY_MIXES.size() - 1)])
+	var intel := _intel_slot(act, slot)
+	var words: Array = [
+		"地点：%s。%s%s" % [map_name(map_id), String(TIME_LINE.get(time_id, "")), String(WEATHER_LINE.get(weather, ""))],
+		"暗影不再只派本地雇的人了：一名「暗影处决者」带着亲卫守在这片。",
+		"击毙他，剩下的护卫就失去指挥。别指望他会一个人来。",
+	]
+	if intel:
+		words.append("他身上还带着三号井的一页记录，击毙后把情报取走。")
+	words.append(String(BRIEF_CLOSERS[_slot_seed(seed, slot) % BRIEF_CLOSERS.size()]))
+	var objectives: Array = []
+	for obj_id in KINDS["boss"].get("objectives", []):
+		objectives.append(String(obj_id))
+	var short_act := String(ACT_NAMES[act]).split(" · ")[0]
+	return _decorate({
+		"slot": slot, "act": act, "kind": "boss", "rating": rating,
+		"map": map_id, "time": time_id, "weather": weather, "enemy_mix": mix,
+		"title": "%s · 斩首 · 暗影处决者" % short_act,
+		"briefing": "\n".join(words), "objectives": objectives,
+		"pay": 0, "xp": 0, "intel": intel, "random": true, "boss_cadence": true,
+	}, slot)
+
+
 ## 合同序列完全由种子与序号决定：`hash(seed, slot)` 唯一的随机源。
 ## 同一份存档读多少次都是同一张合同；换种子就是另一整套 48 张。
 static func contract_at(seed: int, slot: int) -> Dictionary:
@@ -316,6 +397,8 @@ static func contract_at(seed: int, slot: int) -> Dictionary:
 	if not fixed.is_empty():
 		return _decorate(fixed.duplicate(true), slot)
 	var act := act_of(slot)
+	if is_extra_boss_slot(slot):
+		return _extra_boss_contract(seed, slot, act)
 	var prev: Dictionary = {} if slot <= 1 else contract_at(seed, slot - 1)
 	var kind := ""
 	var rating := ""
@@ -458,7 +541,7 @@ static func ending_for(state: Dictionary, slot: int, resolution := "") -> String
 	# 让想走 A 线的玩家因为顺手捡了情报而被判结局。
 	if int(state.get("intel_found", 0)) >= INTEL_TOTAL 			and int(state.get("story_found", 0)) >= STORY_REQUIRED:
 		return "C"
-	# A 线看「末三张里有没有摸到过 6 万」，由 GameState.career_settle 记进 a_window_met；
+	# A 线看「末三张里有没有摸到过 9.5 万（ENDING_A_CASH = 95000）」，由 GameState.career_settle 记进 a_window_met；
 	# 不在窗口内直接判，否则第 58 张就出结局，最后两张（含第 60 张结清局）会被吞掉。
 	if int(state.get("a_window_met", 0)) == 1 \
 			or int(state.get("cash", 0)) >= ENDING_A_CASH:
@@ -475,4 +558,3 @@ static func epilogue_of(eid: String) -> Array:
 ## 二周目开场白；结局页把它接在 ENDING_EPILOGUE 后面。
 static func ng_epilogue() -> Array:
 	return NG_EPILOGUE
-

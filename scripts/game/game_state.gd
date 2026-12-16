@@ -6,6 +6,8 @@ extends Node
 
 const DIFFICULTY_LABELS := ["简单", "普通", "困难"]
 const EQUIP_LABELS := ["无", "1 级", "2 级", "3 级"]
+## 生涯普通合同按幕切换的敌方派系：幕内固定，幕间变化；Boss 仍用 boss_squad / 终局 shadow_final。
+const CAREER_ACT_FACTIONS := ["bandit", "irregular", "taliban", "blackfox"]
 
 # 截图/测试场景设为 true，跳过存档读写，避免测试反复部署扣款污染真实余额。
 var skip_save_load := false
@@ -1455,18 +1457,20 @@ func career_plan(contract: Dictionary) -> bool:
 	# 生涯合同按目标打，不走「杀光即赢」的清剿规则：开局就把任务行动打开，
 	# 局内再由 main.gd 按合同 kind 钉死目标顺序（见 _request_mission_begin）。
 	mission_op = true
-	# 斩首合同（第 10 张）与终局（第 60 张）：强制 Boss 派系，否则打的是普通指挥官，剧情对不上。
-	# 终局换 shadow_final 全阵容（Boss + 指挥官 + 重型 + 狙击 + 步枪 + 医疗兵）。
-	if String(career_contract.get("kind", "")) == "boss":
-		if int(career_contract.get("slot", 0)) >= CareerContractsScript.CONTRACT_TOTAL:
-			faction_id = "shadow_final"
-		else:
-			faction_id = "boss_squad"
+	# Boss（含按节奏插入的额外遭遇）：普通 Boss 用 boss_squad，终局用 shadow_final 全阵容。
+	# 普通合同：按幕赋派系（幕内固定、幕间变化），并清掉上一单的 Boss 战开关。
+	var kind := String(career_contract.get("kind", ""))
+	var slot := int(career_contract.get("slot", 0))
+	if kind == "boss":
+		faction_id = "shadow_final" if slot >= CareerContractsScript.CONTRACT_TOTAL else "boss_squad"
 		boss_wars = true
-	elif faction_id == "boss_squad":
-		# 上一单留下的 Boss 战开关不能漏到普通合同里。
-		faction_id = "irregular"
+	else:
+		var act := clampi(CareerContractsScript.act_of(slot), 0, CAREER_ACT_FACTIONS.size() - 1)
+		faction_id = String(CAREER_ACT_FACTIONS[act])
 		boss_wars = false
+	# 写回合同（含调用方传入的那份），供部署台 / 测试确认这一单的派系。
+	contract["faction_id"] = faction_id
+	career_contract["faction_id"] = faction_id
 	return true
 
 
@@ -1708,16 +1712,17 @@ func career_resume() -> bool:
 	mission_op = true
 	# 续打同样要摘掉不归你的设备：快照不记佩戴记录，字段可能还停在射击场那件。
 	sanitize_equipped_device()
-	# 续打也要按 slot 分派系，否则第 60 张中途退出再继续会掉回普通 Boss 小队。
-	if String(career_contract.get("kind", "")) == "boss":
-		if int(career_contract.get("slot", 0)) >= CareerContractsScript.CONTRACT_TOTAL:
-			faction_id = "shadow_final"
-		else:
-			faction_id = "boss_squad"
+	# 续打同样按合同重算派系：普通合同按幕固定，Boss 保留 boss_squad / 终局 shadow_final。
+	var kind := String(career_contract.get("kind", ""))
+	var slot := int(career_contract.get("slot", 0))
+	if kind == "boss":
+		faction_id = "shadow_final" if slot >= CareerContractsScript.CONTRACT_TOTAL else "boss_squad"
 		boss_wars = true
-	elif faction_id == "boss_squad":
-		faction_id = "irregular"
+	else:
+		var act := clampi(CareerContractsScript.act_of(slot), 0, CAREER_ACT_FACTIONS.size() - 1)
+		faction_id = String(CAREER_ACT_FACTIONS[act])
 		boss_wars = false
+	career_contract["faction_id"] = faction_id
 	return true
 
 
@@ -1731,7 +1736,7 @@ func career_training_safe() -> bool:
 
 ## 合同结算，唯一入口：钱、经验、情报、押金、责任账单、结局全在这里算。
 ## 成功：押金全退 + 佣金 + 经验；失败：押金没收 + 记一笔责任扣款（下次周结算划走）。
-func career_settle(cleared: bool, setup_fee := -1, rating := "") -> Dictionary:
+func career_settle(cleared: bool, setup_fee := -1, rating := "", stats: Dictionary = {}) -> Dictionary:
 	var contract := career_contract.duplicate(true)
 	if contract.is_empty():
 		return {}
@@ -1752,6 +1757,11 @@ func career_settle(cleared: bool, setup_fee := -1, rating := "") -> Dictionary:
 		"insurance": [], "loot_sold": 0, "weapons_sold": 0, "weapons": [],
 		"story_found": career.story_found.size(),
 		"injuries": [], "medical_cover": 0,
+		# 本局战斗统计：由 main 结算时传入，career_result 直接读这四个固定字段。
+		"kills": int(stats.get("kills", 0)),
+		"elapsed": float(stats.get("elapsed", 0.0)),
+		"shots": int(stats.get("shots", 0)),
+		"hits": int(stats.get("hits", 0)),
 	}
 	if cleared:
 		var pay: int = CareerContractsScript.settle_pay(fee, rating) if bool(contract.get("random", true)) else int(contract.get("pay", 0))
