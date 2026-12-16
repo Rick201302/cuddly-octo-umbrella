@@ -190,7 +190,8 @@ const ENTRIES := [
 		"ready": true, "exclude": ["nvg_kills"],
 		"rule": "夜间也不开夜视", "fail": "开一次夜视即中断"},
 	{"id": "max_diff", "name": "极限难度", "prefix": "炼狱", "kind": "env", "credits": 1.5, "xp": 1.5,
-		"ready": true, "rule": "难度调到最高档", "fail": "降难度即中断"},
+		"ready": true, "needs_max_difficulty": true,
+		"rule": "难度调到最高档", "fail": "降难度即中断"},
 ]
 
 var date_key := ""
@@ -210,6 +211,28 @@ func _eligible(kind_def: Dictionary) -> bool:
 	if after != "" and not completed_kinds.has(after):
 		return false
 	return true
+
+
+## 当前是否已经在最高难度档。「炼狱」（max_diff）只在最高档判得成，
+## 而难度没有局内切换入口，当前难度够不着时就不能把它发出来变成死任务。
+func at_max_difficulty() -> bool:
+	return int(GameState.difficulty) >= GameState.DIFFICULTY_LABELS.size() - 1
+
+
+## 词条在当前难度/状态下能不能兑现。没达标的环境词条不进池，也顺手清掉旧存档里的。
+func _entry_available(entry: Dictionary) -> bool:
+	if bool(entry.get("needs_max_difficulty", false)) and not at_max_difficulty():
+		return false
+	return true
+
+
+## 给界面看的难度说明：当前难度 + 炼狱词条今天是否进池。
+func difficulty_note() -> String:
+	var label := String(GameState.difficulty_label())
+	if at_max_difficulty():
+		return "当前难度：%s（最高档，「炼狱」词条可用）" % label
+	var top := String(GameState.DIFFICULTY_LABELS[GameState.DIFFICULTY_LABELS.size() - 1])
+	return "当前难度：%s（最高档 %s；「炼狱」词条当前难度做不了，已过滤）" % [label, top]
 
 
 func today_key() -> String:
@@ -280,6 +303,8 @@ func _draw_entries(kind_def: Dictionary, rng: RandomNumberGenerator, used: Dicti
 	var avail: Array = []
 	for entry: Dictionary in ENTRIES:
 		if not bool(entry.get("ready", false)) or float(entry.get("credits", 0.0)) <= 0.0:
+			continue
+		if not _entry_available(entry):
 			continue
 		var entry_id := String(entry["id"])
 		if used.has(entry_id):
@@ -362,7 +387,8 @@ func _normalize_task(raw: Dictionary) -> Dictionary:
 	tier = clampi(tier, 0, TIER_NAMES.size() - 1)
 	var entries: Array = []
 	for entry_id in raw.get("entries", []):
-		if not _entry_def(String(entry_id)).is_empty() and not entries.has(String(entry_id)):
+		var entry_def := _entry_def(String(entry_id))
+		if not entry_def.is_empty() and not entries.has(String(entry_id)) and _entry_available(entry_def):
 			entries.append(String(entry_id))
 	# 旧版本把修饰存在 modifier 里（"" / night / lowhp）。
 	match String(raw.get("modifier", "")):
@@ -516,10 +542,6 @@ func _entry_ok(entry_id: String, ctx: Dictionary) -> bool:
 
 
 func _settle(task: Dictionary) -> void:
-	# 当天清空只记一次：读档、重进、重复调用都不会重复加。
-	if all_done() and String(GameState.career_stats.get("daily_clear_day", "")) != date_key:
-		GameState.career_stats["daily_clear_day"] = date_key
-		GameState.career_bump("daily_clears", 1)
 	GameState.credits += reward_credits(task)
 	GameState.profile.add_xp(reward_xp(task))
 	# 记下这一类做过，后面出现更难的类型时才有前置依据。
@@ -551,8 +573,19 @@ func deliver(task: Dictionary) -> bool:
 	if not bool(task.get("done", false)) or bool(task.get("delivered", false)):
 		return false
 	task["delivered"] = true
+	# 当天全部任务「做完且交付」才算清空，只记一次：读档、重进、重复调用都不会重复加。
+	_grant_daily_clear_once()
 	save()
 	return true
+
+
+func _grant_daily_clear_once() -> void:
+	if not all_done():
+		return
+	if String(GameState.career_stats.get("daily_clear_day", "")) == date_key:
+		return
+	GameState.career_stats["daily_clear_day"] = date_key
+	GameState.career_bump("daily_clears", 1)
 
 
 func done_count() -> int:
@@ -564,7 +597,7 @@ func done_count() -> int:
 
 
 func all_done() -> bool:
-	return not tasks.is_empty() and done_count() == tasks.size()
+	return not tasks.is_empty() and done_count() == tasks.size() and delivered_count() == tasks.size()
 
 
 ## 给界面用的一行文字，例如 "残血 · 碎颅 3/14 次 · 半血以下 · $N · N 经验"。

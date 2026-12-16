@@ -75,6 +75,13 @@ func show_summary(summary: Dictionary) -> void:
 	_rows.add_theme_constant_override("separation", 3)
 	body.add_child(_rows)
 
+	# 本局战斗统计：只在结算页展示，不另做击杀播报。
+	_row("击杀", "%d" % int(summary.get("kills", 0)), "RowKills")
+	_row("用时", format_elapsed(float(summary.get("elapsed", 0.0))), "RowElapsed")
+	_row("命中率", format_hit_rate(int(summary.get("shots", 0)), int(summary.get("hits", 0))), "RowHitRate")
+	# 当日二手行情系数（0.90–1.10，日期哈希固定），让寄卖报价有迹可循。
+	_row("行情倍率", "×%.2f（0.90–1.10）" % float(GameState.pawn_market_mult()), "RowMarketMult")
+
 	_row("整备费", "-$%d" % int(summary.get("setup_fee", 0)))
 	if int(summary.get("insurance_paid", 0)) > 0:
 		_row("保费", "-$%d" % int(summary.get("insurance_paid", 0)))
@@ -174,8 +181,30 @@ func _weapon_names(summary: Dictionary) -> String:
 	return "、".join(names)
 
 
-func _row(label_text: String, value_text: String) -> void:
+## 用时展示：秒数取整，按 时/分/秒 的易读格式写出来。
+static func format_elapsed(seconds: float) -> String:
+	var total := int(round(maxf(seconds, 0.0)))
+	var h := total / 3600
+	var m := (total % 3600) / 60
+	var s := total % 60
+	if h > 0:
+		return "%d 小时 %02d 分 %02d 秒" % [h, m, s]
+	if m > 0:
+		return "%d 分 %02d 秒" % [m, s]
+	return "%d 秒" % s
+
+
+## 命中率：命中次数 / 开火次数；没开火不编比例。
+static func format_hit_rate(shots: int, hits: int) -> String:
+	if shots <= 0:
+		return "—（未开火）"
+	return "%d / %d（%.1f%%）" % [hits, shots, float(hits) * 100.0 / float(shots)]
+
+
+func _row(label_text: String, value_text: String, row_name: String = "") -> void:
 	var row := HBoxContainer.new()
+	if row_name != "":
+		row.name = row_name
 	row.add_theme_constant_override("separation", 10)
 	var left := Label.new()
 	left.text = label_text

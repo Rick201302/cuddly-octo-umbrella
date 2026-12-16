@@ -14,6 +14,8 @@ const ShopLedgerScript := preload("res://scripts/game/shop_ledger.gd")
 const MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const LobbyBackdropScript := preload("res://scripts/ui/lobby_backdrop.gd")
+const InsuranceScript := preload("res://scripts/game/insurance.gd")
+const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
 const SLOT_KEYS := ["large1", "large2", "sidearm"]
 const SLOT_TITLES := {"large1": "主武器 1", "large2": "主武器 2", "sidearm": "手枪位"}
 ## 护甲部位显示名。键与 Items.PLATE_PART_CAPS 一致；界面优先用
@@ -3473,6 +3475,52 @@ func _on_delete_preset(preset_name: String) -> void:
 
 ## 重建右侧总览。任何会改动配装的操作都会调 _rebuild_content()，
 ## 这里挂在它末尾，保证总览和选项永远是同一份数据。
+## 当前难度：最高档写「最高难度」，否则把上限也写出来，免得玩家不知道还有更高档。
+func _difficulty_summary_text() -> String:
+	var labels: Array = GameState.DIFFICULTY_LABELS
+	var top := String(labels[labels.size() - 1]) if not labels.is_empty() else ""
+	if int(GameState.difficulty) >= labels.size() - 1:
+		return "%s（最高难度）" % GameState.difficulty_label()
+	return "%s（最高：%s）" % [GameState.difficulty_label(), top]
+
+
+## 合同派系 id：优先 career_plan 写入的 faction_id；旧行没写时按 slot/kind 同规则推出。
+func _contract_faction_id(row: Dictionary) -> String:
+	var fid := String(row.get("faction_id", ""))
+	if fid != "":
+		return fid
+	var slot := int(row.get("slot", 0))
+	if String(row.get("kind", "")) == "boss":
+		return "shadow_final" if slot >= int(CareerContractsScript.CONTRACT_TOTAL) else "boss_squad"
+	var act := clampi(int(CareerContractsScript.act_of(slot)), 0, GameState.CAREER_ACT_FACTIONS.size() - 1)
+	return String(GameState.CAREER_ACT_FACTIONS[act])
+
+
+## 当前生涯合同的派系显示：接单后读 career_contract，已排单待部署时读下一张。
+func _career_faction_summary() -> String:
+	var row: Dictionary = {}
+	if not GameState.career_contract.is_empty():
+		row = GameState.career_contract
+	elif bool(GameState.career_pending):
+		row = GameState.career.peek_contract()
+	if row.is_empty():
+		return ""
+	var fid := _contract_faction_id(row)
+	if fid == "":
+		return ""
+	var label := String(Factions.label(fid))
+	return fid if label == fid else "%s（%s）" % [label, fid]
+
+
+## 总览最上面的两行：当前难度、当前合同派系（有合同时才显示）。
+func _summary_top_rows() -> Array:
+	var rows: Array = [["当前难度", _difficulty_summary_text()]]
+	var faction_text_value := _career_faction_summary()
+	if faction_text_value != "":
+		rows.append(["合同派系", faction_text_value])
+	return rows
+
+
 func _rebuild_summary() -> void:
 	if _summary_box == null:
 		return
@@ -3486,6 +3534,9 @@ func _rebuild_summary() -> void:
 	title.add_theme_font_size_override("font_size", 18)
 	title.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	_summary_box.add_child(title)
+
+	for entry in _summary_top_rows():
+		_summary_box.add_child(_summary_kv(String(entry[0]), String(entry[1])))
 
 	_summary_box.add_child(_summary_heading("武器"))
 	for slot_key: String in SLOT_KEYS:
@@ -3583,8 +3634,8 @@ func _insurance_table() -> Control:
 	box.add_child(_summary_kv("已选", "%d / %d" % [
 		GameState.insurance_ids.size(), int(quote.get("max", 2))]))
 	box.add_child(_summary_kv("保费", "$%s" % _money(int(quote.get("total", 0)))))
-	if int(quote.get("streak", 0)) > 0:
-		box.add_child(_summary_kv("无理赔", "×%.2f" % float(quote.get("streak_mult", 1.0))))
+	box.add_child(_summary_kv("无理赔", "×%.2f（连续 %d 局，每局 -2%%，最低 ×%.2f）" % [
+		float(quote.get("streak_mult", 1.0)), int(quote.get("streak", 0)), float(InsuranceScript.STREAK_FLOOR)]))
 	return box
 
 

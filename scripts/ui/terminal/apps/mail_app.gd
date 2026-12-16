@@ -82,6 +82,26 @@ func _add_list_row(slot: int, label: String, done: bool) -> void:
 	_list.add_child(btn)
 
 
+## 合同派系 id：优先 career_plan 写入的 faction_id；旧存档行没写时按同一规则从 slot/kind 推出。
+static func contract_faction_id(row: Dictionary) -> String:
+	var fid := String(row.get("faction_id", ""))
+	if fid != "":
+		return fid
+	var slot := int(row.get("slot", 0))
+	if String(row.get("kind", "")) == "boss":
+		return "shadow_final" if slot >= int(CareerContractsScript.CONTRACT_TOTAL) else "boss_squad"
+	var act := clampi(int(CareerContractsScript.act_of(slot)), 0, GameState.CAREER_ACT_FACTIONS.size() - 1)
+	return String(GameState.CAREER_ACT_FACTIONS[act])
+
+
+## 派系显示：有中文名就「中文名（id）」，未知 id 原样只写 id。
+static func faction_text(fid: String) -> String:
+	if fid == "":
+		return ""
+	var label := String(Factions.label(fid))
+	return fid if label == fid else "%s（%s）" % [label, fid]
+
+
 func _show_slot(slot: int) -> void:
 	_selected = slot
 	# 换右栏内容会触发容器重排，左侧 ScrollContainer 会被重置到顶；先把位置记下来，重排完再放回去。
@@ -110,6 +130,16 @@ func _show_slot(slot: int) -> void:
 	meta.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
 	meta.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
 	_detail.add_child(meta)
+
+	var faction_text_value := faction_text(contract_faction_id(row))
+	if faction_text_value != "":
+		var faction := Label.new()
+		faction.name = "ContractFaction"
+		faction.text = "合同派系：%s" % faction_text_value
+		faction.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		faction.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
+		faction.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
+		_detail.add_child(faction)
 
 	var brief := Label.new()
 	brief.text = String(row.get("briefing", ""))
