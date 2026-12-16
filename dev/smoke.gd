@@ -2375,16 +2375,43 @@ func _ready() -> void:
 				rig_ok = false
 				rig_detail = "没有小腿骨"
 				break
+			# 绑定检查要测「静止 rest 姿态」，不是走路/蹲姿/探头中的瞬时姿态：
+			# 步态骨盆 sway、蹲姿髋下沉、lean 横移都会让髋/头相对 body_root 偏移几十厘米，
+			# 那是动画不是绑定错误。先停物理、归零姿态再量，量完恢复，避免把正常动画判成失败。
+			var was_physics: bool = e.is_physics_processing()
+			e.set_physics_process(false)
+			var saved_body_xf: Transform3D = e.body_root.transform
+			var saved_crouch: float = e._crouch
+			var saved_head_y: float = e.head.position.y if e.head != null else 0.0
+			var rest_basis := Basis().scaled(Vector3.ONE * e.body_root.scale.x)
+			e.body_root.transform = Transform3D(rest_basis, Vector3.ZERO)
+			e._crouch = 0.0
+			if e.rig != null:
+				e.rig._swing = 0.0
+				e.rig.set_crouch(0.0)
+				e.rig.set_pelvis_sway(Vector3.ZERO)
+				e.rig.set_spine(0.0, 0.0, 0.0)
+				e.rig._apply_leg_pose(0.0, 0.0, 0.0, 0.0)
+			if e.head != null:
+				e.head.position.y = e._head_rest_y
 			# 腿的枢轴应该还在 body 空间的 (−0.135, 0.95, 0) 点上：上骨不许挪模型。
 			# 0.95 是拟真人形的髋关节高度（旧方盒模型是 0.8），改比例时同步这一处。
 			var expect: Vector3 = e.body_root.global_transform * Vector3(-0.135, 0.95, 0)
-			if e.left_leg.global_position.distance_to(expect) > 0.05:
-				rig_ok = false
-				rig_detail = "左腿位移 %.2f 米" % e.left_leg.global_position.distance_to(expect)
-				break
+			var leg_err: float = e.left_leg.global_position.distance_to(expect)
 			# 头骨静止高度 1.56 米（體 1.15 + 颈 0.41），乘 body_scale。
 			var expect_head: float = e.body_root.global_position.y + 1.56 * e.body_root.scale.y
-			if absf(e.head.global_position.y - expect_head) > 0.08:
+			var head_err: float = absf(e.head.global_position.y - expect_head) if e.head != null else 99.0
+			# 恢复现场：下一帧物理会重新写姿态，这里先把 transform/蹲姿/头高还原。
+			e.body_root.transform = saved_body_xf
+			e._crouch = saved_crouch
+			if e.head != null:
+				e.head.position.y = saved_head_y
+			e.set_physics_process(was_physics)
+			if leg_err > 0.05:
+				rig_ok = false
+				rig_detail = "左腿位移 %.2f 米" % leg_err
+				break
+			if head_err > 0.08:
 				rig_ok = false
 				rig_detail = "头部高度 %.2f（应 %.2f）" % [e.head.global_position.y, expect_head]
 				break
