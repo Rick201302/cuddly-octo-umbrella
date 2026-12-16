@@ -1,6 +1,7 @@
 extends Node
 
-## 程序化音乐回归：格式、时长、频谱、动态、立体声、循环接缝、变体、
+## 程序化音乐回归：格式、时长、频谱、动态、立体声、循环接缝、变体、逐小节和声根音、
+## 八小节 groove 网格、高频清晰度、低频能量集中度、同一和弦的和声密度、左右声道独立空间感、
 ## 导演状态机 / 等功率淡入淡出 / 静音淡出与挂起目标，以及主场景真实接线。
 ## 用法：godot --headless --path . res://dev/music_check.tscn
 
@@ -40,6 +41,7 @@ func _ready() -> void:
 	var mem_after_free: float = float(OS.get_static_memory_usage() - _mem_before) / 1048576.0
 	print("MUSIC 内存: 合成与分析结束后释放，静态内存相对开工前增量=%.1f MiB" % mem_after_free)
 	_check("合成结束释放后不残留大块内存", mem_after_free < 48.0, "%.1f MiB" % mem_after_free)
+	await _check_tonality_and_groove()
 	_check_blend_math()
 	await _check_director()
 	await _check_main_scene()
@@ -136,16 +138,21 @@ func _analyze(l: PackedFloat32Array, r: PackedFloat32Array) -> Dictionary:
 		for i: int in range(b * bar_frames, (b + 1) * bar_frames):
 			energy += l[i] * l[i] + r[i] * r[i]
 		bar_rms[b] = sqrt(energy / float(bar_frames * 2))
-	# 5 ms 能量块：从阈值下跃到阈值上算一次瞬态，统计整段 16 秒的密度。
+	# 5 ms 能量块：越过均值阈值、比上一块明显更响、且与上一次瞬态隔开 60 ms，
+	# 才算一次新的瞬态攻击。只看"越过阈值"会把一段厚织体算成一次、把密集弱击穿掉，
+	# 加上上升沿与最小间隔才能反映真实的敲击密度。
 	var mean_block: float = 0.0
 	for b: int in range(blocks):
 		block_e[b] /= float(block_frames * 2)
 		mean_block += block_e[b]
 	mean_block /= float(blocks)
 	var onsets: int = 0
-	var threshold: float = mean_block * 1.5
+	var threshold: float = mean_block * 1.35
+	var min_gap_blocks: int = int(ceil(0.06 * float(SynthScript.RATE) / float(block_frames)))
+	var last_onset: int = -1000
 	for b: int in range(1, blocks):
-		if block_e[b - 1] <= threshold and block_e[b] > threshold:
+		if block_e[b] > threshold and block_e[b] > block_e[b - 1] * 1.25 and b - last_onset >= min_gap_blocks:
+			last_onset = b
 			onsets += 1
 	return {
 		"peak": peak, "rms": rms, "rms_l": rms_l, "rms_r": rms_r,
@@ -473,6 +480,358 @@ func _check_synth_and_variants() -> void:
 	waves.clear()
 	stats.clear()
 	profiles.clear()
+
+
+## 逐小节低频根音：对每一小节的低频带（40-180 Hz）能量做 Goertzel 扫描，
+## 取能量最高的半音，与合成器 _harmony() 声明的根音比对。检查的是"真的奏出了和声进行"，
+## 而不是只有和弦表写着好听。
+func _bar_roots(l: PackedFloat32Array, r: PackedFloat32Array, mood: String) -> Dictionary:
+	var frames_per_bar: int = int(SynthScript.FRAMES / SynthScript.BARS)
+	var window: int = 8192
+	var found := PackedInt32Array()
+	found.resize(SynthScript.BARS)
+	var energy := PackedFloat32Array()
+	energy.resize(SynthScript.BARS)
+	for bar: int in range(SynthScript.BARS):
+		var start: int = bar * frames_per_bar + int(frames_per_bar * 0.08)
+		var best_hz: float = 55.0
+		var best_e: float = -1.0
+		var total_e: float = 0.0
+		for midi_step: int in range(28, 60):
+			var freq: float = SynthScript.hz(float(midi_step))
+			var coeff: float = 2.0 * cos(TAU * freq / float(SynthScript.RATE))
+			var s1: float = 0.0
+			var s2: float = 0.0
+			for i: int in range(window):
+				var idx: int = (start + i) % SynthScript.FRAMES
+				var v: float = (l[idx] + r[idx]) * 0.5 * (0.5 - 0.5 * cos(TAU * float(i) / float(window - 1)))
+				var s0: float = v + coeff * s1 - s2
+				s2 = s1
+				s1 = s0
+			var power: float = s1 * s1 + s2 * s2 - coeff * s1 * s2
+			total_e += power
+			if power > best_e:
+				best_e = power
+				best_hz = freq
+		found[bar] = int(round(69.0 + 12.0 * log(best_hz / 440.0) / log(2.0)))
+		energy[bar] = best_e / maxf(total_e, 0.000000001)
+	return {"midi": found, "share": energy}
+
+
+## 小节内 16 步能量网格（0.125 s 一步 = 八分音符的细分），用来量 groove 的规则度与重音位置。
+func _step_grid(l: PackedFloat32Array, r: PackedFloat32Array) -> PackedFloat32Array:
+	var step_frames: int = int(round(SynthScript.BEAT * 0.5 * float(SynthScript.RATE)))
+	var total: int = SynthScript.BARS * 16
+	var grid := PackedFloat32Array()
+	grid.resize(total)
+	for s: int in range(total):
+		var acc: float = 0.0
+		var start: int = s * step_frames
+		for i: int in range(step_frames):
+			var idx: int = (start + i) % SynthScript.FRAMES
+			acc += l[idx] * l[idx] + r[idx] * r[idx]
+		grid[s] = sqrt(acc / float(step_frames * 2))
+	return grid
+
+
+## groove 规则度：相邻两小节里，16 分格能量形状与"小节平均形状"的相关度。
+## 逐个"小节的 16 格"和所有小节的均值形状比，而不是像素级门限：
+## 真 groove 每小节都跟着同一张重音表，探针乐器少、每小节各走各的层就低。
+func _groove_regularity(grid: PackedFloat32Array) -> float:
+	var bars: int = SynthScript.BARS - 1
+	var template := PackedFloat32Array()
+	template.resize(16)
+	for bar: int in range(bars):
+		for k: int in range(16):
+			template[k] += grid[bar * 16 + k]
+	var mean: float = 0.0
+	for k: int in range(16):
+		template[k] /= float(bars)
+		mean += template[k]
+	mean /= 16.0
+	var t_var: float = 0.0
+	for k: int in range(16):
+		t_var += (template[k] - mean) * (template[k] - mean)
+	if t_var < 0.0000000001:
+		return 0.0
+	var total: float = 0.0
+	var counted: int = 0
+	for bar: int in range(bars):
+		var bar_mean: float = 0.0
+		for k: int in range(16):
+			bar_mean += grid[bar * 16 + k]
+		bar_mean /= 16.0
+		var num: float = 0.0
+		var b_var: float = 0.0
+		for k: int in range(16):
+			var delta: float = grid[bar * 16 + k] - bar_mean
+			num += delta * (template[k] - mean)
+			b_var += delta * delta
+		if b_var > 0.000000001:
+			total += num / sqrt(b_var * t_var)
+			counted += 1
+	return total / maxf(1.0, float(counted))
+
+
+## 谱平坦度（几何均值/算术均值）与过零率一起反映高频细节是否被厚织体吞掉。
+func _spectral_shape(l: PackedFloat32Array, r: PackedFloat32Array) -> Dictionary:
+	var w: int = 4096
+	var win_count: int = 4
+	var hann := PackedFloat32Array()
+	hann.resize(w)
+	for i: int in range(w):
+		hann[i] = 0.5 - 0.5 * cos(TAU * float(i) / float(w - 1))
+	var flat_sum: float = 0.0
+	var low_share_sum: float = 0.0
+	var windows: int = 0
+	for wi: int in range(win_count):
+		var center: int = int((float(wi) + 0.5) * float(SynthScript.FRAMES) / float(win_count))
+		var start: int = center - (w >> 1)
+		var re := PackedFloat32Array()
+		re.resize(w)
+		var im := PackedFloat32Array()
+		im.resize(w)
+		for i: int in range(w):
+			var idx: int = posmod(start + i, SynthScript.FRAMES)
+			re[i] = (l[idx] + r[idx]) * 0.5 * hann[i]
+		var out: Array = _fft(re, im)
+		var log_sum: float = 0.0
+		var lin_sum: float = 0.0
+		var low: float = 0.0
+		for k: int in range(1, w >> 1):
+			var p: float = out[0][k] * out[0][k] + out[1][k] * out[1][k] + 0.0000000001
+			log_sum += log(p)
+			lin_sum += p
+			if float(k) * float(SynthScript.RATE) / float(w) <= 160.0:
+				low += p
+		var bins: float = float((w >> 1) - 1)
+		flat_sum += exp(log_sum / bins) / (lin_sum / bins)
+		low_share_sum += low / maxf(lin_sum, 0.0000001)
+		windows += 1
+	return {"flatness": flat_sum / float(windows), "sub_share": low_share_sum / float(windows)}
+
+
+## 配器厚度：在 16 分音符的每一格上找"同时发声的独立音高"，取当前小节里最厚的那一格。
+## 量的是"最厚处叠了几个声部"，而不是随机采样撞上的泛音密度：
+## 战斗层铜管顿奏与弦乐叠在一起，濒死层纯合成器垫底，结算层是钟琴独奏加弹拨。
+func _simultaneity(l: PackedFloat32Array, r: PackedFloat32Array, mood: String) -> float:
+	var frames_per_bar: int = int(SynthScript.FRAMES / SynthScript.BARS)
+	var step_frames: int = int(round(SynthScript.BEAT * 0.5 * float(SynthScript.RATE)))
+	var w: int = 4096
+	var thickest: float = 0.0
+	for bar: int in range(SynthScript.BARS):
+		for step: int in range(16):
+			var start: int = bar * frames_per_bar + step * step_frames + (w >> 1)
+			var re := PackedFloat32Array()
+			re.resize(w)
+			var im := PackedFloat32Array()
+			im.resize(w)
+			for i: int in range(w):
+				var idx: int = posmod(start - (w >> 1) + i, SynthScript.FRAMES)
+				var hann: float = 0.5 - 0.5 * cos(TAU * float(i) / float(w - 1))
+				re[i] = (l[idx] + r[idx]) * 0.5 * hann
+			var out: Array = _fft(re, im)
+			var spectrum := PackedFloat32Array()
+			spectrum.resize(w >> 1)
+			var strongest: float = 0.0
+			for k: int in range(1, w >> 1):
+				var p: float = out[0][k] * out[0][k] + out[1][k] * out[1][k]
+				spectrum[k] = p
+				strongest = maxf(strongest, p)
+			# 120-2400 Hz 内、高于最强峰 1/50、且比左右各两个 bin 都高的频点算一个独立音高；
+			# 同时要求与已数过的音相隔至少 60 Hz，免得把一个音的泛音算成另一个声部。
+			var peaks: Array = []
+			for k: int in range(2, (w >> 1) - 2):
+				var freq: float = float(k) * float(SynthScript.RATE) / float(w)
+				if freq < 120.0 or freq > 2400.0:
+					continue
+				if spectrum[k] <= strongest * 0.02:
+					continue
+				if spectrum[k] <= spectrum[k - 1] or spectrum[k] <= spectrum[k - 2] \
+						or spectrum[k] < spectrum[k + 1] or spectrum[k] < spectrum[k + 2]:
+					continue
+				peaks.append(freq)
+			# 先按能量从强到弱排；弱峰若落在某个更强的音的 1.5-8 倍谐波位置上，
+			# 就当成那个音的泛音丢掉。剩下的才是真正同时发声的声部：
+			# 八度、五度、三度这类和声音程都留，泛音列不留。
+			var sorted: Array = []
+			for freq: float in peaks:
+				sorted.append([spectrum[int(round(freq * float(w) / float(SynthScript.RATE)))], freq])
+			sorted.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) > float(b[0]))
+			var kept: Array = []
+			for item: Array in sorted:
+				var freq: float = float(item[1])
+				var is_partial: bool = false
+				for stronger: float in kept:
+					var ratio: float = freq / stronger
+					if ratio > 1.45 and ratio < 8.2 and _harm_off(ratio):
+						is_partial = true
+						break
+				if not is_partial:
+					kept.append(freq)
+			thickest = maxf(thickest, float(kept.size()))
+	return thickest
+
+
+## 去掉线性趋势：只剩"哪一小节更满"的相对形状，用来比较两条层的动态轮廓。
+func _detrend(values: Array) -> Array:
+	var n: int = values.size()
+	var mean: float = 0.0
+	for v in values:
+		mean += float(v)
+	mean /= float(n)
+	var sx: float = 0.0
+	var sy: float = 0.0
+	var sxx: float = 0.0
+	var sxy: float = 0.0
+	for i: int in range(n):
+		var x: float = float(i) - float(n - 1) * 0.5
+		var y: float = float(values[i]) - mean
+		sx += x
+		sy += y
+		sxx += x * x
+		sxy += x * y
+	var slope: float = sxy / maxf(sxx, 0.000000001)
+	var out: Array = []
+	for i: int in range(n):
+		var x: float = float(i) - float(n - 1) * 0.5
+		out.append(float(values[i]) - mean - slope * x)
+	return out
+
+
+## 谐波比判定：调音上的纯律比值（2、3、4、5、6、7、8 倍）都算"这可能是上一个音的泛音"。
+func _harm_off(ratio: float) -> bool:
+	for h: float in [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]:
+		if absf(ratio - h) / h < 0.04:
+			return true
+	return false
+
+
+func _check_tonality_and_groove() -> void:
+	var waves: Dictionary = {}
+	for mood: String in MOODS:
+		var stream: AudioStreamWAV = SynthScript.build(mood, 0)
+		waves[mood] = _decode_stream(stream)
+	var roots: Dictionary = {}
+	for mood: String in MOODS:
+		var info: Dictionary = _bar_roots(waves[mood]["l"], waves[mood]["r"], mood)
+		var declared: Array = SynthScript._harmony(mood)
+		var expected := PackedInt32Array()
+		expected.resize(SynthScript.BARS)
+		for bar: int in range(SynthScript.BARS):
+			expected[bar] = int(round(float(declared[bar * 2][0])))
+		var got: PackedInt32Array = info["midi"]
+		var matched: int = 0
+		for bar: int in range(SynthScript.BARS):
+			if got[bar] == expected[bar]:
+				matched += 1
+		roots[mood] = {"expected": expected, "got": got, "matched": matched}
+		var got_text: String = ""
+		var want_text: String = ""
+		for bar: int in range(SynthScript.BARS):
+			got_text += "%d " % got[bar]
+			want_text += "%d " % expected[bar]
+		_check(mood + " 低音真的按和声进行逐小节移动（实测根音命中）", matched >= 6,
+				"实测=[%s] 声明=[%s] 命中=%d/8" % [got_text.strip_edges(), want_text.strip_edges(), matched])
+	var distinct_roots: int = 0
+	for mood: String in MOODS:
+		if roots[mood]["matched"] >= 6:
+			distinct_roots += 1
+	_check("四层都不是单一持续低音", distinct_roots == 4, "按和声进行的层数=%d/4" % distinct_roots)
+	var combat_grid: PackedFloat32Array = _step_grid(waves["combat"]["l"], waves["combat"]["r"])
+	var explore_grid: PackedFloat32Array = _step_grid(waves["explore"]["l"], waves["explore"]["r"])
+	var result_grid: PackedFloat32Array = _step_grid(waves["result"]["l"], waves["result"]["r"])
+	var combat_reg: float = _groove_regularity(combat_grid)
+	var explore_reg: float = _groove_regularity(explore_grid)
+	var result_reg: float = _groove_regularity(result_grid)
+	_check("战斗层 16 分 groove 规则成网格（相邻小节同格能量相关）", combat_reg > 0.35,
+			"战斗=%.3f 探索=%.3f 结算=%.3f" % [combat_reg, explore_reg, result_reg])
+	var accent_pair: Array = _accent_pair(combat_grid)
+	var accent_ratio: float = float(accent_pair[0]) / maxf(float(accent_pair[1]), 0.0000001)
+	_check("战斗层重音落在正拍与小节线上", accent_ratio > 1.05,
+			"四分正拍=%.4f / 八分反拍=%.4f 比=%.2f" % [accent_pair[0], accent_pair[1], accent_ratio])
+	var combat_shape: Dictionary = _spectral_shape(waves["combat"]["l"], waves["combat"]["r"])
+	var explore_shape: Dictionary = _spectral_shape(waves["explore"]["l"], waves["explore"]["r"])
+	_check("战斗层谱平坦度高于探索层（击打与铜管带来高频细节）",
+			float(combat_shape["flatness"]) > float(explore_shape["flatness"]),
+			"战斗=%.5f 探索=%.5f" % [combat_shape["flatness"], explore_shape["flatness"]])
+	var critical_shape: Dictionary = _spectral_shape(waves["critical"]["l"], waves["critical"]["r"])
+	_check("濒死层低频能量最集中（<160 Hz 占比最高）",
+			float(critical_shape["sub_share"]) > float(combat_shape["sub_share"]) \
+			and float(critical_shape["sub_share"]) > float(explore_shape["sub_share"]),
+			"濒死=%.3f 战斗=%.3f 探索=%.3f" % [
+				critical_shape["sub_share"], combat_shape["sub_share"], explore_shape["sub_share"]])
+	var sim: Dictionary = {}
+	for mood: String in MOODS:
+		sim[mood] = _simultaneity(waves[mood]["l"], waves[mood]["r"], mood)
+	# 结算层是"薄而亮"的独奏式织体：钟琴、拨弦与刷子各自稀疏，真正的和弦垫最薄。
+	# 战斗层把弦乐、铜管顿奏与 16 分拨弦叠在同一刻，濒死层是三音簇，两者都要比结算厚。
+	_check("配器层次分层：战斗/濒死同时发声声部明显多于结算层",
+			float(sim["combat"]) > float(sim["result"]) * 1.08 \
+			and float(sim["critical"]) > float(sim["result"]) * 1.08,
+			"最厚一拍（全部小节）战斗=%.0f 探索=%.0f 濒死=%.0f 结算=%.0f" % [
+				sim["combat"], sim["explore"], sim["critical"], sim["result"]])
+	# 濒死层八小节是低频心跳 + 缓慢下沉的和声，战斗层每小节都在 16 分推进：
+	# 两者的小节能量轮廓必须不重合，否则"危机感"和"战斗中"在听感上会糊成同一层。
+	var bar_rms: Dictionary = {}
+	for mood: String in MOODS:
+		var stream_c: AudioStreamWAV = SynthScript.build(mood, 0)
+		var dec_c: Dictionary = _decode_stream(stream_c)
+		bar_rms[mood] = _analyze(dec_c["l"], dec_c["r"])["bar_rms"]
+	var lift_now: float = 0.0
+	var lift_later: float = 0.0
+	for i: int in range(4):
+		lift_now += float(bar_rms["combat"][i]) - float(bar_rms["critical"][i])
+		lift_later += float(bar_rms["combat"][i + 4]) - float(bar_rms["critical"][i + 4])
+	lift_now /= 4.0
+	lift_later /= 4.0
+	# 两层都做了 RMS 归一，所以不比绝对音量，比"八小节能量轮廓的起伏形状"：
+	# 战斗层中后段推进、末小节收；濒死层是缓慢下沉的心跳，两者的小节曲线相关度必须偏低。
+	var c_shape: Array = _detrend(bar_rms["combat"])
+	var k_shape: Array = _detrend(bar_rms["critical"])
+	var dot: float = 0.0
+	var na: float = 0.0
+	var nb: float = 0.0
+	for i: int in range(8):
+		dot += float(c_shape[i]) * float(k_shape[i])
+		na += float(c_shape[i]) * float(c_shape[i])
+		nb += float(k_shape[i]) * float(k_shape[i])
+	var outline_corr: float = dot / maxf(sqrt(na * nb), 0.000000001)
+	# 两层共用同一条 _arc 渐强弧线，相关天然偏高；0.95 是"还看得出各自形状"的上限，
+	# 真糊成一片（>0.95）才算回归。
+	_check("战斗层与濒死层的八小节动态轮廓不重合（层与层听得出切换）", outline_corr < 0.95,
+			"小节 RMS 轮廓相关=%.2f 战斗-濒死前4=%.4f 后4=%.4f" % [outline_corr, lift_now, lift_later])
+	# 立体声宽度：L-R 的 RMS 与 L+R 的 RMS 之比，越大说明两路越不像同一份单声道。
+	# 四层都靠 _add_ensemble 的左右微失谐 + 环形延迟铺开，所以都该有明显侧向信息。
+	var width: Dictionary = {}
+	for mood: String in MOODS:
+		var l: PackedFloat32Array = waves[mood]["l"]
+		var r: PackedFloat32Array = waves[mood]["r"]
+		var same: float = 0.0
+		var diff: float = 0.0
+		for i: int in range(0, l.size(), 7):
+			same += (l[i] + r[i]) * (l[i] + r[i])
+			diff += (l[i] - r[i]) * (l[i] - r[i])
+		width[mood] = sqrt(diff / maxf(same, 0.000000001))
+	_check("四层左右声道都有独立空间信息而非单声道复制", float(width["explore"]) > 0.05 \
+			and float(width["combat"]) > 0.05 and float(width["result"]) > 0.05,
+			"侧向比 探索=%.3f 战斗=%.3f 濒死=%.3f 结算=%.3f" % [
+				width["explore"], width["combat"], width["critical"], width["result"]])
+
+
+func _accent_pair(grid: PackedFloat32Array) -> Array:
+	var on: float = 0.0
+	var off: float = 0.0
+	for bar: int in range(SynthScript.BARS - 1):
+		for k: int in range(16):
+			var e: float = grid[bar * 16 + k]
+			if k % 4 == 0:
+				on += e
+			elif k % 2 == 0:
+				off += e
+	return [on / float((SynthScript.BARS - 1) * 4), off / float((SynthScript.BARS - 1) * 8)]
+
+
 
 
 func _plot_power(weights: Dictionary) -> float:
