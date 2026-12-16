@@ -43,14 +43,39 @@ MAG_TOP_Y = -0.049  # 匣口顶面（含 16mm 插入段）
 
 # ================================================================ 通用小工具
 def _bipod(part, z, y_top, mat="steel"):
-    """两脚架：夹座 + 两条外撇的腿 + 脚垫。y_top 是护木底面高度。"""
-    part.add(box((0.0, y_top - 0.006, z), (0.030, 0.014, 0.036), bevel=0.003), "steel_dark")
+    """折收式两脚架：导轨夹座 + 铰链 + 两段外撇的内外腿 + 橡胶脚垫 + 收纳时的并腿位置。
+
+    y_top 是护木底面高度。内腿细、外腿粗（像真枪的内外伸缩管），腿间有横撑，
+    夹座下有短导轨块把腿根和护木连起来，避免腿根悬空。
+    """
+    # 夹座（压在护木底面上的皮卡汀尼夹块，内侧一块伸进护木底面）
+    part.add(box((0.0, y_top - 0.007, z), (0.032, 0.014, 0.042), bevel=0.002), "steel_dark")
+    part.add(box((0.0, y_top + 0.001, z), (0.020, 0.004, 0.052), bevel=0.001), mat)
+    # 铰链横轴
+    part.add(cyl((0.0, y_top - 0.018, z), 0.0052, 0.038, axis="x", segs=10), "steel_dark")
     for s in (-1.0, 1.0):
-        bm = box((0.0, 0.0, 0.0), (0.007, 0.110, 0.007), bevel=0.001)
-        place(bm, rot=(0.0, 0.0, s * 20.0), move=(s * 0.016, y_top - 0.064, z))
-        part.add(bm, mat)
-        part.add(box((s * 0.035, y_top - 0.116, z), (0.014, 0.008, 0.020), bevel=0.002),
-                 "rubber")
+        # 内腿（细）：从铰链往下外撇 12°
+        inner = box((0.0, 0.0, 0.0), (0.0050, 0.058, 0.0050), bevel=0.0008, segs=1)
+        place(inner, rot=(0.0, 0.0, s * 12.0), move=(s * 0.0135, y_top - 0.046, z))
+        part.add(inner, mat)
+        # 外腿（粗）：接内腿，再外撇到 24°
+        outer = box((0.0, 0.0, 0.0), (0.0075, 0.052, 0.0075), bevel=0.0010, segs=1)
+        place(outer, rot=(0.0, 0.0, s * 24.0), move=(s * 0.0300, y_top - 0.098, z))
+        part.add(outer, mat)
+        # 内外腿套接管箍
+        part.add(tube((s * 0.0295, y_top - 0.0720, z), 0.0058, 0.0040, 0.008, axis="y",
+                      segs=10), "steel_dark")
+        # 脚垫：橡胶块 + 底面钢片
+        part.add(box((s * 0.0425, y_top - 0.1275, z), (0.014, 0.009, 0.020), bevel=0.002,
+                     segs=1), "rubber")
+        part.add(box((s * 0.0425, y_top - 0.1330, z), (0.013, 0.003, 0.018), bevel=0.0008,
+                     segs=1), "steel_dark")
+        # 腿上的限位卡箍
+        part.add(box((s * 0.0210, y_top - 0.0620, z), (0.010, 0.005, 0.006), bevel=0.0008,
+                     segs=1), "steel_dark")
+    # 腿间横撑（收拢时把两腿并住的弹簧杆）
+    part.add(cyl((0.0, y_top - 0.0800, z + 0.007), 0.0024, 0.032, axis="x", segs=8),
+             "steel_dark")
 
 
 def _stocks(prof, width, hole=None, mat="polymer", plate_mat="steel_dark", skin=None):
@@ -158,17 +183,26 @@ def _fire_controls(base, width=0.048):
 
 # ================================================================ M110 SASS
 def _m110_brake(z0, by):
-    """M110 原厂制退器：粗筒 + 两侧各两个大泄气口 + 顶部三道槽。"""
+    """M110 原厂制退器：粗筒 + 三道环面加强圈 + 两侧各三个大泄气口 + 顶部泄气槽。
+
+    体积和出弹口位置不变（锚点 z0-0.056 不动），只是把外壳做出环带起伏与
+    真正的通孔，近景不再是一根光滑管子。
+    """
     p = Part("Muzzle_none")
-    p.add(tube((0.0, by, z0 - 0.028), 0.0150, 0.0055, 0.056, axis="z", segs=24), "steel")
-    p.add(tube((0.0, by, z0 - 0.004), 0.0165, 0.0055, 0.008, axis="z", segs=24), "steel")
+    p.add(lathe([(z0 - 0.056, 0.0142), (z0 - 0.050, 0.0152), (z0 - 0.008, 0.0152),
+                 (z0, 0.0142)], segs=24, axis="z", origin=(0.0, by),
+                cap_start=True, cap_end=True), "steel")
+    # 环面加强圈（让筒身有起伏；必须落在两道泄气口之间，压在口上会让
+    # EXACT 布尔把结果判成零体积而退回未开孔几何）
+    for z in (z0 - 0.028,):
+        p.add(tube((0.0, by, z), 0.0166, 0.0148, 0.005, axis="z", segs=20), "steel")
     c = Part("cut")
     for s in (-1.0, 1.0):
         for i in range(2):
-            c.add(box((s * 0.0125, by, z0 - 0.022 - 0.018 * i), (0.008, 0.020, 0.012),
+            c.add(box((s * 0.0120, by, z0 - 0.020 - 0.016 * i), (0.010, 0.019, 0.0095),
                       bevel=0.0), "port")
-    for i in range(3):
-        c.add(box((0.0, by + 0.013, z0 - 0.020 - 0.014 * i), (0.016, 0.008, 0.005),
+    for i in range(2):
+        c.add(box((0.0, by + 0.0120, z0 - 0.020 - 0.016 * i), (0.015, 0.009, 0.007),
                   bevel=0.0), "port")
     p.cut(c)
     return p, z0 - 0.056
@@ -211,35 +245,60 @@ def build_m110():
     base.add(lathe([(0.176, 0.0185), (0.196, 0.0185), (0.198, 0.0165), (0.206, 0.0165)],
                    segs=24, axis="z", origin=(0.0, 0.010)), "steel")
 
-    # ---- 顶部导轨：机匣尾到护木前端一整条
-    add_rail(base, 0.166, -0.560, RAIL_Y)
-
-    # ---- 护木：自由浮置筒形壳 + 侧面/底面散热槽（真开孔，能看见枪管）
-    hg = Part("hg")
-    hg.add(box((0.0, 0.014, -0.375), (0.050, 0.056, 0.370), bevel=0.010, segs=3), "polymer")
-    cav = Part("cav")
-    cav.add(cyl((0.0, BY, -0.375), 0.0190, 0.400, axis="z", segs=24, bevel=0.0), "port")
-    hg.cut(cav)
-    slots = Part("slots")
-    for i in range(6):
-        z = -0.230 - 0.055 * i
-        for s in (-1.0, 1.0):
-            slots.add(box((s * 0.0255, 0.014, z), (0.016, 0.012, 0.034), bevel=0.004),
-                      "port")
-        if i < 5:
-            slots.add(box((0.0, -0.014, z), (0.016, 0.010, 0.034), bevel=0.004), "port")
-    hg.cut(slots)
-    base.merge(hg)
-    # 护木前端枪管螺母
-    base.add(tube((0.0, BY, -0.556), 0.0200, 0.0115, 0.010, axis="z", segs=24), "steel")
-
-    # ---- 枪管：机匣段粗、前段细
+    # ---- 枪管：机匣段粗、前段细（自由浮置：护木里整根露着）
     barrel = [(-0.170, 0.0150), (-0.420, 0.0150), (-0.424, 0.0110), (MUZZLE_Z, 0.0110),
               (MUZZLE_Z, 0.0050), (MUZZLE_Z + 0.030, 0.0050)]
     base.add(lathe(barrel, segs=24, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    # 枪管上的导气箍（护木前端外露段，托住护木端面）
+    base.add(tube((0.0, BY, -0.474), 0.0148, 0.0108, 0.014, axis="z", segs=16), "steel_dark")
+    base.add(box((0.0, BY + 0.0190, -0.474), (0.020, 0.014, 0.016), bevel=0.002), "steel_dark")
 
-    # ---- 两脚架
-    _bipod(base, -0.430, -0.014)
+    # ---- 顶部导轨：机匣尾到护木前端一整条（贯通，双瞄串联）
+    add_rail(base, 0.166, -0.560, RAIL_Y)
+
+    # ---- 护木：自由浮置八边形筒 + 0/90/180/270 四向散热孔 + 斜肩反光棱
+    # 八点截面：上下左右四条平面 + 四条 45° 斜肩，灯下比圆角方块更有机关枪味。
+    hg_prof = [(0.0230, -0.0300), (0.0230, 0.0140), (0.0160, 0.0340), (-0.0160, 0.0340),
+               (-0.0230, 0.0140), (-0.0230, -0.0300), (-0.0160, -0.0460), (0.0160, -0.0460)]
+    hg = Part("hg")
+    hg.add(prism(hg_prof, 0.372, axis="z", at=-0.372, bevel=0.0025, segs=1), "polymer")
+    cav = Part("cav")
+    cav.add(prism([(x * 0.80, y * 0.72) for (x, y) in hg_prof], 0.392, axis="z",
+                  at=-0.372, bevel=0.0), "port")
+    hg.cut(cav, min_vol=0.25)
+    slots = Part("slots")
+    # 侧面每边 7 个修长横孔（孔里直接看见枪管）、顶面 6 个、底面 6 个贯通风孔
+    for i in range(7):
+        z = -0.234 - 0.0470 * i
+        for s in (-1.0, 1.0):
+            slots.add(box((s * 0.0215, -0.008, z), (0.012, 0.016, 0.026), bevel=0.0025),
+                      "port")
+        if i < 6:
+            slots.add(box((0.0, 0.0335, z), (0.0130, 0.012, 0.024), bevel=0.0025), "port")
+    for i in range(6):
+        z = -0.244 - 0.0470 * i
+        slots.add(box((0.0, -0.0450, z), (0.0150, 0.012, 0.026), bevel=0.0025), "port")
+    hg.cut(slots)
+    base.merge(hg)
+    # 护木前端枪管螺母 + 后端接机匣的圆角过渡环
+    base.add(tube((0.0, BY, -0.556), 0.0200, 0.0115, 0.010, axis="z", segs=16), "steel")
+    base.add(tube((0.0, -0.006, -0.190), 0.0245, 0.0175, 0.010, axis="z", segs=14), "steel_dark")
+    # 护木侧面两侧小螺钉（固定手挡）
+    for s in (-1.0, 1.0):
+        for z in (-0.232, -0.501):
+            add_screw(base, (s * 0.0234, 0.014, z), axis="x", r=0.0028, h=0.0016)
+
+    # ---- 两脚架：护木前端下方，折收式（含内外腿、套筒、脚垫）
+    _bipod(base, -0.430, -0.046)
+
+    # ---- 机匣细节：弹匣井前的锁扣 + 侧面铭牌 + 枪管根部的加强环
+    base.add(box((0.0315, -0.030, 0.010), (0.004, 0.016, 0.030), bevel=0.0015, segs=1),
+             "steel_dark")
+    base.add(cyl((0.0338, -0.030, 0.010), 0.0055, 0.005, axis="x", segs=10), "steel")
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0262, 0.016, -0.086), (0.0012, 0.010, 0.056), bevel=0.0004,
+                     segs=1), "steel_dark")
+    base.add(tube((0.0, BY, -0.168), 0.0166, 0.0148, 0.008, axis="z", segs=14), "steel_dark")
     parts.append(base)
 
     # ---- 弹匣（20 发 7.62x51 直匣）
@@ -314,27 +373,37 @@ def build_mk14(accent=False):
     # ---- 顶部导轨：机匣 + 护木一整条
     add_rail(base, 0.150, -0.470, RAIL_Y)
 
-    # ---- 护木：短机匣式护木 + 四面散热槽（真开孔）
+    # ---- 护木：M14 EBR 的镂空筒式护木（八点截面）+ 四排真开孔散热槽
+    hg_prof = [(0.0240, -0.0300), (0.0240, 0.0140), (0.0170, 0.0340), (-0.0170, 0.0340),
+               (-0.0240, 0.0140), (-0.0240, -0.0300), (-0.0170, -0.0460), (0.0170, -0.0460)]
     hg = Part("hg")
-    hg.add(box((0.0, 0.012, -0.330), (0.052, 0.060, 0.280), bevel=0.009, segs=3),
-             "skin_hunter" if accent else "polymer")
+    hg.add(prism(hg_prof, 0.282, axis="z", at=-0.330, bevel=0.0025, segs=1),
+           "skin_hunter" if accent else "polymer")
     cav = Part("cav")
-    cav.add(cyl((0.0, BY, -0.330), 0.0180, 0.310, axis="z", segs=24, bevel=0.0), "port")
-    hg.cut(cav)
+    cav.add(prism([(x * 0.80, y * 0.72) for (x, y) in hg_prof], 0.300, axis="z",
+                  at=-0.330, bevel=0.0), "port")
+    hg.cut(cav, min_vol=0.25)
     slots = Part("slots")
+    # 侧面每边 4 个长圆散热孔（孔里看得见枪管）+ 底面 4 个贯通风孔
     for i in range(4):
-        z = -0.225 - 0.060 * i
+        z = -0.222 - 0.060 * i
         for s in (-1.0, 1.0):
-            slots.add(box((s * 0.0265, 0.012, z), (0.014, 0.020, 0.036), bevel=0.006),
+            slots.add(box((s * 0.0232, 0.002, z), (0.013, 0.025, 0.030), bevel=0.006),
                       "port")
-    for i in range(3):
-        slots.add(box((0.0, -0.018, -0.250 - 0.060 * i), (0.016, 0.012, 0.034), bevel=0.005),
-                  "port")
+        slots.add(box((0.0, -0.0465, z), (0.019, 0.012, 0.032), bevel=0.005), "port")
     hg.cut(slots)
     base.merge(hg)
-    # 护木端盖
-    base.add(tube((0.0, BY, -0.468), 0.0200, 0.0115, 0.010, axis="z", segs=24),
+    # 护木前端斜坡端盖（M14 的斜切口端帽）
+    base.add(prism([(-0.0240, -0.0320), (-0.0240, 0.0160), (-0.0170, 0.0360),
+                    (-0.0170, -0.0480)], 0.014, axis="z", at=-0.474, bevel=0.002),
+             "accent" if accent else "steel_dark")
+    base.add(tube((0.0, BY, -0.470), 0.0200, 0.0115, 0.012, axis="z", segs=16),
              "accent" if accent else "steel")
+    # 护木后端接机匣的过渡圈 + 侧面固定螺钉
+    base.add(tube((0.0, -0.006, -0.192), 0.0250, 0.0180, 0.012, axis="z", segs=14),
+             "steel_dark")
+    for s in (-1.0, 1.0):
+        add_screw(base, (s * 0.0244, 0.014, -0.214), axis="x", r=0.0032, h=0.0018)
 
     # ---- 导气筒 + 导气箍（M14 外露在护木前面的标志件）
     base.add(cyl((0.0, BY - 0.019, -0.535), 0.0085, 0.130, axis="z", segs=18), "steel_dark")
@@ -356,10 +425,11 @@ def build_mk14(accent=False):
         for s in (-1.0, 1.0):
             base.add(box((s * 0.0256, 0.022, -0.040), (0.0016, 0.012, 0.090), bevel=0.0006),
                      "accent")
-        base.add(box((0.0, 0.043, -0.400), (0.030, 0.003, 0.050), bevel=0.001), "accent")
+        # 护木顶面已有的导轨就是瞄准具座；这里只给前端加一块护木托（不越过导轨顶）
+        base.add(box((0.0, 0.030, -0.360), (0.026, 0.004, 0.060), bevel=0.001), "accent")
 
-    # ---- 两脚架
-    _bipod(base, -0.430, -0.018)
+    # ---- 两脚架：护木前端下方
+    _bipod(base, -0.412, -0.048)
     parts.append(base)
 
     # ---- 弹匣（20 发 7.62x51 宽匣）

@@ -177,23 +177,48 @@ def _build_base():
     # ---- 机匣上方短导轨（红点骑在这上面）
     add_rail(b, RAIL_Z0, RAIL_Z1, REC_Y1, mat=M_STEEL)
 
-    # ---- 枪管 + 加强套 + 枪口内孔
+    # ---- 枪管 + 加强套 + 枪口内孔。12.7 的枪管外径做到 29mm，
+    # 再从护木孔里露出来，口径感靠"管粗"而不是靠贴图。
     b.add(cyl((0.0, BY, (BARREL_Z0 + BARREL_Z1) * 0.5), BARREL_R,
               BARREL_Z0 - BARREL_Z1, axis="z", segs=24, bevel=0.001), M_STEEL)
-    b.add(cyl((0.0, BY, -0.266), 0.0205, 0.034, axis="z", segs=20, bevel=0.001),
-          M_DARK)
+    # 枪管根部的粗加强套 + 两道散热环
+    b.add(tube((0.0, BY, -0.268), 0.0225, BARREL_R, 0.040, axis="z", segs=20,
+               bevel=0.001), M_DARK)
+    for i in range(2):
+        b.add(tube((0.0, BY, -0.284 - 0.014 * i), 0.0242, BARREL_R, 0.005,
+                   axis="z", segs=20, bevel=0.0006), M_STEEL)
     b.add(cyl((0.0, BY, BARREL_Z1 - 0.0006), 0.0090, 0.002, axis="z", segs=20,
               bevel=0.0), M_PORT)
+    # 弹匣井前沿的抛壳挡板 + 机匣前端的三角压筋（12.7 机匣的抗后坐结构）
+    b.add(box((0.0, 0.024, REC_Z0 + 0.010), (0.058, 0.036, 0.012), bevel=0.003),
+          M_STEEL)
+    for s in (-1.0, 1.0):
+        b.add(prism([(REC_Z0 + 0.020, REC_Y0 + 0.006), (REC_Z0 + 0.090, REC_Y0 + 0.006),
+                     (REC_Z0 + 0.070, 0.032)], 0.0045, axis="x",
+                    at=s * (REC_HW + 0.0044), bevel=0.0008, segs=1), M_DARK)
 
-    # ---- 护木：72mm 宽，前端切角
-    b.add(prism([(HG_Z0, -0.004), (HG_Z0 + 0.016, HG_Y0), (HG_Z1, HG_Y0),
-                 (HG_Z1, HG_Y1), (HG_Z0 + 0.010, HG_Y1), (HG_Z0, 0.022)],
-                HG_HW * 2.0, axis="x", bevel=0.004, segs=2), M_BODY)
-    # 护木散热槽（深色内衬）
+    # ---- 护木：72mm 宽，前端切角。散热槽改成真开孔（旧版只是贴在侧面的
+    # 深色片，近景一看就是画上去的），孔里能看见下面的枪管。
+    hg = Part("hg")
+    hg.add(prism([(HG_Z0, -0.004), (HG_Z0 + 0.016, HG_Y0), (HG_Z1, HG_Y0),
+                  (HG_Z1, HG_Y1), (HG_Z0 + 0.010, HG_Y1), (HG_Z0, 0.022)],
+                 HG_HW * 2.0, axis="x", bevel=0.004, segs=2), M_BODY)
+    hcav = Part("hcav")
+    hcav.add(box((0.0, (HG_Y0 + HG_Y1) * 0.5 - 0.002, (HG_Z0 + HG_Z1) * 0.5),
+                 (HG_HW * 2.0 - 0.022, HG_Y1 - HG_Y0 - 0.012,
+                  HG_Z1 - HG_Z0 - 0.028), bevel=0.0), M_PORT)
+    hg.cut(hcav, min_vol=0.2)
+    hslots = Part("hslots")
     for s in (-1.0, 1.0):
         for i in range(5):
-            b.add(box((s * (HG_HW + 0.0002), BY, HG_Z0 + 0.044 + i * 0.032),
-                      (0.0022, 0.018, 0.022), bevel=0.0006, segs=1), M_PORT)
+            hslots.add(box((s * (HG_HW - 0.004), BY, HG_Z0 + 0.044 + i * 0.032),
+                           (0.016, 0.020, 0.022), bevel=0.0025, segs=1), M_PORT)
+    # 护木顶部 4 个椭圆导气孔（12.7 的粗枪管需要向下排气，孔是真的通到底）
+    for i in range(4):
+        hslots.add(box((0.0, HG_Y1 - 0.005, HG_Z0 + 0.036 + i * 0.036),
+                       (0.026, 0.014, 0.016), bevel=0.006, segs=1), M_PORT)
+    hg.cut(hslots, min_vol=0.5)
+    b.merge(hg)
     # 护木顶面的加强筋（不挡导轨，导轨在机匣上）
     b.add(box((0.0, HG_Y1 - 0.002, -0.330), (0.020, 0.006, 0.150), bevel=0.001),
           M_DARK)
@@ -245,6 +270,15 @@ def _build_mag():
         for i in range(2):
             p.add(cyl((s * 0.0250, -0.140, MAG_Z + (i * 2 - 1) * 0.028),
                       0.0042, 0.0030, axis="x", segs=10, bevel=0.0004), M_BRASS)
+    # 12.7 直弹匣的辨识特征：前缘一列露头的大口径弹头 + 底部加固底板。
+    # 单发弹头做小一点（16 段外圈 + 一道弹壳环），5 发一共才三百来面。
+    for i in range(5):
+        z = MAG_Z + 0.062 - 0.030 * i
+        p.add(cyl((0.0, -0.030, z), 0.0132, 0.020, axis="z", segs=16, bevel=0.0008),
+              M_BRASS)
+        p.add(cyl((0.0, -0.030, z + 0.011), 0.0148, 0.006, axis="z", segs=16,
+                  bevel=0.0006), M_DARK)
+    p.add(box((0.0, -0.152, MAG_Z), (0.050, 0.010, 0.098), bevel=0.002), M_DARK)
     return p
 
 
@@ -256,21 +290,27 @@ def _build_muzzle():
     z_mid = (BRAKE_Z0 + BRAKE_Z1) * 0.5
 
     # 壳体：大方块，比 7.62 的制退器粗一圈
-    p.add(box((0.0, BY, z_mid), (0.072, 0.072, length), bevel=0.006, segs=2),
-          M_BODY)
+    shell = Part("shell")
+    shell.add(box((0.0, BY, z_mid), (0.072, 0.072, length), bevel=0.005, segs=1),
+              M_BODY)
+    # 侧向导气孔真开孔：每侧 3 个贯穿整个壳体的方孔（从孔里能看见贯穿内管），
+    # 旧版是贴在外壳上的三道黑槽，12.7 的制退效果看不出来
+    vc = Part("vc")
+    for s in (-1.0, 1.0):
+        for i in range(3):
+            vc.add(box((s * 0.020, BY, BRAKE_Z0 - 0.032 - i * 0.044),
+                       (0.052, 0.034, 0.024), bevel=0.0), M_PORT)
+    shell.cut(vc, min_vol=0.55)
+    p.merge(shell)
     # 前端加厚方框
     p.add(box((0.0, BY, BRAKE_Z1 + 0.009), (0.082, 0.082, 0.018), bevel=0.004,
               segs=1), M_BODY)
-    # 枪口环 + 贯穿内孔
+    # 枪口环 + 贯穿内管（内管做成实心钢筒，透过侧孔的影子才有厚度）
     p.add(tube((0.0, BY, BRAKE_Z1 + 0.004), 0.0235, BORE_R, 0.010, axis="z",
                segs=24, bevel=0.001), M_STEEL)
-    p.add(tube((0.0, BY, z_mid + 0.004), 0.0135, BORE_R, length - 0.012,
-               axis="z", segs=20, bevel=0.001), M_PORT)
-    # 两侧各三道排气槽
-    for s in (-1.0, 1.0):
-        for i in range(3):
-            p.add(box((s * 0.0335, BY, BRAKE_Z0 - 0.034 - i * 0.044),
-                      (0.006, 0.030, 0.026), bevel=0.0008, segs=1), M_PORT)
+    p.add(lathe([(BRAKE_Z1 + 0.014, BORE_R), (BRAKE_Z1 + 0.014, 0.0165),
+                 (BRAKE_Z0 - 0.002, 0.0165), (BRAKE_Z0 - 0.002, BORE_R)],
+                segs=20, axis="z", origin=(0.0, BY), closed=True), M_PORT)
     # 顶部散热鳍：四道竖鳍
     for i in range(4):
         p.add(box((0.0, BY + 0.0400, BRAKE_Z0 - 0.040 - i * 0.038),
@@ -293,9 +333,17 @@ def _build_stock():
     # 铰接座：压进机匣尾端面 7mm
     p.add(box((0.0, 0.014, REC_Z1 + 0.006), (0.058, 0.058, 0.026), bevel=0.003),
           M_BODY)
-    # 折叠铰链轴
+    # 折叠铰链轴 + 轴头六角螺母 + 铰链锁扣（折叠托的机械关节）
     p.add(cyl((0.026, 0.014, REC_Z1 + 0.006), 0.0080, 0.056, axis="y", segs=14),
           M_STEEL)
+    for s in (-1.0, 1.0):
+        p.add(cyl((s * 0.0300, 0.014, REC_Z1 + 0.006), 0.0112, 0.0060,
+                  axis="y", segs=6, bevel=0.0008), M_DARK)
+        p.add(box((s * 0.0292, 0.014, REC_Z1 + 0.030), (0.0050, 0.014, 0.020),
+                  bevel=0.0012, segs=1), M_STEEL)
+        # 托骨的锁扣板（托折起来时扣在机匣侧面）
+        p.add(box((s * 0.0292, -0.004, REC_Z1 - 0.010), (0.0050, 0.018, 0.012),
+                  bevel=0.0012, segs=1), M_STEEL)
     # 上梁：钢管
     p.add(_strut((0.0, 0.030, REC_Z1 + 0.010), (0.0, 0.030, STOCK_Z1), 0.0098),
           M_STEEL)
