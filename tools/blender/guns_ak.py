@@ -1005,6 +1005,16 @@ def _ak_mag_drum(part, top, radius, width, tower_h=0.05, tower_d=0.05, mat="poly
                           c.z + width * 0.5 + 0.0035),
                          (0.0034, radius * 0.52, 0.003), bevel=0.0,
                          rot=(0.0, 0.0, math.degrees(a) + 90.0)), plate_mat)
+    elif axis == "x":
+        # 圆盘侧面（朝左右的两片端面）加六根放射状压筋，侧视像真正的班用弹鼓端盖。
+        for s in (-1.0, 1.0):
+            for i in range(6):
+                a = math.radians(60.0 * i + 30.0)
+                part.add(box((c.x + s * (width * 0.5 + 0.0032),
+                              c.y + radius * 0.56 * math.cos(a),
+                              c.z + radius * 0.56 * math.sin(a)),
+                             (0.0032, radius * 0.64, 0.0034), bevel=0.0,
+                             rot=(math.degrees(a), 0.0, 0.0)), plate_mat)
 
 
 def _ak_muzzles(z0, y, barrel_r=0.0095, none_style="thread"):
@@ -1279,22 +1289,24 @@ def _ak74_muzzle(name, z0, y, r=0.0112):
     # 整体是**一个**车削出来的空心体（外壁走完再从内孔绕回来）：
     # 螺纹座 -> 后室 -> 台阶 -> 前室 -> 出弹口环。用一根管拼几段会自相交，
     # 后面开侧孔的布尔会把整块几何算废（库函数 cut() 的失败保护会挡下来）。
+    # 紧贴原厂 MUZZLE_Z=-0.540、Anchor_Muzzle=-0.568 的总长：后室短、前室短，
+    # 仍保留两级台阶、四个侧泄压孔和出弹口环。
     prof = [(z0 + dz, rr) for (dz, rr) in
-            ((0.015, 0.0132), (0.001, 0.0132), (0.001, 0.0112),
-             (-0.022, 0.0112), (-0.022, 0.0128), (-0.054, 0.0128),
-             (-0.054, 0.0136), (-0.060, 0.0136), (-0.060, 0.0110),
-             (-0.054, 0.0110), (-0.054, 0.0090), (0.001, 0.0066),
-             (0.015, 0.0066))]
+            ((0.014, 0.0132), (0.001, 0.0132), (0.001, 0.0112),
+             (-0.009, 0.0112), (-0.009, 0.0128), (-0.024, 0.0128),
+             (-0.024, 0.0136), (-0.028, 0.0136), (-0.028, 0.0110),
+             (-0.024, 0.0110), (-0.024, 0.0090), (0.001, 0.0066),
+             (0.014, 0.0066))]
     p.add(lathe(prof, segs=20, axis="z", origin=(0.0, y), closed=True), "steel")
     # 两室侧面各开一对泄压孔
     cut = Part("cut")
-    for zc, depth, height, zsize in ((z0 - 0.011, 0.012, 0.013, 0.014),
-                                     (z0 - 0.038, 0.013, 0.016, 0.016)):
+    for zc, depth, height, zsize in ((z0 - 0.005, 0.012, 0.010, 0.007),
+                                     (z0 - 0.0165, 0.013, 0.011, 0.009)):
         for s in (-1.0, 1.0):
             cut.add(box((s * (r - 0.0008), y, zc), (depth, height, zsize), bevel=0.0),
                    "port")
     p.cut(cut, min_vol=0.5)
-    return p, z0 - 0.060
+    return p, z0 - 0.028
 
 
 def _ak12_muzzle(name, z0, y, r=0.0108):
@@ -1931,3 +1943,1662 @@ BUILDERS = {
     "ak74m": build_ak74m,
     "ak12": build_ak12,
 }
+
+# ================================================================ 硬表面 v2：共享细节件
+def _ak_fsight(part, z, barrel_y, top_y, mat="steel"):
+    """AK/SVD 通用准星座：枪管抱箍 + 塔座 + 双护耳 + 鼓形表尺 + 准星柱。"""
+    part.add(box((0.0, barrel_y, z), (0.030, 0.030, 0.026), bevel=0.0025, segs=1), mat)
+    h = max(0.030, top_y - barrel_y + 0.002)
+    part.add(box((0.0, barrel_y + h * 0.5 - 0.002, z), (0.020, h, 0.022),
+                 bevel=0.0018, segs=1), mat)
+    for s in (-1.0, 1.0):
+        part.add(box((s * 0.0092, top_y - 0.009, z - 0.002), (0.0042, 0.036, 0.018),
+                     bevel=0.0012, segs=1), mat)
+    part.add(cyl((0.0, barrel_y + h * 0.52, z + 0.013), 0.0060, 0.034, axis="x",
+                 segs=10, bevel=0.0007), "steel_dark")
+    part.add(cyl((0.0, top_y - 0.002, z - 0.002), 0.0020, 0.016, axis="y",
+                 segs=8, bevel=0.0004), "steel_dark")
+    part.add(box((0.0, barrel_y + h * 0.30, z - 0.015), (0.016, 0.026, 0.012),
+                 bevel=0.0012, segs=1), mat)
+
+
+def _ak_gas_block(part, z, y_barrel, y_gas, width=0.022, length=0.030, mat="steel"):
+    """导气箍：下抱枪管、上抱导气管，前脸带一个斜切台阶。"""
+    lo = y_barrel - 0.012
+    hi = y_gas + 0.012
+    cy = (lo + hi) * 0.5
+    part.add(prism([(z + length * 0.5, lo), (z + length * 0.5, hi - 0.004),
+                    (z + length * 0.5 - 0.008, hi), (z - length * 0.5 + 0.004, hi),
+                    (z - length * 0.5, hi - 0.004), (z - length * 0.5, lo)],
+                   width, axis="x", bevel=0.0022, segs=1), mat)
+    part.add(cyl((0.0, y_barrel, z), 0.0155, width + 0.004, axis="x", segs=12,
+                 bevel=0.0012), mat)
+    part.add(cyl((0.0, y_gas, z), 0.0118, width + 0.002, axis="x", segs=12,
+                 bevel=0.0010), "steel_dark")
+
+
+def _ak_sling_loop(part, x, y, z, axis="x", r=0.0075, mat="steel_dark"):
+    part.add(tube((x, y, z), r, r * 0.58, 0.0055, axis=axis, segs=12, bevel=0.0008), mat)
+
+
+def _brake_ring(name, z0, y, r, length, mat="steel", bore=0.50, rear=0.010):
+    """单件车削空心枪口（外壁+内孔一圈闭合）：给 RPK/SVD/M249 自制装置当本体再开窗。"""
+    p = Part("Muzzle_" + name)
+    t = z0 - length
+    b = r * bore
+    prof = [(z0 + rear, r * 0.90), (z0 + 0.002, r * 0.90), (z0 + 0.002, r),
+            (t + 0.004, r), (t, r * 0.92), (t, b + 0.002), (t + 0.004, b),
+            (z0 + 0.002, b), (z0 + rear, b)]
+    p.add(lathe(prof, segs=20, axis="z", origin=(0.0, y), closed=True), mat)
+    return p
+
+
+def _deployed_bipod(part, z, barrel_y, x_foot=0.060, y_foot=-0.150, mat="steel",
+                    collar_r=0.019, collar_len=0.026, yoke_drop=0.040, mount_y=None):
+    """两脚架：抱管箍（或护木底挂座）+ 横梁 + 上粗下细两段腿 + 铰链销 + 橡胶脚垫。"""
+    if mount_y is None:
+        # 抱箍是空心环，套在枪管上
+        part.add(tube((0.0, barrel_y, z), collar_r, 0.0118, collar_len, axis="z", segs=16,
+                      bevel=0.0015), mat)
+        top_y = barrel_y - collar_r
+    else:
+        # 挂在护木底面的挂座：上部沉进护木 10mm，下缘装横梁
+        part.add(box((0.0, mount_y + 0.004, z), (0.030, 0.014, 0.030), bevel=0.0022,
+                     segs=1), mat)
+        part.add(box((0.0, mount_y - 0.004, z), (0.050, 0.010, 0.020), bevel=0.0022,
+                     segs=1), mat)
+        top_y = mount_y - 0.008
+    y_yk = top_y - yoke_drop * 0.45
+    part.add(box((0.0, y_yk, z), (0.044, 0.020, 0.018), bevel=0.003, segs=1), mat)
+    part.add(cyl((0.0, y_yk - 0.002, z), 0.0068, 0.050, axis="x", segs=10,
+                 bevel=0.0008), "steel_dark")
+    y_hinge = y_yk - 0.004
+    y_mid = y_hinge + (y_foot - y_hinge) * 0.52
+    for s in (-1.0, 1.0):
+        _bar_xy(part, s * 0.015, y_hinge, s * (x_foot * 0.66), y_mid, z, 0.0046, 0.011,
+                mat, bevel=0.0012)
+        _bar_xy(part, s * (x_foot * 0.66), y_mid + 0.004, s * x_foot, y_foot, z, 0.0034,
+                0.008, "steel_dark", bevel=0.0008)
+        # 锁紧套筒：直接扣在上下两段腿的交接处，不做二次旋转
+        part.add(box((s * x_foot * 0.675, y_mid + 0.001, z), (0.0135, 0.020, 0.016),
+                     bevel=0.0022, segs=1), mat)
+        part.add(box((s * x_foot, y_foot - 0.004, z), (0.022, 0.010, 0.028),
+                     bevel=0.0022, segs=1), "rubber")
+
+
+def _rpk_muzzle(name, z0, y, r=0.0148, length=0.042):
+    """RPK 圆柱开窗制退器：单件空心车削体 + 两对侧窗 + 顶部泄气槽。"""
+    p = _brake_ring(name, z0, y, r, length, bore=0.48, rear=0.012)
+    cut = Part("cut")
+    for s in (-1.0, 1.0):
+        for frac, hh in ((0.30, 0.0100), (0.68, 0.0100)):
+            zc = z0 - length * frac
+            cut.add(box((s * (r - 0.0010), y, zc), (0.014, hh, min(0.010, length * 0.30)),
+                        bevel=0.0), "port")
+        cut.add(box((0.0, y + r - 0.0010, z0 - length * 0.72),
+                    (0.009, 0.012, min(0.016, length * 0.42)), bevel=0.0),
+                "port")
+    p.cut(cut, min_vol=0.5)
+    return p, z0 - length
+
+
+def _svd_muzzle(name, z0, y, r=0.0140, length=0.040):
+    """SVD 短粗补偿器：单件空心体 + 两侧长槽 + 顶部双泄气孔，前端有收口环。"""
+    p = _brake_ring(name, z0, y, r, length, bore=0.52, rear=0.014)
+    cut = Part("cut")
+    for s in (-1.0, 1.0):
+        cut.add(box((s * (r - 0.0011), y, z0 - 0.019), (0.014, 0.0115, 0.022), bevel=0.0),
+                "port")
+    for zc in (z0 - 0.013, z0 - 0.026):
+        cut.add(box((0.0, y + r - 0.0010, zc), (0.010, 0.012, 0.007), bevel=0.0), "port")
+    p.cut(cut, min_vol=0.5)
+    return p, z0 - length
+
+
+def _tactical_brake(name, z0, y, r=0.0138, length=0.035):
+    """M40A5 双室战术制退器：单件空心体 + 两个大侧窗 + 顶部双孔，前端切角。"""
+    p = _brake_ring(name, z0, y, r, length, bore=0.46, rear=0.015)
+    cut = Part("cut")
+    for zc in (z0 - 0.010, z0 - 0.025):
+        for s in (-1.0, 1.0):
+            cut.add(box((s * (r - 0.0011), y, zc), (0.014, 0.0125, 0.009), bevel=0.0),
+                    "port")
+        cut.add(box((0.0, y + r - 0.0010, zc), (0.010, 0.012, 0.009), bevel=0.0), "port")
+    p.cut(cut, min_vol=0.5)
+    return p, z0 - length
+
+
+def _a2_short_muzzle(name, z0, y, r=0.0138, length=0.034):
+    """M249 短鸟笼消焰器：单件空心体 + 十字长槽。"""
+    p = _brake_ring(name, z0, y, r, length, bore=0.36, rear=0.014)
+    cut = Part("cut")
+    zc = z0 - 0.017
+    cut.add(box((0.0, y, zc), (r * 2.6, 0.0046, 0.019), bevel=0.0), "port")
+    cut.add(box((0.0, y, zc), (0.0046, r * 2.6, 0.019), bevel=0.0), "port")
+    p.cut(cut, min_vol=0.5)
+    return p, z0 - length
+
+
+# ================================================================ AK-74（重制）
+def build_ak74_v2():
+    BY = 0.016
+    RAIL_Y = 0.052
+    MUZZLE_Z = -0.540
+    parts = []
+    anchors = []
+    base = Part("Base")
+
+    # ---- 冲压机匣：前后收边、侧面折弯、顶部 45° 折肩
+    recv_prof = [(0.170, 0.036), (0.166, 0.043), (-0.155, 0.043), (-0.166, 0.036),
+                 (-0.166, -0.016), (-0.148, -0.026), (0.156, -0.026), (0.170, -0.016)]
+    rv = Part("recv")
+    rv.add(prism(recv_prof, 0.046, axis="x", bevel=0.0022, segs=2), "steel")
+    cut = Part("cut")
+    cut.add(box((0.024, 0.0215, 0.006), (0.014, 0.0140, 0.074), bevel=0.0012, segs=1), "port")
+    rv.cut(cut, min_vol=0.55)
+    base.merge(rv)
+    # 抛壳窗里的枪机框 + 拉机柄（可见的深色内件，不再是一块黑洞）
+    base.add(box((0.0200, 0.0215, 0.002), (0.0070, 0.0108, 0.052), bevel=0.0008, segs=1),
+             "steel_dark")
+    base.add(box((0.0215, 0.0245, -0.014), (0.0030, 0.0050, 0.010), bevel=0.0006, segs=1),
+             "steel")
+    base.add(cyl((0.041, 0.0245, 0.040), 0.0048, 0.036, axis="x", segs=10, bevel=0.0008),
+             "steel")
+    base.add(cyl((0.036, 0.0245, 0.040), 0.0060, 0.010, axis="x", segs=10, bevel=0.0008),
+             "steel_dark")
+
+    # ---- 机匣侧面冲压加强筋、铆钉、快慢机
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0234, 0.0300, 0.010), (0.0018, 0.0036, 0.236), bevel=0.0006,
+                     segs=1), "steel")
+        base.add(box((s * 0.0234, -0.0100, -0.008), (0.0016, 0.0030, 0.180), bevel=0.0005,
+                     segs=1), "steel")
+        for zz in (-0.128, -0.070, 0.132, 0.150):
+            _ak_screw(base, (s * 0.0242, 0.010, zz), r=0.0024, h=0.0018)
+        for zz in (-0.100, -0.050, 0.100):
+            _ak_screw(base, (s * 0.0242, -0.016, zz), r=0.0020, h=0.0016, mat="steel")
+    sel = prism([(0.005, -0.006), (0.041, -0.008), (0.046, 0.004), (0.066, 0.012),
+                 (0.060, 0.022), (0.040, 0.016), (0.012, 0.012)], 0.0030, axis="x",
+                at=0.0260, bevel=0.0007, segs=1)
+    base.add(sel, "steel_dark")
+    _ak_screw(base, (0.0285, 0.004, 0.036), r=0.0052, h=0.0030, mat="steel")
+    # 左侧燕尾光学轨（PSO/光学瞄具接口）
+    _ak_side_rail(base, -0.055, 0.110, -1.0, y0=0.0050, y1=0.0240)
+    _ak_screw(base, (-0.0350, 0.0145, 0.100), r=0.0026, h=0.0022)
+    _ak_screw(base, (-0.0350, 0.0145, -0.045), r=0.0026, h=0.0022)
+
+    # ---- 机匣盖（独立的拱形盖板 + 前后卡榫）
+    cov = [(0.156, 0.041), (0.150, 0.050), (-0.122, 0.050), (-0.140, 0.045),
+           (-0.140, 0.039), (0.156, 0.039)]
+    base.add(prism(cov, 0.040, axis="x", bevel=0.0022, segs=2), "steel")
+    base.add(box((0.0, 0.0515, 0.146), (0.024, 0.006, 0.018), bevel=0.0015, segs=1),
+             "steel_dark")
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0185, 0.046, 0.150), (0.004, 0.012, 0.008), bevel=0.0012,
+                     segs=1), "steel_dark")
+    base.add(cyl((0.0, 0.052, -0.134), 0.0048, 0.040, axis="x", segs=10, bevel=0.0008),
+             "steel_dark")
+
+    # ---- 照门座 + 表尺板（AK 切线照门）
+    base.add(box((0.0, 0.0465, 0.092), (0.032, 0.014, 0.054), bevel=0.0020, segs=1), "steel")
+    base.add(prism([(0.060, 0.0530), (0.112, 0.0530), (0.112, 0.0578), (0.068, 0.0588),
+                    (0.060, 0.0560)], 0.0110, axis="x", bevel=0.0010, segs=1), "steel_dark")
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0105, 0.0585, 0.116), (0.0036, 0.0080, 0.012), bevel=0.0008,
+                     segs=1), "steel")
+    base.add(cyl((0.0, 0.055, 0.070), 0.0052, 0.028, axis="x", segs=10, bevel=0.0007), "steel")
+    base.add(box((0.0, 0.0548, 0.118), (0.0070, 0.0038, 0.0050), bevel=0.0), "steel_dark")
+    _ak_rail(base, 0.052, -0.122, RAIL_Y)
+
+    # ---- 枪管（多台阶）与导气管
+    barrel = [(-0.140, 0.0142), (-0.175, 0.0142), (-0.180, 0.0116), (-0.512, 0.0116),
+              (-0.520, 0.0106), (MUZZLE_Z + 0.004, 0.0106), (MUZZLE_Z + 0.004, 0.0052),
+              (MUZZLE_Z - 0.020, 0.0052)]
+    base.add(lathe(barrel, segs=20, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    base.add(lathe([(-0.146, 0.0078), (-0.438, 0.0078)], segs=16, axis="z",
+                   origin=(0.0, 0.0405)), "steel")
+    base.add(tube((0.0, BY, -0.150), 0.0168, 0.0118, 0.012, axis="z", segs=20), "steel_dark")
+
+    # ---- 导气箍 / 导气室前箍
+    for zz in (-0.440, -0.164):
+        base.add(box((0.0, 0.028, zz), (0.026, 0.036, 0.018), bevel=0.0026, segs=1), "steel")
+    base.add(cyl((0.0, 0.0405, -0.440), 0.0110, 0.028, axis="z", segs=16, bevel=0.0014), "steel_dark")
+    base.add(prism([(-0.452, 0.006), (-0.444, 0.006), (-0.438, 0.016), (-0.444, 0.034),
+                    (-0.452, 0.032), (-0.462, 0.022)], 0.024, axis="x", bevel=0.0020,
+                   segs=1), "steel")
+    # 通条
+    base.add(cyl((0.0, 0.0030, -0.482), 0.0024, 0.090, axis="z", segs=8, bevel=0.0004), "steel_dark")
+    base.add(cyl((0.0, 0.0030, -0.520), 0.0036, 0.010, axis="z", segs=10, bevel=0.0006), "steel")
+
+    # ---- 准星（AK 护耳 + 表尺鼓）：落在露出的枪管段上，不压住制退器
+    _ak_fsight(base, -0.490, 0.020, 0.062)
+
+    # ---- 扳机护圈 / 握把 / 弹匣井
+    base.add(box((0.0, -0.028, 0.020), (0.030, 0.010, 0.060), bevel=0.0018, segs=1), "steel")
+    _ak_trigger_guard(base, 0.022, 0.086, -0.034, -0.072)
+    _ak_pistol_grip(base, (0.0, -0.088, 0.102), (0.032, 0.096, 0.046), 16.0, reach=0.010,
+                    grooves=3, mat="polymer")
+
+    # ---- 木护木：下护木带真指槽 + 上护木带隔热罩
+    lower = Part("lower_hg")
+    hg_prof = [(-0.025, 0.006), (-0.026, -0.010), (-0.014, -0.023), (0.013, -0.023),
+               (0.025, -0.011), (0.026, 0.006), (-0.025, 0.006)]
+    lower.add(prism(hg_prof, 0.250, axis="z", at=-0.296, bevel=0.0040, segs=2), "wood")
+    hc = Part("cut")
+    for i in range(3):
+        zc = -0.242 - 0.038 * i
+        hc.add(box((0.0, -0.0285, zc), (0.020, 0.008, 0.011), bevel=0.0035, segs=1), "port")
+    lower.cut(hc, min_vol=0.60)
+    base.merge(lower)
+    upper = Part("upper_hg")
+    up_prof = [(-0.020, 0.020), (-0.020, 0.034), (-0.012, 0.046), (-0.004, 0.048),
+               (0.004, 0.048), (0.012, 0.046), (0.020, 0.034), (0.020, 0.020),
+               (-0.020, 0.020)]
+    upper.add(prism(up_prof, 0.246, axis="z", at=-0.297, bevel=0.0030, segs=2), "wood")
+    uc = Part("cut")
+    for i in range(2):
+        uc.add(box((0.0, 0.031, -0.250 - 0.040 * i), (0.050, 0.0075, 0.022), bevel=0.0028,
+                   segs=1), "port")
+    upper.cut(uc, min_vol=0.60)
+    base.merge(upper)
+    for zz, hh, ww in ((-0.168, 0.048, 0.052), (-0.424, 0.060, 0.050)):
+        base.add(box((0.0, 0.012, zz), (ww, hh, 0.010), bevel=0.0022, segs=1), "steel_dark")
+    # 护木底部指槽钢衬条
+    base.add(box((0.0, -0.0235, -0.315), (0.028, 0.0040, 0.170), bevel=0.0012, segs=1), "steel_dark")
+
+    # ---- 74 式制退器 + 其余枪口变体
+    mzs = _ak_muzzles(MUZZLE_Z, BY, barrel_r=0.0106, none_style="thread")
+    _release(mzs["none"][0])
+    m_p, m_tip = _ak74_muzzle("none", MUZZLE_Z, BY, r=0.0110)
+    mzs["none"] = (m_p, m_tip)
+    for p, tip in mzs.values():
+        parts.append(p)
+        anchors.append(Anchor("MuzzleTip_" + p.name[len("Muzzle_"):], (0.0, BY, tip)))
+
+    # ---- 固定木托：标准木托 + 托腮/托底细节 + 其余五变体
+    prof = [(0.176, 0.038), (0.176, -0.026), (0.200, -0.030), (0.260, -0.034),
+            (0.340, -0.050), (0.398, -0.058), (0.404, -0.058), (0.404, 0.020),
+            (0.372, 0.032), (0.300, 0.038), (0.230, 0.038)]
+    stocks = _ak_stocks(0.176, prof, 0.044, "wood", plate_mat="steel_dark")
+    std = stocks["standard"]
+    std.add(box((0.0, 0.0415, 0.330), (0.034, 0.017, 0.104), bevel=0.003, segs=1), "wood")
+    std.add(box((0.0, 0.0510, 0.330), (0.020, 0.0030, 0.086), bevel=0.0010, segs=1), "steel_dark")
+    for sx in (-1.0, 1.0):
+        _ak_screw(std, (sx * 0.014, -0.010, 0.4115), r=0.0026, h=0.0018, axis="z")
+    _ak_sling_loop(std, 0.0, -0.052, 0.372, axis="x", r=0.0072)
+    for key, p in stocks.items():
+        parts.append(p)
+
+    # ---- 前握把五变体
+    for key, p in _ak_grips(-0.304, -0.024).items():
+        parts.append(p)
+
+    # ---- 弹匣：弯弧标准弹匣 + 弹鼓 + 其余变体
+    mag_top = (0.0, -0.030, 0.036)
+    m = Part("Mag_standard")
+    _ak_mag_curve(m, mag_top, (0.027, 0.098, 0.062), 2.0, curve=15.0, mat="polymer",
+                  plate_mat="steel_dark", ribs=4, rib_mat="steel_dark", sections=12)
+    parts.append(m)
+    m = Part("Mag_drum_45")
+    _ak_mag_drum(m, mag_top, 0.050, 0.048, tower_h=0.042, tower_d=0.058, mat="polymer",
+                 plate_mat="steel_dark", axis="x")
+    parts.append(m)
+    m = Part("Mag_drum_60")
+    _ak_mag_drum(m, mag_top, 0.060, 0.052, tower_h=0.042, tower_d=0.058, mat="polymer",
+                 plate_mat="steel_dark", axis="x")
+    parts.append(m)
+    m = Part("Mag_quick")
+    _ak_mag_curve(m, mag_top, (0.027, 0.094, 0.060), 2.0, curve=12.0, mat="polymer",
+                  plate_mat="steel_dark", ribs=3, rib_mat="polymer", sections=10)
+    parts.append(m)
+    m = Part("Mag_extended")
+    _ak_mag_curve(m, mag_top, (0.027, 0.124, 0.062), 2.0, curve=17.0, mat="polymer",
+                  plate_mat="steel_dark", ribs=5, rib_mat="steel_dark", sections=13)
+    parts.append(m)
+
+    parts.append(base)
+    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, m_tip)))
+    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.09, 0.10)))
+    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.04, -0.26)))
+    anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
+    return parts, anchors
+
+
+# ================================================================ RPK（重制）
+def build_rpk_v2():
+    BY = 0.016
+    RAIL_Y = 0.055
+    MUZZLE_Z = -0.690
+    parts = []
+    anchors = []
+    base = Part("Base")
+
+    # ---- 加长冲压机匣
+    recv_prof = [(0.182, 0.036), (0.176, 0.0435), (-0.166, 0.0435), (-0.178, 0.036),
+                 (-0.178, -0.018), (-0.160, -0.030), (0.166, -0.030), (0.182, -0.020)]
+    rv = Part("recv")
+    rv.add(prism(recv_prof, 0.048, axis="x", bevel=0.0024, segs=2), "steel")
+    cut = Part("cut")
+    cut.add(box((0.025, 0.0215, 0.012), (0.014, 0.0140, 0.076), bevel=0.0012, segs=1), "port")
+    rv.cut(cut, min_vol=0.55)
+    base.merge(rv)
+    base.add(box((0.0210, 0.0215, 0.008), (0.0070, 0.0108, 0.054), bevel=0.0008, segs=1),
+             "steel_dark")
+    base.add(cyl((0.042, 0.0245, 0.046), 0.0050, 0.038, axis="x", segs=10, bevel=0.0008),
+             "steel")
+    base.add(cyl((0.037, 0.0245, 0.046), 0.0062, 0.010, axis="x", segs=10, bevel=0.0008),
+             "steel_dark")
+
+    # ---- 侧面加强压筋、铆钉、快慢机、左侧光学轨
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0244, 0.0310, 0.000), (0.0018, 0.0036, 0.280), bevel=0.0006,
+                     segs=1), "steel")
+        base.add(box((s * 0.0244, -0.0105, -0.008), (0.0016, 0.0032, 0.200), bevel=0.0005,
+                     segs=1), "steel")
+        for zz in (-0.150, -0.095, -0.040, 0.138, 0.160):
+            _ak_screw(base, (s * 0.0252, 0.012, zz), r=0.0025, h=0.0018)
+        for zz in (-0.115, -0.060, 0.090, 0.130):
+            _ak_screw(base, (s * 0.0252, -0.019, zz), r=0.0020, h=0.0016, mat="steel")
+    sel = prism([(0.004, -0.007), (0.043, -0.009), (0.049, 0.004), (0.070, 0.013),
+                 (0.063, 0.023), (0.041, 0.017), (0.012, 0.012)], 0.0030, axis="x",
+                at=0.0272, bevel=0.0007, segs=1)
+    base.add(sel, "steel_dark")
+    _ak_screw(base, (0.0298, 0.004, 0.040), r=0.0052, h=0.0030, mat="steel")
+    _ak_side_rail(base, -0.060, 0.120, -1.0, y0=0.0050, y1=0.0240)
+    _ak_screw(base, (-0.0360, 0.0145, 0.110), r=0.0026, h=0.0022)
+    _ak_screw(base, (-0.0360, 0.0145, -0.050), r=0.0026, h=0.0022)
+
+    # ---- RPK 加强筋机匣盖（纵向压筋）
+    cov = [(0.168, 0.0415), (0.160, 0.050), (-0.140, 0.050), (-0.158, 0.045),
+           (-0.158, 0.039), (0.168, 0.039)]
+    base.add(prism(cov, 0.042, axis="x", bevel=0.0024, segs=2), "steel")
+    base.add(prism([(0.148, 0.0500), (0.140, 0.0545), (-0.126, 0.0545), (-0.138, 0.0500)],
+                   0.018, axis="x", bevel=0.0018, segs=1), "steel")
+    base.add(box((0.0, 0.0540, 0.158), (0.026, 0.006, 0.018), bevel=0.0015, segs=1),
+             "steel_dark")
+    base.add(cyl((0.0, 0.052, -0.150), 0.0050, 0.042, axis="x", segs=10, bevel=0.0008),
+             "steel_dark")
+
+    # ---- RPK 表尺：带两侧护翼的切线表尺座
+    base.add(box((0.0, 0.0475, 0.105), (0.034, 0.016, 0.052), bevel=0.0022, segs=1), "steel")
+    base.add(prism([(0.066, 0.0555), (0.122, 0.0555), (0.122, 0.0615), (0.074, 0.0628),
+                    (0.066, 0.0590)], 0.0120, axis="x", bevel=0.0010, segs=1), "steel_dark")
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0118, 0.0610, 0.126), (0.0040, 0.0100, 0.014), bevel=0.0008,
+                     segs=1), "steel")
+    base.add(cyl((0.0, 0.0570, 0.076), 0.0055, 0.030, axis="x", segs=10, bevel=0.0007), "steel")
+    base.add(box((0.0, 0.0580, 0.128), (0.0080, 0.0040, 0.0060), bevel=0.0), "steel_dark")
+    _ak_rail(base, 0.058, -0.138, RAIL_Y)
+
+    # ---- RPK 加重长枪管
+    barrel = [(-0.150, 0.0165), (-0.188, 0.0165), (-0.194, 0.0140), (-0.450, 0.0140),
+              (-0.458, 0.0128), (-0.600, 0.0128), (-0.608, 0.0118), (MUZZLE_Z + 0.004, 0.0118),
+              (MUZZLE_Z + 0.004, 0.0055), (MUZZLE_Z - 0.030, 0.0055)]
+    base.add(lathe(barrel, segs=20, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    base.add(lathe([(-0.156, 0.0082), (-0.440, 0.0082)], segs=16, axis="z",
+                   origin=(0.0, 0.0420)), "steel")
+    base.add(tube((0.0, BY, -0.162), 0.0190, 0.0140, 0.014, axis="z", segs=20), "steel_dark")
+    # 导气箍 + 导气室
+    base.add(prism([(-0.466, 0.004), (-0.452, 0.004), (-0.442, 0.016), (-0.450, 0.036),
+                    (-0.460, 0.034), (-0.472, 0.022)], 0.028, axis="x", bevel=0.0022,
+                   segs=1), "steel")
+    for zz in (-0.450, -0.172):
+        base.add(box((0.0, 0.029, zz), (0.028, 0.040, 0.018), bevel=0.0026, segs=1), "steel")
+    base.add(cyl((0.0, 0.0420, -0.448), 0.0115, 0.028, axis="z", segs=16, bevel=0.0014), "steel_dark")
+    # 两段长通条
+    base.add(cyl((0.0, 0.0025, -0.558), 0.0027, 0.230, axis="z", segs=8, bevel=0.0004), "steel_dark")
+    base.add(cyl((0.0, 0.0025, -0.672), 0.0038, 0.012, axis="z", segs=10, bevel=0.0006), "steel")
+
+    # ---- 高准星座（护耳式）
+    base.add(cyl((0.0, BY, -0.638), 0.0165, 0.020, axis="z", segs=16, bevel=0.0015), "steel_dark")
+    _ak_fsight(base, -0.598, 0.020, 0.074)
+
+    # ---- RPK 两脚架：挂在枪管前部的抱箍上，两段可折收腿
+    _deployed_bipod(base, -0.520, BY, x_foot=0.064, y_foot=-0.150, collar_r=0.0195,
+                    collar_len=0.026, yoke_drop=0.044)
+
+    # ---- 扳机护圈 / 握把 / 弹匣井
+    base.add(box((0.0, -0.032, 0.020), (0.032, 0.010, 0.064), bevel=0.0018, segs=1), "steel")
+    _ak_trigger_guard(base, 0.022, 0.090, -0.038, -0.076)
+    _ak_pistol_grip(base, (0.0, -0.090, 0.105), (0.033, 0.098, 0.048), 16.0, reach=0.010,
+                    grooves=3, mat="polymer")
+
+    # ---- 层压木护木（更粗壮，带指槽与散热开口）
+    lower = Part("lower_hg")
+    hg_prof = [(-0.027, 0.008), (-0.028, -0.012), (-0.014, -0.028), (0.014, -0.028),
+               (0.028, -0.012), (0.028, 0.008), (-0.027, 0.008)]
+    lower.add(prism(hg_prof, 0.262, axis="z", at=-0.301, bevel=0.0045, segs=2), "wood")
+    hc = Part("cut")
+    for i in range(3):
+        hc.add(box((0.0, -0.0335, -0.244 - 0.040 * i), (0.022, 0.008, 0.012), bevel=0.0035,
+                   segs=1), "port")
+    lower.cut(hc, min_vol=0.60)
+    base.merge(lower)
+    upper = Part("upper_hg")
+    up_prof = [(-0.021, 0.021), (-0.021, 0.036), (-0.012, 0.048), (-0.004, 0.051),
+               (0.004, 0.051), (0.012, 0.048), (0.021, 0.036), (0.021, 0.021), (-0.021, 0.021)]
+    upper.add(prism(up_prof, 0.258, axis="z", at=-0.303, bevel=0.0032, segs=2), "wood")
+    uc = Part("cut")
+    for i in range(2):
+        uc.add(box((0.0, 0.033, -0.252 - 0.044 * i), (0.054, 0.008, 0.024), bevel=0.0030,
+                   segs=1), "port")
+    upper.cut(uc, min_vol=0.60)
+    base.merge(upper)
+    for zz, hh in ((-0.174, 0.052), (-0.432, 0.066)):
+        base.add(box((0.0, 0.013, zz), (0.058, hh, 0.011), bevel=0.0024, segs=1), "steel_dark")
+    base.add(box((0.0, -0.0285, -0.320), (0.030, 0.0040, 0.170), bevel=0.0012, segs=1), "steel_dark")
+
+    # ---- 枪口装置：其余变体用本地高效件，none 换成自制开窗制退器
+    mzs = _ak_muzzles(MUZZLE_Z, BY, barrel_r=0.0118, none_style="flash_hider")
+    _release(mzs["none"][0])
+    # none 变体保持原 Anchors 的枪口尖端 -0.710：从 -0.680 起向前 30mm
+    m_p, m_tip = _rpk_muzzle("none", -0.680, BY, r=0.0148, length=0.030)
+    mzs["none"] = (m_p, m_tip)
+    for p, tip in mzs.values():
+        parts.append(p)
+        anchors.append(Anchor("MuzzleTip_" + p.name[len("Muzzle_"):], (0.0, BY, tip)))
+
+    # ---- RPK 固定木托（更长、托腮抬高）
+    prof = [(0.178, 0.040), (0.178, -0.028), (0.200, -0.032), (0.250, -0.036),
+            (0.330, -0.052), (0.392, -0.062), (0.408, -0.062), (0.408, 0.030),
+            (0.380, 0.040), (0.300, 0.040), (0.220, 0.038)]
+    stocks = _ak_stocks(0.178, prof, 0.046, "wood", plate_mat="steel_dark")
+    std = stocks["standard"]
+    std.add(box((0.0, 0.0415, 0.334), (0.036, 0.017, 0.108), bevel=0.0032, segs=1), "wood")
+    std.add(box((0.0, 0.0508, 0.334), (0.020, 0.0030, 0.088), bevel=0.0010, segs=1), "steel_dark")
+    for sx in (-1.0, 1.0):
+        _ak_screw(std, (sx * 0.015, -0.012, 0.4155), r=0.0026, h=0.0018, axis="z")
+    _ak_sling_loop(std, 0.0, -0.056, 0.376, axis="x", r=0.0074)
+    for key, p in stocks.items():
+        parts.append(p)
+
+    # ---- 前握把五变体
+    for key, p in _ak_grips(-0.330, -0.028).items():
+        parts.append(p)
+
+    # ---- 弹匣：大圆盘弹鼓（轴朝左右，侧面能看到辐条端盖）+ 长弯弹匣
+    drum_top = (0.0, -0.031, 0.030)
+    m = Part("Mag_standard")
+    _ak_mag_drum(m, drum_top, 0.064, 0.054, tower_h=0.046, tower_d=0.064, mat="steel_dark",
+                 plate_mat="steel", axis="x")
+    parts.append(m)
+    m = Part("Mag_drum_45")
+    _ak_mag_drum(m, drum_top, 0.050, 0.050, tower_h=0.046, tower_d=0.064, mat="steel_dark",
+                 plate_mat="steel", axis="x")
+    parts.append(m)
+    m = Part("Mag_drum_60")
+    _ak_mag_drum(m, drum_top, 0.060, 0.054, tower_h=0.046, tower_d=0.064, mat="steel_dark",
+                 plate_mat="steel", axis="x")
+    parts.append(m)
+    mag_top = (0.0, -0.031, 0.030)
+    m = Part("Mag_quick")
+    _ak_mag_curve(m, mag_top, (0.029, 0.122, 0.062), 3.0, curve=14.0, mat="polymer",
+                  plate_mat="steel_dark", ribs=4, rib_mat="steel_dark", sections=12)
+    parts.append(m)
+    m = Part("Mag_extended")
+    _ak_mag_curve(m, mag_top, (0.029, 0.160, 0.064), 3.0, curve=20.0, mat="polymer",
+                  plate_mat="steel_dark", ribs=6, rib_mat="steel_dark", sections=15)
+    parts.append(m)
+
+    parts.append(base)
+    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, m_tip)))
+    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.10, 0.08)))
+    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.05, -0.30)))
+    anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
+    return parts, anchors
+
+
+BUILDERS["ak74"] = build_ak74_v2
+BUILDERS["rpk"] = build_rpk_v2
+
+
+# ================================================================ SVD（重制）
+def _skel_stock(name, prof, hole, width, mat, cheek=None, cheek_mat=None,
+                pad_mat="steel_dark", hole_w=0.080, pad_extra=0.0):
+    """真开孔骨架托：一体倒角托身 -> 布尔挖出通孔 -> 托底板/螺钉/贴腮。"""
+    p = Part("Stock_" + name)
+    body = Part("body")
+    body.add(prism(prof, width, axis="x", bevel=0.0045, segs=2), mat)
+    cut = Part("cut")
+    cut.add(prism(hole, hole_w, axis="x", bevel=0.0016, segs=1), "port")
+    body.cut(cut, min_vol=0.35)
+    p.merge(body)
+    z_max = max(z for (z, _) in prof)
+    y_lo = min(y for (_, y) in prof)
+    y_hi = max(y for (_, y) in prof)
+    yc = (y_lo + y_hi) * 0.5
+    p.add(box((0.0, yc, z_max + 0.004), (width + 0.004, y_hi - y_lo + 0.002 + pad_extra,
+                                          0.010), bevel=0.0028, segs=2), pad_mat)
+    for sx in (-1.0, 1.0):
+        _ak_screw(p, (sx * width * 0.30, yc + 0.022, z_max + 0.0093), r=0.0024, h=0.0014,
+                  axis="z", mat="steel")
+        _ak_screw(p, (sx * width * 0.30, yc - 0.022, z_max + 0.0093), r=0.0024, h=0.0014,
+                  axis="z", mat="steel")
+    if cheek:
+        p.add(box(cheek[0], cheek[1], bevel=0.0032, segs=2), cheek_mat or mat)
+    return p
+
+
+def _svd_stocks_v2():
+    prof = [(0.188, 0.040), (0.188, -0.022), (0.204, -0.028), (0.250, -0.030),
+            (0.310, -0.048), (0.360, -0.066), (0.412, -0.070), (0.424, -0.064),
+            (0.424, 0.030), (0.402, 0.038), (0.340, 0.043), (0.300, 0.040),
+            (0.240, 0.038)]
+    hole = [(0.252, 0.018), (0.262, 0.026), (0.330, 0.027), (0.386, 0.026),
+            (0.394, 0.018), (0.394, -0.042), (0.386, -0.050), (0.356, -0.052),
+            (0.314, -0.036), (0.268, -0.014), (0.252, 0.000)]
+    out = {}
+    # 标准层压木骨架托：贴腮木板 + 两侧钢铆钉
+    p = _skel_stock("standard", prof, hole, 0.044, "wood",
+                    cheek=((0.0, 0.0515, 0.324), (0.040, 0.021, 0.118)), cheek_mat="wood")
+    for s in (-1.0, 1.0):
+        _ak_screw(p, (s * 0.0222, 0.052, 0.304), r=0.0042, h=0.0030, mat="steel")
+        _ak_screw(p, (s * 0.0222, 0.052, 0.344), r=0.0042, h=0.0030, mat="steel")
+    _ak_sling_loop(p, 0.0, -0.066, 0.392, axis="x", r=0.0070)
+    out["standard"] = p
+    # 轻量型：更窄的托身与小贴腮
+    p = _skel_stock("light", prof, hole, 0.037, "wood",
+                    cheek=((0.0, 0.0495, 0.330), (0.033, 0.018, 0.104)), cheek_mat="wood",
+                    pad_mat="rubber")
+    out["light"] = p
+    # 重型：加宽托身 + 加厚托腮
+    p = _skel_stock("heavy", prof, hole, 0.050, "wood",
+                    cheek=((0.0, 0.053, 0.320), (0.045, 0.026, 0.130)), cheek_mat="wood",
+                    pad_mat="rubber")
+    for s in (-1.0, 1.0):
+        _ak_screw(p, (s * 0.0252, 0.053, 0.300), r=0.0045, h=0.0032, mat="steel")
+        _ak_screw(p, (s * 0.0252, 0.053, 0.344), r=0.0045, h=0.0032, mat="steel")
+    out["heavy"] = p
+    # 碳纤维：骨架托全碳纤 + 橡胶托垫
+    p = _skel_stock("stock_carbon", prof, hole, 0.042, "carbon",
+                    cheek=((0.0, 0.051, 0.326), (0.038, 0.020, 0.116)), cheek_mat="carbon",
+                    pad_mat="rubber")
+    p.add(box((0.0, 0.0615, 0.326), (0.028, 0.0040, 0.090), bevel=0.0012, segs=1), "rubber")
+    out["stock_carbon"] = p
+    # 精确射手：聚合物托 + 加高可调贴腮 + 侧向锁紧轮
+    p = _skel_stock("stock_precision", prof, hole, 0.048, "polymer",
+                    cheek=((0.0, 0.055, 0.322), (0.042, 0.028, 0.132)), cheek_mat="polymer",
+                    pad_mat="rubber", pad_extra=0.004)
+    p.add(box((0.0, 0.065, 0.322), (0.032, 0.005, 0.106), bevel=0.0016, segs=1), "rubber")
+    p.add(box((0.0, 0.047, 0.360), (0.024, 0.022, 0.012), bevel=0.0018, segs=1), "steel_dark")
+    p.add(cyl((0.0265, 0.055, 0.360), 0.0075, 0.008, axis="x", segs=12, bevel=0.0010), "steel")
+    _ak_sling_loop(p, 0.0, -0.066, 0.392, axis="x", r=0.0070)
+    out["stock_precision"] = p
+    # 狙击：重型聚合物托 + 贴腮垫 + 下挂两段式支撑脚（单脚架）
+    p = _skel_stock("stock_sniper", prof, hole, 0.052, "polymer",
+                    cheek=((0.0, 0.056, 0.320), (0.046, 0.030, 0.136)), cheek_mat="polymer",
+                    pad_mat="rubber", pad_extra=0.008)
+    p.add(box((0.0, 0.067, 0.320), (0.034, 0.005, 0.110), bevel=0.0016, segs=1), "rubber")
+    p.add(box((0.0, 0.047, 0.362), (0.026, 0.024, 0.012), bevel=0.0018, segs=1), "steel_dark")
+    p.add(cyl((0.0288, 0.056, 0.362), 0.0080, 0.008, axis="x", segs=12, bevel=0.0010), "steel")
+    # 单脚架：夹具从托底向下，外套筒 + 内伸缩杆 + 橡胶脚掌；顶部插进托底 8mm
+    p.add(box((0.0, -0.060, 0.336), (0.028, 0.016, 0.034), bevel=0.0022, segs=1), "steel_dark")
+    p.add(cyl((0.0, -0.090, 0.336), 0.0068, 0.052, axis="y", segs=12, bevel=0.0008), "steel_dark")
+    p.add(cyl((0.0, -0.118, 0.336), 0.0042, 0.030, axis="y", segs=10, bevel=0.0006), "steel")
+    p.add(cyl((0.0, -0.135, 0.336), 0.0105, 0.008, axis="y", segs=14, bevel=0.0012), "rubber")
+    out["stock_sniper"] = p
+    return out
+
+
+def build_svd_v2():
+    BY = 0.016
+    RAIL_Y = 0.046
+    MUZZLE_Z = -0.710
+    parts = []
+    anchors = []
+    base = Part("Base")
+
+    # ---- SVD 冲压机匣（长而扁的盒体，前部略收）
+    recv_prof = [(0.190, 0.034), (0.184, 0.042), (-0.158, 0.042), (-0.170, 0.034),
+                 (-0.170, -0.020), (-0.154, -0.026), (0.174, -0.026), (0.190, -0.018)]
+    rv = Part("recv")
+    rv.add(prism(recv_prof, 0.052, axis="x", bevel=0.0026, segs=2), "steel")
+    cut = Part("cut")
+    cut.add(box((0.0255, 0.0225, 0.020), (0.014, 0.0150, 0.082), bevel=0.0012, segs=1), "port")
+    rv.cut(cut, min_vol=0.55)
+    base.merge(rv)
+    # 抛壳窗里：深色枪机框 + 抽壳钩凸台
+    base.add(box((0.0205, 0.0225, 0.014), (0.0090, 0.0115, 0.058), bevel=0.0008, segs=1),
+             "steel_dark")
+    base.add(box((0.0238, 0.0250, -0.006), (0.0024, 0.0040, 0.010), bevel=0.0005, segs=1),
+             "steel")
+
+    # ---- 顶部防尘盖/加强脊 + 两侧压筋 + 铆钉
+    base.add(box((0.0, 0.0425, 0.012), (0.030, 0.0070, 0.306), bevel=0.0022, segs=1), "steel")
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0205, 0.0405, 0.012), (0.0080, 0.0070, 0.306), bevel=0.0018,
+                     segs=1), "steel")
+        base.add(box((s * 0.0263, 0.0030, 0.005), (0.0016, 0.0032, 0.250), bevel=0.0005,
+                     segs=1), "steel")
+        base.add(box((s * 0.0263, -0.0120, -0.004), (0.0014, 0.0026, 0.190), bevel=0.0005,
+                     segs=1), "steel")
+        for zz in (-0.140, -0.086, 0.116, 0.146, 0.164):
+            _ak_screw(base, (s * 0.0268, 0.030, zz), r=0.0023, h=0.0016)
+        for zz in (-0.125, -0.060, 0.090, 0.132):
+            _ak_screw(base, (s * 0.0268, -0.006, zz), r=0.0021, h=0.0016, mat="steel")
+    # 机匣盖后卡榫 + 前端小台阶
+    base.add(box((0.0, 0.0415, 0.178), (0.028, 0.0090, 0.016), bevel=0.0018, segs=1), "steel_dark")
+    base.add(box((0.0, 0.0445, -0.156), (0.030, 0.0060, 0.018), bevel=0.0012, segs=1), "steel_dark")
+
+    # ---- 左侧 SVD 燕尾光学轨（PSO 接口）
+    _ak_side_rail(base, -0.070, 0.120, -1.0, y0=0.0030, y1=0.0222)
+    _ak_screw(base, (-0.0360, 0.0125, 0.106), r=0.0026, h=0.0022)
+    _ak_screw(base, (-0.0360, 0.0125, -0.056), r=0.0026, h=0.0022)
+    _ak_screw(base, (-0.0360, 0.0125, 0.025), r=0.0024, h=0.0020, mat="steel")
+
+    # ---- 右侧枪机拉柄（SVD 标志性的长柄 + 圆头）
+    base.add(box((0.0280, 0.0245, 0.078), (0.0035, 0.0060, 0.044), bevel=0.0010, segs=1), "steel_dark")
+    base.add(cyl((0.0335, 0.0245, 0.066), 0.0052, 0.020, axis="x", segs=10, bevel=0.0008), "steel")
+    base.add(lathe([(0.036, 0.0015), (0.038, 0.0060), (0.043, 0.0088), (0.049, 0.0092),
+                    (0.054, 0.0070), (0.057, 0.0035), (0.058, 0.0)], segs=14, axis="x",
+                   origin=(0.0190, 0.066)), "steel")
+
+    # ---- SVD 切线照门座（带护翼与滑块）
+    base.add(box((0.0, 0.0480, 0.128), (0.034, 0.014, 0.060), bevel=0.0022, segs=1), "steel")
+    base.add(prism([(0.078, 0.0540), (0.160, 0.0540), (0.160, 0.0586), (0.090, 0.0610),
+                    (0.078, 0.0570)], 0.0125, axis="x", bevel=0.0010, segs=1), "steel_dark")
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0118, 0.0610, 0.156), (0.0040, 0.0090, 0.013), bevel=0.0008,
+                     segs=1), "steel")
+    base.add(cyl((0.0, 0.0560, 0.090), 0.0058, 0.032, axis="x", segs=10, bevel=0.0008), "steel")
+    base.add(box((0.0, 0.0582, 0.118), (0.010, 0.0042, 0.012), bevel=0.0008, segs=1), "steel")
+    _ak_rail(base, 0.094, -0.152, RAIL_Y)
+
+    # ---- 下机匣 / 弹匣井 / 扳机组 / 握把
+    base.add(box((0.0, -0.0345, 0.035), (0.046, 0.022, 0.270), bevel=0.0028, segs=2), "steel")
+    base.add(box((0.0, -0.040, 0.078), (0.042, 0.032, 0.090), bevel=0.0026, segs=2), "steel")
+    base.add(box((0.0, -0.0575, 0.078), (0.036, 0.0050, 0.078), bevel=0.0014, segs=1), "steel_dark")
+    for s in (-1.0, 1.0):
+        _ak_screw(base, (s * 0.0232, -0.034, -0.080), r=0.0032, h=0.0026, mat="steel")
+        _ak_screw(base, (s * 0.0232, -0.034, 0.160), r=0.0032, h=0.0026, mat="steel")
+    _ak_trigger_guard(base, 0.040, 0.108, -0.046, -0.088)
+    _ak_pistol_grip(base, (0.0, -0.096, 0.142), (0.034, 0.100, 0.048), 14.0, reach=0.012,
+                    grooves=3, mat="polymer")
+
+    # ---- 长枪管 + 导气管
+    barrel = [(-0.140, 0.0170), (-0.200, 0.0170), (-0.205, 0.0132), (-0.430, 0.0128),
+              (-0.460, 0.0118), (-0.630, 0.0108), (-0.640, 0.0100),
+              (MUZZLE_Z + 0.004, 0.0100), (MUZZLE_Z + 0.004, 0.0048),
+              (MUZZLE_Z - 0.020, 0.0048)]
+    base.add(lathe(barrel, segs=20, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    base.add(cyl((0.0, BY, -0.165), 0.0195, 0.014, axis="z", segs=20, bevel=0.0018), "steel_dark")
+    base.add(lathe([(-0.168, 0.0086), (-0.440, 0.0086)], segs=16, axis="z",
+                   origin=(0.0, 0.040)), "steel")
+    _ak_gas_block(base, -0.446, BY, 0.040, width=0.026, length=0.034)
+    # 导气箍下的背带环座
+    base.add(box((0.0, 0.006, -0.446), (0.020, 0.014, 0.028), bevel=0.0020, segs=1), "steel_dark")
+    _ak_sling_loop(base, 0.0, -0.004, -0.446, axis="x", r=0.0068)
+    # 长通条在枪管下（止于制退器后方）
+    base.add(cyl((0.0, 0.0028, -0.548), 0.0026, 0.190, axis="z", segs=8, bevel=0.0004), "steel_dark")
+    # 准星
+    _ak_fsight(base, -0.648, BY, 0.070)
+
+    # ---- 木护木：下护木两侧各两个长圆通风槽，上护木各一个
+    lower = Part("lower_hg")
+    hg_prof = [(-0.023, 0.010), (-0.024, -0.008), (-0.013, -0.024), (0.013, -0.024),
+               (0.024, -0.008), (0.023, 0.010)]
+    lower.add(prism(hg_prof, 0.254, axis="z", at=-0.293, bevel=0.0040, segs=2), "wood")
+    hc = Part("cut")
+    for zc in (-0.232, -0.282):
+        hc.add(box((0.0, -0.004, zc), (0.060, 0.012, 0.034), bevel=0.0036, segs=2), "port")
+    lower.cut(hc, min_vol=0.60)
+    base.merge(lower)
+    upper = Part("upper_hg")
+    up_prof = [(-0.020, 0.012), (-0.020, 0.034), (-0.013, 0.046), (-0.004, 0.050),
+               (0.004, 0.050), (0.013, 0.046), (0.020, 0.034), (0.020, 0.012)]
+    upper.add(prism(up_prof, 0.252, axis="z", at=-0.294, bevel=0.0032, segs=2), "wood")
+    uc = Part("cut")
+    uc.add(box((0.0, 0.032, -0.250), (0.060, 0.010, 0.038), bevel=0.0034, segs=2), "port")
+    upper.cut(uc, min_vol=0.60)
+    base.merge(upper)
+    for zz, hh, yy in ((-0.166, 0.066, 0.010), (-0.420, 0.058, 0.008)):
+        base.add(box((0.0, yy, zz), (0.052, hh, 0.011), bevel=0.0024, segs=1), "steel_dark")
+
+    # ---- 枪口装置：其余高效变体 + 自制 SVD 短粗补偿器
+    mzs = _ak_muzzles(MUZZLE_Z, BY, barrel_r=0.0100, none_style="thread")
+    _release(mzs["none"][0])
+    m_p, m_tip = _svd_muzzle("none", MUZZLE_Z, BY, r=0.0140, length=0.040)
+    mzs["none"] = (m_p, m_tip)
+    for p, tip in mzs.values():
+        parts.append(p)
+        anchors.append(Anchor("MuzzleTip_" + p.name[len("Muzzle_"):], (0.0, BY, tip)))
+
+    # ---- 木骨架托六变体
+    for key, p in _svd_stocks_v2().items():
+        parts.append(p)
+
+    # ---- 前握把五变体（挂在护木下，顶面嵌入 3mm）
+    for key, p in _ak_grips(-0.304, -0.021).items():
+        parts.append(p)
+
+    # ---- 弹匣：10 发钢弹匣 + 快换聚合物弹匣
+    mag_top = (0.0, -0.0495, 0.048)
+    m = Part("Mag_standard")
+    _ak_mag_curve(m, mag_top, (0.038, 0.126, 0.068), 4.0, curve=7.0, mat="steel",
+                  plate_mat="steel_dark", ribs=3, rib_mat="steel_dark", sections=11)
+    parts.append(m)
+    m = Part("Mag_quick")
+    _ak_mag_curve(m, mag_top, (0.036, 0.128, 0.064), 4.0, curve=6.0, mat="polymer",
+                  plate_mat="steel_dark", ribs=4, rib_mat="polymer", sections=10)
+    parts.append(m)
+
+    parts.append(base)
+    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, m_tip)))
+    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.09, 0.10)))
+    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.04, -0.34)))
+    anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
+    return parts, anchors
+
+
+BUILDERS["svd"] = build_svd_v2
+
+
+# ================================================================ M40A5（重制：绿色 McMillan 精密托 + 圆柱枪机）
+def _rifle_stock(name, prof, width, mat, cheek=None, cheek_mat=None, pad_mat="rubber",
+                 pad_extra=0.0, pad_len=0.018, plate_mat="steel_dark", posts=True):
+    """实心精密托：倒角托身 + 橡胶托垫 + 可选可调贴腮（两根立柱+锁紧轮）。"""
+    p = Part("Stock_" + name)
+    p.add(prism(prof, width, axis="x", bevel=0.0050, segs=3), mat)
+    z_max = max(z for (z, _) in prof)
+    y_lo = min(y for (_, y) in prof)
+    y_hi = max(y for (_, y) in prof)
+    yc = (y_lo + y_hi) * 0.5
+    p.add(box((0.0, yc, z_max + pad_len * 0.5), (width + 0.003, y_hi - y_lo + 0.004 + pad_extra,
+                                                 pad_len), bevel=0.0042, segs=2), pad_mat)
+    if pad_extra > 0.0:
+        p.add(box((0.0, yc, z_max + 0.0005), (width + 0.001, y_hi - y_lo + 0.002,
+                                              0.006), bevel=0.0018, segs=1), plate_mat)
+    if cheek:
+        (cx, cy, cz), (sx, sy, sz) = cheek
+        p.add(box((cx, cy, cz), (sx, sy, sz), bevel=0.0040, segs=2), cheek_mat or mat)
+        if posts:
+            for dz in (-sz * 0.27, sz * 0.27):
+                p.add(cyl((0.0, cy - sy * 0.5 - 0.003, cz + dz), 0.0048, 0.016, axis="y",
+                          segs=10, bevel=0.0008), "steel_dark")
+        p.add(box((cx, cy + sy * 0.5 + 0.0012, cz + sz * 0.02), (sx * 0.82, 0.0045,
+                                                                  sz * 0.84), bevel=0.0016,
+                  segs=1), "rubber")
+        p.add(cyl((sx * 0.5 + 0.0030, cy - 0.002, cz + sz * 0.30), 0.0074, 0.007,
+                  axis="x", segs=12, bevel=0.0010), "steel_dark")
+    return p
+
+
+def _m40_stocks_v2():
+    prof = [(0.200, 0.010), (0.200, -0.040), (0.245, -0.044), (0.320, -0.050),
+            (0.362, -0.070), (0.414, -0.074), (0.414, 0.026), (0.386, 0.032),
+            (0.340, 0.034), (0.286, 0.030), (0.232, 0.016)]
+    out = {}
+    # 标准 OD 绿托
+    p = _rifle_stock("standard", prof, 0.048, "od_green",
+                     cheek=((0.0, 0.049, 0.314), (0.038, 0.020, 0.130)), cheek_mat="od_green")
+    p.add(box((0.0, -0.020, 0.391), (0.029, 0.012, 0.034), bevel=0.0022, segs=1), "steel_dark")
+    _ak_sling_loop(p, 0.0, -0.068, 0.370, axis="x", r=0.0068)
+    out["standard"] = p
+    # 轻量型：窄托身、薄贴腮
+    p = _rifle_stock("light", prof, 0.041, "od_green",
+                     cheek=((0.0, 0.0465, 0.318), (0.031, 0.016, 0.112)), cheek_mat="od_green")
+    out["light"] = p
+    # 重型：宽托身、加厚托垫
+    p = _rifle_stock("heavy", prof, 0.054, "od_green",
+                     cheek=((0.0, 0.052, 0.310), (0.043, 0.024, 0.140)), cheek_mat="od_green",
+                     pad_extra=0.004, pad_len=0.022)
+    _ak_sling_loop(p, 0.0, -0.068, 0.370, axis="x", r=0.0068)
+    out["heavy"] = p
+    # 碳纤维型
+    p = _rifle_stock("stock_carbon", prof, 0.045, "carbon",
+                     cheek=((0.0, 0.048, 0.314), (0.035, 0.019, 0.126)), cheek_mat="carbon")
+    out["stock_carbon"] = p
+    # 精确射手：聚合物托 + 长行程可调贴腮 + 减重垫块
+    p = _rifle_stock("stock_precision", prof, 0.048, "polymer",
+                     cheek=((0.0, 0.053, 0.318), (0.038, 0.026, 0.140)), cheek_mat="polymer",
+                     pad_extra=0.004, pad_len=0.022)
+    p.add(box((0.0, 0.034, 0.318), (0.026, 0.008, 0.094), bevel=0.0018, segs=1), "steel_dark")
+    _ak_sling_loop(p, 0.0, -0.068, 0.370, axis="x", r=0.0068)
+    out["stock_precision"] = p
+    # 狙击型：高位贴腮 + 两段式单脚架
+    p = _rifle_stock("stock_sniper", prof, 0.052, "polymer",
+                     cheek=((0.0, 0.0545, 0.320), (0.043, 0.030, 0.146)), cheek_mat="polymer",
+                     pad_extra=0.006, pad_len=0.024)
+    p.add(box((0.0, 0.036, 0.320), (0.028, 0.010, 0.096), bevel=0.0020, segs=1), "steel_dark")
+    p.add(box((0.0, -0.053, 0.330), (0.028, 0.016, 0.034), bevel=0.0022, segs=1), "steel_dark")
+    p.add(cyl((0.0, -0.084, 0.330), 0.0070, 0.052, axis="y", segs=12, bevel=0.0008), "steel_dark")
+    p.add(cyl((0.0, -0.113, 0.330), 0.0042, 0.032, axis="y", segs=10, bevel=0.0006), "steel")
+    p.add(cyl((0.0, -0.132, 0.330), 0.0105, 0.008, axis="y", segs=14, bevel=0.0012), "rubber")
+    out["stock_sniper"] = p
+    return out
+
+
+def build_m40a5_v2():
+    BY = 0.016
+    RAIL_Y = 0.046
+    MUZZLE_Z = -0.710
+    parts = []
+    anchors = []
+    base = Part("Base")
+
+    # ---- McMillan 风格 OD 绿一体护木/托座（侧面轮廓拉出后倒圆角）
+    core_prof = [(-0.396, 0.010), (-0.396, -0.026), (-0.376, -0.042), (-0.330, -0.046),
+                 (-0.170, -0.046), (-0.128, -0.030), (-0.060, -0.029), (0.060, -0.034),
+                 (0.190, -0.036), (0.214, -0.030), (0.214, 0.006), (0.130, 0.006),
+                 (0.070, 0.004), (-0.080, 0.008), (-0.115, 0.016), (-0.360, 0.018),
+                 (-0.388, 0.014)]
+    base.add(prism(core_prof, 0.050, axis="x", bevel=0.0050, segs=3), "od_green")
+    # 护木侧面橡胶防滑嵌板（随托身曲面略外凸 0.6mm）
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0251, -0.013, -0.255), (0.0022, 0.032, 0.170), bevel=0.0010,
+                     segs=1), "rubber")
+        for yy in (-0.022, -0.013, -0.004):
+            base.add(box((s * 0.0264, yy, -0.255), (0.0014, 0.0032, 0.156), bevel=0.0005,
+                         segs=1), "rubber")
+        for qz in (-0.205, -0.305):
+            base.add(tube((s * 0.0253, -0.013, qz), 0.0078, 0.0048, 0.0035, axis="x",
+                          segs=14, bevel=0.0008), "steel_dark")
+        for sz in (-0.140, 0.030, 0.180):
+            _ak_screw(base, (s * 0.0254, -0.025, sz), r=0.0028, h=0.0024, mat="steel_dark")
+    # 护木底部附件轨：底座条 + 13 个等距齿（倒装在护木底）
+    base.add(box((0.0, -0.0465, -0.264), (0.026, 0.008, 0.150), bevel=0.0012, segs=1), "steel_dark")
+    tz = -0.330
+    while tz <= -0.198:
+        base.add(box((0.0, -0.0535, tz), (0.022, 0.0062, 0.0054), bevel=0.0008, segs=1), "steel_dark")
+        tz += 0.0105
+    # 前背带钉座 + 环
+    base.add(box((0.0, -0.040, -0.379), (0.014, 0.010, 0.016), bevel=0.0018, segs=1), "steel_dark")
+    _ak_sling_loop(base, 0.0, -0.048, -0.379, axis="x", r=0.0068)
+
+    # ---- 圆柱形 Remington 700 风格机匣（车削体 + 右侧真开抛壳窗）
+    act = Part("action")
+    act_prof = [(0.176, 0.0170), (0.173, 0.0205), (0.150, 0.0225), (0.020, 0.0225),
+                (-0.100, 0.0225), (-0.108, 0.0205)]
+    act.add(lathe(act_prof, segs=24, axis="z", origin=(0.0, BY)), "steel")
+    acut = Part("cut")
+    acut.add(box((0.026, 0.0200, 0.022), (0.014, 0.0135, 0.058), bevel=0.0012, segs=1), "port")
+    act.cut(acut, min_vol=0.75)
+    base.merge(act)
+    # 抛壳窗内：暗色衬板 + 枪机圆柱段 + 抽壳钩
+    base.add(box((0.0194, 0.0200, 0.022), (0.0030, 0.0112, 0.050), bevel=0.0006, segs=1), "port")
+    base.add(box((0.0208, 0.0192, 0.022), (0.0028, 0.0076, 0.044), bevel=0.0008, segs=1), "steel_dark")
+    base.add(box((0.0224, 0.0222, 0.041), (0.0014, 0.0032, 0.008), bevel=0.0004, segs=1), "steel")
+    base.add(cyl((0.016, 0.016, 0.022), 0.0060, 0.046, axis="z", segs=12, bevel=0.0008), "steel_dark")
+    # 枪机拉柄：根部座圈 + 下斜柄杆 + 车削大球头
+    base.add(cyl((0.0240, 0.0125, 0.072), 0.0070, 0.010, axis="x", segs=12, bevel=0.0010), "steel_dark")
+    base.add(cyl((0.0360, 0.0095, 0.072), 0.0052, 0.030, axis="x", segs=10, bevel=0.0008), "steel")
+    base.add(lathe([(0.043, 0.0010), (0.045, 0.0052), (0.048, 0.0086), (0.053, 0.0100),
+                    (0.058, 0.0090), (0.062, 0.0058), (0.064, 0.0010), (0.0645, 0.0)],
+                   segs=16, axis="x", origin=(0.0045, 0.072)), "steel")
+    # 枪机尾罩 + 上膛指示销
+    base.add(lathe([(0.174, 0.0130), (0.184, 0.0130), (0.189, 0.0105), (0.193, 0.0060),
+                    (0.196, 0.0036)], segs=16, axis="z", origin=(0.0, BY)), "steel_dark")
+    base.add(cyl((0.0, BY, 0.1965), 0.0032, 0.0045, axis="z", segs=10, bevel=0.0006), "brass")
+    # 机匣下方后坐力凸榫 / 弹匣口
+    base.add(box((0.0, -0.008, -0.128), (0.032, 0.024, 0.018), bevel=0.0022, segs=1), "steel_dark")
+
+    # ---- 顶部 24 槽导轨：先用镜座桥台填平机匣圆柱顶与导轨底之间
+    base.add(box((0.0, 0.0395, 0.025), (0.024, 0.0055, 0.265), bevel=0.0015, segs=1), "steel_dark")
+    _ak_rail(base, 0.158, -0.108, RAIL_Y)
+
+    # ---- 重枪管 + 枪管螺母 + 台阶环
+    base.add(lathe([(-0.090, 0.0205), (-0.142, 0.0205), (-0.150, 0.0145),
+                    (-0.480, 0.0130), (-0.490, 0.0124), (MUZZLE_Z + 0.002, 0.0112),
+                    (MUZZLE_Z + 0.002, 0.0056), (MUZZLE_Z - 0.030, 0.0056)],
+                   segs=22, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    base.add(cyl((0.0, BY, -0.122), 0.0225, 0.024, axis="z", segs=22, bevel=0.0020), "steel_dark")
+    base.add(cyl((0.0, BY, -0.483), 0.0150, 0.010, axis="z", segs=20, bevel=0.0012), "steel_dark")
+
+    # ---- 扳机组 / 弹匣底盖 / 握把
+    base.add(box((0.0, -0.034, 0.050), (0.040, 0.008, 0.120), bevel=0.0018, segs=1), "steel_dark")
+    for zz in (0.004, 0.096):
+        _ak_screw(base, (0.0, -0.0383, zz), r=0.0030, h=0.0022, axis="y", mat="steel")
+    _ak_trigger_guard(base, 0.032, 0.104, -0.034, -0.076)
+    _ak_pistol_grip(base, (0.0, -0.092, 0.134), (0.036, 0.104, 0.050), 16.0, reach=0.030,
+                    grooves=3, mat="od_green", cap_mat="rubber")
+
+    # ---- Harris 两脚架：挂座咬进护木底部
+    _deployed_bipod(base, -0.372, BY, x_foot=0.052, y_foot=-0.150, mat="steel",
+                    collar_r=0.017, collar_len=0.022, yoke_drop=0.038, mount_y=-0.042)
+
+    # ---- 枪口装置
+    mzs = _ak_muzzles(MUZZLE_Z, BY, barrel_r=0.0112, none_style="thread")
+    _release(mzs["none"][0])
+    m_p, m_tip = _tactical_brake("none", MUZZLE_Z, BY, r=0.0138, length=0.035)
+    mzs["none"] = (m_p, m_tip)
+    for p, tip in mzs.values():
+        parts.append(p)
+        anchors.append(Anchor("MuzzleTip_" + p.name[len("Muzzle_"):], (0.0, BY, tip)))
+
+    for key, p in _m40_stocks_v2().items():
+        parts.append(p)
+    for key, p in _ak_grips(-0.262, -0.0455).items():
+        parts.append(p)
+
+    # ---- 弹匣五变体
+    mt = (0.0, -0.039, 0.048)
+    m = Part("Mag_standard")
+    _ak_mag_curve(m, mt, (0.038, 0.080, 0.072), 3.0, curve=0.0, mat="steel", plate_mat="steel_dark",
+                  ribs=2, rib_mat="steel_dark", sections=6)
+    parts.append(m)
+    m = Part("Mag_quick")
+    _ak_mag_curve(m, mt, (0.036, 0.086, 0.066), 3.0, curve=0.0, mat="polymer", plate_mat="accent",
+                  ribs=3, rib_mat="polymer", sections=6)
+    parts.append(m)
+    m = Part("Mag_extended")
+    _ak_mag_curve(m, mt, (0.038, 0.106, 0.072), 3.0, curve=2.0, mat="steel", plate_mat="steel_dark",
+                  ribs=3, rib_mat="steel_dark", sections=8)
+    parts.append(m)
+    m = Part("Mag_drum_45")
+    _ak_mag_curve(m, mt, (0.054, 0.098, 0.072), 3.0, curve=0.0, mat="polymer", plate_mat="accent",
+                  ribs=4, rib_mat="polymer", sections=7)
+    parts.append(m)
+    m = Part("Mag_drum_60")
+    _ak_mag_curve(m, mt, (0.062, 0.118, 0.072), 3.0, curve=0.0, mat="polymer", plate_mat="accent",
+                  ribs=5, rib_mat="polymer", sections=8)
+    parts.append(m)
+
+    parts.append(base)
+    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, m_tip)))
+    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.09, 0.10)))
+    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.04, -0.34)))
+    anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
+    return parts, anchors
+
+
+BUILDERS["m40a5"] = build_m40a5_v2
+
+
+# ================================================================ M24 / AW50（重制：大方盒机匣 + 拇指孔聚合物托）
+def _aw50_muzzle(name, z0, y):
+    """AW50 风格方形大制退器：后接箍 + 三排侧开槽 + 两道顶开槽 + 前口冠环。"""
+    p = Part("Muzzle_" + name)
+    body = Part("body")
+    body.add(box((0.0, y, z0 - 0.027), (0.046, 0.046, 0.036), bevel=0.0040, segs=2), "steel_dark")
+    cut = Part("cut")
+    for dz in (-0.007, -0.016, -0.025):
+        cut.add(box((0.0, y, z0 - 0.027 + dz), (0.080, 0.0070, 0.0056), bevel=0.0007, segs=1), "port")
+    for dz in (-0.0035, -0.0145, -0.0255):
+        cut.add(box((0.0, y, z0 - 0.027 + dz), (0.0100, 0.080, 0.0060), bevel=0.0007, segs=1), "port")
+    body.cut(cut, min_vol=0.30)
+    p.merge(body)
+    p.add(box((0.0, y, z0 - 0.005), (0.044, 0.044, 0.014), bevel=0.0035, segs=2), "steel")
+    p.add(tube((0.0, y, z0 - 0.048), 0.0180, 0.0092, 0.009, axis="z", segs=20, bevel=0.0012), "steel")
+    return p, z0 - 0.052
+
+
+def _m24_stocks_v2():
+    prof = [(0.118, 0.030), (0.118, -0.082), (0.135, -0.090), (0.160, -0.092),
+            (0.220, -0.088), (0.300, -0.088), (0.360, -0.090), (0.414, -0.090),
+            (0.426, -0.080), (0.426, 0.030), (0.400, 0.038), (0.330, 0.040),
+            (0.250, 0.036), (0.180, 0.034)]
+    hole = [(0.198, 0.012), (0.212, 0.022), (0.330, 0.024), (0.382, 0.022),
+            (0.390, 0.010), (0.390, -0.042), (0.376, -0.056), (0.330, -0.058),
+            (0.268, -0.052), (0.222, -0.032), (0.198, -0.010)]
+    out = {}
+    # 标准：黑色聚合物骨架托 + 橡胶贴腮 + 后托钩
+    p = _skel_stock("standard", prof, hole, 0.050, "polymer",
+                    cheek=((0.0, 0.052, 0.322), (0.044, 0.024, 0.126)), cheek_mat="polymer",
+                    pad_mat="rubber", pad_extra=0.004)
+    p.add(box((0.0, 0.0665, 0.322), (0.034, 0.0050, 0.104), bevel=0.0016, segs=1), "rubber")
+    p.add(box((0.0, -0.094, 0.402), (0.032, 0.018, 0.036), bevel=0.0028, segs=1), "steel_dark")
+    _ak_sling_loop(p, 0.0, -0.070, 0.372, axis="x", r=0.0068)
+    out["standard"] = p
+    # 轻量型
+    p = _skel_stock("light", prof, hole, 0.043, "polymer",
+                    cheek=((0.0, 0.049, 0.324), (0.036, 0.020, 0.108)), cheek_mat="polymer",
+                    pad_mat="rubber")
+    out["light"] = p
+    # 重型 OD 绿：加宽托身 + 加长贴腮 + 加厚托垫
+    p = _skel_stock("heavy", prof, hole, 0.056, "od_green",
+                    cheek=((0.0, 0.054, 0.318), (0.048, 0.026, 0.138)), cheek_mat="od_green",
+                    pad_mat="rubber", pad_extra=0.008)
+    p.add(box((0.0, 0.069, 0.318), (0.038, 0.0050, 0.114), bevel=0.0016, segs=1), "rubber")
+    p.add(box((0.0, -0.094, 0.402), (0.036, 0.018, 0.036), bevel=0.0028, segs=1), "steel_dark")
+    out["heavy"] = p
+    # 碳纤维型
+    p = _skel_stock("stock_carbon", prof, hole, 0.047, "carbon",
+                    cheek=((0.0, 0.051, 0.322), (0.041, 0.022, 0.122)), cheek_mat="carbon",
+                    pad_mat="rubber")
+    p.add(box((0.0, 0.0640, 0.322), (0.030, 0.0046, 0.100), bevel=0.0014, segs=1), "rubber")
+    out["stock_carbon"] = p
+    # 精确型：加高贴腮 + 锁紧轮 + 后托钩
+    p = _skel_stock("stock_precision", prof, hole, 0.050, "polymer",
+                    cheek=((0.0, 0.056, 0.322), (0.044, 0.030, 0.132)), cheek_mat="polymer",
+                    pad_mat="rubber", pad_extra=0.006)
+    p.add(box((0.0, 0.0725, 0.322), (0.034, 0.0050, 0.108), bevel=0.0016, segs=1), "rubber")
+    p.add(box((0.0, 0.044, 0.366), (0.024, 0.024, 0.012), bevel=0.0018, segs=1), "steel_dark")
+    p.add(cyl((0.0268, 0.054, 0.366), 0.0078, 0.008, axis="x", segs=12, bevel=0.0010), "steel")
+    p.add(box((0.0, -0.094, 0.402), (0.032, 0.018, 0.036), bevel=0.0028, segs=1), "steel_dark")
+    _ak_sling_loop(p, 0.0, -0.070, 0.372, axis="x", r=0.0068)
+    out["stock_precision"] = p
+    # 狙击型：OD 绿重型托 + 橡胶腮垫 + 下挂两段式单脚架
+    p = _skel_stock("stock_sniper", prof, hole, 0.056, "od_green",
+                    cheek=((0.0, 0.057, 0.320), (0.050, 0.032, 0.140)), cheek_mat="od_green",
+                    pad_mat="rubber", pad_extra=0.010)
+    p.add(box((0.0, 0.0745, 0.320), (0.040, 0.0055, 0.116), bevel=0.0016, segs=1), "rubber")
+    p.add(box((0.0, 0.045, 0.366), (0.026, 0.026, 0.012), bevel=0.0018, segs=1), "steel_dark")
+    p.add(cyl((0.0300, 0.056, 0.366), 0.0080, 0.008, axis="x", segs=12, bevel=0.0010), "steel")
+    p.add(box((0.0, -0.092, 0.332), (0.030, 0.016, 0.036), bevel=0.0022, segs=1), "steel_dark")
+    p.add(cyl((0.0, -0.124, 0.332), 0.0072, 0.056, axis="y", segs=12, bevel=0.0008), "steel_dark")
+    p.add(cyl((0.0, -0.154, 0.332), 0.0044, 0.034, axis="y", segs=10, bevel=0.0006), "steel")
+    p.add(cyl((0.0, -0.174, 0.332), 0.0108, 0.008, axis="y", segs=14, bevel=0.0012), "rubber")
+    out["stock_sniper"] = p
+    return out
+
+
+def build_m24_v2():
+    BY = 0.016
+    RAIL_Y = 0.058
+    MUZZLE_Z = -0.710
+    parts = []
+    anchors = []
+    base = Part("Base")
+
+    # ---- AW50 大方盒机匣（侧面轮廓拉出 + 倒圆），右侧开大抛壳窗
+    recv_prof = [(-0.245, 0.038), (-0.232, 0.048), (0.100, 0.048), (0.124, 0.040),
+                 (0.124, -0.014), (0.108, -0.026), (-0.228, -0.026), (-0.245, -0.012)]
+    rv = Part("recv")
+    rv.add(prism(recv_prof, 0.068, axis="x", bevel=0.0038, segs=2), "steel")
+    cut = Part("cut")
+    cut.add(box((0.034, 0.025, -0.022), (0.017, 0.020, 0.110), bevel=0.0015, segs=1), "port")
+    rv.cut(cut, min_vol=0.70)
+    base.merge(rv)
+    # 抛壳窗内：深色衬板 + 粗枪机 + 抽壳钩
+    base.add(box((0.0187, 0.0250, -0.022), (0.0030, 0.0185, 0.104), bevel=0.0007, segs=1), "port")
+    base.add(box((0.0208, 0.0242, -0.022), (0.0064, 0.0130, 0.094), bevel=0.0012, segs=1), "steel_dark")
+    base.add(box((0.0244, 0.0292, -0.040), (0.0016, 0.0040, 0.016), bevel=0.0004, segs=1), "steel")
+    base.add(cyl((0.012, 0.020, -0.022), 0.0110, 0.086, axis="z", segs=14, bevel=0.0010), "steel_dark")
+
+    # ---- 机匣两侧装甲镶板（避开抛壳窗，上下两条压条 + 前后端板）与螺钉
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0342, -0.006, -0.158), (0.0040, 0.046, 0.146), bevel=0.0018, segs=1), "steel_dark")
+        base.add(box((s * 0.0342, -0.006, 0.102), (0.0040, 0.046, 0.034), bevel=0.0018, segs=1), "steel_dark")
+        base.add(box((s * 0.0342, 0.0410, -0.020), (0.0040, 0.0090, 0.172), bevel=0.0015, segs=1), "steel_dark")
+        base.add(box((s * 0.0342, -0.0205, -0.020), (0.0040, 0.0090, 0.172), bevel=0.0015, segs=1), "steel_dark")
+        for yy, zz in ((0.033, -0.222), (0.033, -0.160), (0.033, -0.100), (-0.018, -0.222),
+                       (-0.018, -0.160), (-0.018, -0.100), (0.033, 0.103), (-0.018, 0.103)):
+            _ak_screw(base, (s * 0.0366, yy, zz), r=0.0032, h=0.0024, mat="steel")
+    # 机匣左侧铭牌/减重槽
+    base.add(box((-0.0364, 0.006, -0.158), (0.0014, 0.022, 0.086), bevel=0.0006, segs=1), "steel")
+    _ak_screw(base, (-0.0374, 0.006, -0.190), r=0.0022, h=0.0014, mat="steel_dark")
+    _ak_screw(base, (-0.0374, 0.006, -0.126), r=0.0022, h=0.0014, mat="steel_dark")
+
+    # ---- 顶盖 + 24 槽导轨
+    base.add(box((0.0, 0.0505, -0.060), (0.056, 0.010, 0.350), bevel=0.0028, segs=2), "steel_dark")
+    _ak_rail(base, 0.090, -0.232, RAIL_Y)
+    for s in (-1.0, 1.0):
+        for zz in (-0.220, -0.070, 0.075):
+            _ak_screw(base, (s * 0.0265, 0.0505, zz), r=0.0026, h=0.0018, mat="steel")
+    # 后部保险/待击指示
+    base.add(box((0.0, 0.028, 0.126), (0.024, 0.020, 0.014), bevel=0.0020, segs=1), "steel_dark")
+    base.add(cyl((0.008, 0.020, 0.133), 0.0062, 0.008, axis="z", segs=12, bevel=0.0008), "steel")
+
+    # ---- 下机匣 + 弹匣井 + 扳机组 + 握把
+    base.add(box((0.0, -0.030, 0.035), (0.052, 0.022, 0.250), bevel=0.0028, segs=2), "steel_dark")
+    base.add(box((0.0, -0.037, 0.012), (0.048, 0.030, 0.088), bevel=0.0028, segs=2), "steel_dark")
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0265, -0.036, 0.012), (0.0040, 0.036, 0.072), bevel=0.0015, segs=1), "polymer")
+        _ak_screw(base, (s * 0.0290, -0.024, 0.012), r=0.0028, h=0.0022, mat="steel")
+    base.add(box((0.0, -0.0535, 0.012), (0.042, 0.005, 0.076), bevel=0.0014, segs=1), "steel")
+    _ak_trigger_guard(base, 0.012, 0.092, -0.040, -0.086)
+    _ak_pistol_grip(base, (0.0, -0.094, 0.112), (0.040, 0.104, 0.052), 14.0, reach=0.022,
+                    grooves=3, mat="polymer", cap_mat="rubber")
+
+    # ---- 重型枪管 + 枪管箍
+    barrel = [(0.010, 0.0300), (-0.090, 0.0300), (-0.120, 0.0260), (-0.245, 0.0250),
+              (-0.260, 0.0190), (-0.520, 0.0170), (-0.560, 0.0162), (-0.690, 0.0142),
+              (-0.702, 0.0130), (MUZZLE_Z - 0.012, 0.0130), (MUZZLE_Z - 0.012, 0.0082),
+              (MUZZLE_Z - 0.040, 0.0082)]
+    base.add(lathe(barrel, segs=24, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    base.add(lathe([(-0.228, 0.0280), (-0.228, 0.0330), (-0.252, 0.0330), (-0.264, 0.0288),
+                    (-0.264, 0.0280)], segs=22, axis="z", origin=(0.0, BY), closed=True), "steel_dark")
+    for s in (-1.0, 1.0):
+        _ak_screw(base, (s * 0.0328, 0.016, -0.244), r=0.0032, h=0.0026, mat="steel")
+    # 枪管台阶环 + 隔热罩小箍
+    base.add(cyl((0.0, BY, -0.560), 0.0190, 0.012, axis="z", segs=20, bevel=0.0014), "steel_dark")
+    base.add(cyl((0.0, BY, -0.690), 0.0162, 0.010, axis="z", segs=20, bevel=0.0012), "steel_dark")
+
+    # ---- 两脚架：套在枪管前部
+    _deployed_bipod(base, -0.405, BY, x_foot=0.064, y_foot=-0.148, mat="steel_dark",
+                    collar_r=0.0225, collar_len=0.028, yoke_drop=0.044)
+
+    # ---- 枪口装置：AW50 方制退器做 none，其余复用 AK 高效变体
+    mzs = _ak_muzzles(MUZZLE_Z, BY, barrel_r=0.0130, none_style="thread")
+    _release(mzs["none"][0])
+    # AW50 方制退器：尾箍咬住枪管，前端 tip=-0.755 与原 Anchor_Muzzle 对齐
+    m_p, m_tip = _aw50_muzzle("none", MUZZLE_Z + 0.007, BY)
+    mzs["none"] = (m_p, m_tip)
+    for p, tip in mzs.values():
+        parts.append(p)
+        anchors.append(Anchor("MuzzleTip_" + p.name[len("Muzzle_"):], (0.0, BY, tip)))
+
+    for key, p in _m24_stocks_v2().items():
+        parts.append(p)
+
+    # ---- 两变体弹匣（无前握把变体）
+    mt = (0.0, -0.0425, 0.012)
+    m = Part("Mag_standard")
+    _ak_mag_curve(m, mt, (0.044, 0.105, 0.078), 4.0, curve=0.0, mat="steel", plate_mat="steel_dark",
+                  ribs=2, rib_mat="steel_dark", sections=7)
+    parts.append(m)
+    m = Part("Mag_quick")
+    _ak_mag_curve(m, mt, (0.042, 0.112, 0.072), 4.0, curve=0.0, mat="polymer", plate_mat="accent",
+                  ribs=3, rib_mat="polymer", sections=7)
+    parts.append(m)
+
+    parts.append(base)
+    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, m_tip)))
+    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.09, 0.10)))
+    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.04, -0.34)))
+    anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
+    return parts, anchors
+
+
+BUILDERS["m24"] = build_m24_v2
+
+
+# ================================================================ M249 SAW（重制：阶梯受弹机匣 + 真空槽散热罩 + 弹链箱）
+def _m249_stocks_v2():
+    prof = [(0.192, 0.036), (0.192, -0.030), (0.208, -0.050), (0.246, -0.056),
+            (0.320, -0.054), (0.378, -0.052), (0.398, -0.046), (0.398, 0.036),
+            (0.376, 0.050), (0.330, 0.056), (0.260, 0.054), (0.205, 0.044)]
+    hole = [(0.236, 0.020), (0.252, 0.034), (0.335, 0.036), (0.368, 0.032),
+            (0.376, 0.020), (0.376, -0.024), (0.360, -0.036), (0.335, -0.038),
+            (0.270, -0.034), (0.244, -0.012), (0.236, 0.004)]
+    out = {}
+    # 标准：黑色聚合物骨架托 + 橡胶贴腮/托垫 + 后托钩
+    p = _skel_stock("standard", prof, hole, 0.056, "polymer",
+                    cheek=((0.0, 0.060, 0.312), (0.048, 0.014, 0.102)), cheek_mat="polymer",
+                    pad_mat="rubber", pad_extra=0.004)
+    p.add(box((0.0, 0.0685, 0.312), (0.034, 0.0036, 0.084), bevel=0.0012, segs=1), "rubber")
+    p.add(box((0.0, -0.058, 0.380), (0.030, 0.014, 0.036), bevel=0.0024, segs=1), "steel_dark")
+    _ak_sling_loop(p, 0.0, -0.054, 0.384, axis="x", r=0.0068)
+    out["standard"] = p
+    # 轻量：窄托身 + 低贴腮
+    p = _skel_stock("light", prof, hole, 0.046, "polymer",
+                    cheek=((0.0, 0.0575, 0.318), (0.036, 0.010, 0.088)), cheek_mat="polymer",
+                    pad_mat="rubber")
+    out["light"] = p
+    # 碳纤：碳纤托身与贴腮 + 橡胶托垫
+    p = _skel_stock("stock_carbon", prof, hole, 0.050, "carbon",
+                    cheek=((0.0, 0.0595, 0.314), (0.042, 0.014, 0.100)), cheek_mat="carbon",
+                    pad_mat="rubber")
+    p.add(box((0.0, 0.068, 0.314), (0.030, 0.0034, 0.080), bevel=0.0012, segs=1), "rubber")
+    out["stock_carbon"] = p
+    # 重型：OD 绿加宽托身 + 加高贴腮 + 托钩/背带环
+    p = _skel_stock("heavy", prof, hole, 0.062, "od_green",
+                    cheek=((0.0, 0.063, 0.312), (0.054, 0.018, 0.110)), cheek_mat="od_green",
+                    pad_mat="rubber", pad_extra=0.008)
+    p.add(box((0.0, 0.0735, 0.312), (0.038, 0.0040, 0.092), bevel=0.0014, segs=1), "rubber")
+    p.add(box((0.0, -0.058, 0.380), (0.034, 0.014, 0.036), bevel=0.0024, segs=1), "steel_dark")
+    _ak_sling_loop(p, 0.0, -0.054, 0.384, axis="x", r=0.0068)
+    out["heavy"] = p
+    # 精确型：聚合物托 + 加高贴腮 + 锁紧轮 + 后托钩
+    p = _skel_stock("stock_precision", prof, hole, 0.058, "polymer",
+                    cheek=((0.0, 0.064, 0.310), (0.050, 0.020, 0.112)), cheek_mat="polymer",
+                    pad_mat="rubber", pad_extra=0.006)
+    p.add(box((0.0, 0.0755, 0.310), (0.036, 0.0042, 0.094), bevel=0.0014, segs=1), "rubber")
+    p.add(box((0.0, 0.053, 0.354), (0.026, 0.022, 0.012), bevel=0.0018, segs=1), "steel_dark")
+    p.add(cyl((0.0320, 0.062, 0.354), 0.0078, 0.008, axis="x", segs=12, bevel=0.0010), "steel")
+    p.add(box((0.0, -0.058, 0.380), (0.032, 0.014, 0.036), bevel=0.0024, segs=1), "steel_dark")
+    _ak_sling_loop(p, 0.0, -0.054, 0.384, axis="x", r=0.0068)
+    out["stock_precision"] = p
+    # 狙击型：OD 绿重型托 + 橡胶腮垫 + 下挂两段式单脚架
+    p = _skel_stock("stock_sniper", prof, hole, 0.062, "od_green",
+                    cheek=((0.0, 0.067, 0.310), (0.054, 0.026, 0.116)), cheek_mat="od_green",
+                    pad_mat="rubber", pad_extra=0.010)
+    p.add(box((0.0, 0.0815, 0.310), (0.040, 0.0050, 0.098), bevel=0.0014, segs=1), "rubber")
+    p.add(box((0.0, 0.054, 0.354), (0.028, 0.024, 0.012), bevel=0.0018, segs=1), "steel_dark")
+    p.add(cyl((0.0336, 0.063, 0.354), 0.0080, 0.008, axis="x", segs=12, bevel=0.0010), "steel")
+    p.add(box((0.0, -0.058, 0.336), (0.028, 0.016, 0.034), bevel=0.0022, segs=1), "steel_dark")
+    p.add(cyl((0.0, -0.090, 0.336), 0.0068, 0.052, axis="y", segs=12, bevel=0.0008), "steel_dark")
+    p.add(cyl((0.0, -0.118, 0.336), 0.0042, 0.030, axis="y", segs=10, bevel=0.0006), "steel")
+    p.add(cyl((0.0, -0.135, 0.336), 0.0105, 0.008, axis="y", segs=14, bevel=0.0012), "rubber")
+    out["stock_sniper"] = p
+    return out
+
+
+def _m249_box(name, center, size, mat="polymer", lid_mat="steel_dark", ribs=2):
+    """弹链箱 v2：倒角箱体 + 加厚底 skid + 顶盖/供弹颈 + 侧面加强板/锁扣 + 前端拉板。"""
+    p = Part("Mag_" + name)
+    x, y, z = center
+    w, h, d = size
+    p.add(box((x, y, z), (w, h, d), bevel=0.0055, segs=2), mat)
+    p.add(box((x, y - h * 0.5 + 0.004, z), (w + 0.004, 0.012, d + 0.004),
+              bevel=0.0024, segs=1), lid_mat)
+    top = y + h * 0.5
+    p.add(box((x, top + 0.001, z), (w * 0.95, 0.012, d * 0.95), bevel=0.0030, segs=1), lid_mat)
+    p.add(box((x - 0.005, top + 0.007, z + 0.006), (0.046, 0.010, 0.052),
+              bevel=0.0022, segs=1), "steel_dark")
+    for s in (-1.0, 1.0):
+        # 侧护板：外框 + 内部纵筋
+        px = x + s * (w * 0.5 + 0.0010)
+        p.add(box((px, y - 0.004, z), (0.0034, h * 0.66, d * 0.78), bevel=0.0018, segs=1),
+              lid_mat)
+        for i in range(ribs):
+            zz = z + (i - (ribs - 1) * 0.5) * (d * 0.62 / max(1, ribs))
+            p.add(box((x + s * (w * 0.5 + 0.0028), y - 0.004, zz),
+                      (0.0028, h * 0.50, 0.017), bevel=0.0010, segs=1), mat)
+        # 上部压扣 + 下部铆钉
+        p.add(box((x + s * (w * 0.5 + 0.0016), y + h * 0.30, z + 0.004),
+                  (0.0044, 0.022, 0.032), bevel=0.0014, segs=1), "steel")
+        _ak_screw(p, (x + s * (w * 0.5 + 0.0024), y - h * 0.30, z + 0.004), axis="x",
+                  r=0.0032, h=0.0022, mat="steel")
+    # 前端拉手/铭牌
+    p.add(box((x, y + h * 0.06, z - d * 0.5 - 0.0014), (w * 0.42, 0.026, 0.0040),
+              bevel=0.0014, segs=1), "steel_dark")
+    p.add(box((x, y + h * 0.06, z - d * 0.5 - 0.0030), (w * 0.24, 0.012, 0.0030),
+              bevel=0.0010, segs=1), "accent")
+    return p
+
+
+def build_m249_v2():
+    BY = 0.016
+    RAIL_Y = 0.058
+    MUZZLE_Z = -0.680
+    parts = []
+    anchors = []
+    base = Part("Base")
+
+    # ---- 主承力机匣（阶梯轮廓）
+    recv_prof = [(0.205, 0.026), (0.198, 0.036), (-0.170, 0.036), (-0.195, 0.026),
+                 (-0.205, 0.012), (-0.205, -0.024), (-0.190, -0.034), (0.150, -0.034),
+                 (0.178, -0.026), (0.198, -0.010), (0.205, 0.008)]
+    rv = Part("recv")
+    rv.add(prism(recv_prof, 0.070, axis="x", bevel=0.0032, segs=2), "steel")
+    cut = Part("cut")
+    cut.add(box((0.035, 0.002, -0.030), (0.017, 0.022, 0.098), bevel=0.0014, segs=1), "port")
+    rv.cut(cut, min_vol=0.65)
+    base.merge(rv)
+    # 抛壳窗内：暗衬板 + 枪机框 + 抽壳钩 + 半露黄铜弹
+    base.add(box((0.0240, 0.002, -0.030), (0.0030, 0.0210, 0.094), bevel=0.0007, segs=1), "port")
+    base.add(box((0.0286, 0.001, -0.030), (0.0064, 0.0135, 0.084), bevel=0.0012, segs=1), "steel_dark")
+    base.add(box((0.0318, 0.0065, -0.050), (0.0018, 0.0042, 0.016), bevel=0.0004, segs=1), "steel")
+    base.add(cyl((0.0308, 0.001, 0.006), 0.0048, 0.026, axis="z", segs=10, bevel=0.0008), "brass")
+    # 右侧压筋与铆钉
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0358, -0.011, -0.025), (0.0034, 0.010, 0.220), bevel=0.0014, segs=1), "steel_dark")
+        base.add(box((s * 0.0358, 0.0295, -0.095), (0.0034, 0.0065, 0.090), bevel=0.0012, segs=1), "steel_dark")
+        for zz in (-0.180, -0.118, -0.070, 0.145, 0.178):
+            _ak_screw(base, (s * 0.0362, 0.024, zz), r=0.0030, h=0.0020, mat="steel")
+        for zz in (-0.122, 0.080, 0.155):
+            _ak_screw(base, (s * 0.0362, -0.026, zz), r=0.0032, h=0.0022, mat="steel")
+    # 前耳轴加强块（承枪管）
+    base.add(box((0.0, 0.003, -0.193), (0.066, 0.072, 0.036), bevel=0.0030, segs=2), "steel_dark")
+    for s in (-1.0, 1.0):
+        _ak_screw(base, (s * 0.0338, 0.022, -0.193), r=0.0040, h=0.0026, mat="steel")
+        _ak_screw(base, (s * 0.0338, -0.016, -0.193), r=0.0040, h=0.0026, mat="steel")
+    # 后托接口座
+    base.add(box((0.0, 0.002, 0.198), (0.052, 0.070, 0.030), bevel=0.0032, segs=2), "steel_dark")
+    base.add(cyl((0.0, 0.002, 0.208), 0.0052, 0.056, axis="x", segs=12, bevel=0.0008), "steel")
+
+    # ---- 受弹机盖：阶梯顶盖 + 前铰链 + 后锁扣 + 供弹托盘
+    cover = [(0.170, 0.030), (0.162, 0.047), (0.148, 0.052), (0.060, 0.052),
+             (0.046, 0.048), (-0.150, 0.048), (-0.188, 0.042), (-0.188, 0.028)]
+    base.add(prism(cover, 0.060, axis="x", bevel=0.0030, segs=2), "steel_dark")
+    # 顶盖纵向压筋
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0225, 0.0525, -0.052), (0.0070, 0.0040, 0.196), bevel=0.0014, segs=1), "steel")
+    base.add(cyl((0.0, 0.041, -0.186), 0.0055, 0.066, axis="x", segs=12, bevel=0.0008), "steel")
+    base.add(box((0.0, 0.047, 0.156), (0.030, 0.020, 0.032), bevel=0.0024, segs=1), "steel")
+    base.add(cyl((0.0, 0.034, 0.170), 0.0042, 0.050, axis="x", segs=10, bevel=0.0008), "steel_dark")
+    # 左侧受弹托盘 + 供弹口
+    base.add(box((-0.0336, 0.014, -0.030), (0.012, 0.042, 0.106), bevel=0.0024, segs=1), "steel_dark")
+    base.add(box((-0.0402, 0.016, -0.030), (0.0018, 0.016, 0.086), bevel=0.0006, segs=1), "port")
+    base.add(box((-0.0375, 0.025, -0.074), (0.0080, 0.010, 0.018), bevel=0.0016, segs=1), "steel")
+    # 左侧弹链：四发黄铜弹 + 暗色链节，从弹箱顶升到供弹口
+    for i in range(4):
+        yy = -0.056 + 0.0175 * i
+        zz = -0.088 + 0.0085 * i
+        base.add(cyl((-0.0470, yy, zz), 0.0044, 0.024, axis="x", segs=10, bevel=0.0007), "brass")
+        base.add(box((-0.0470, yy, zz + 0.0055), (0.0105, 0.0100, 0.0060), bevel=0.0008, segs=1), "steel_dark")
+    # ---- 顶部皮卡汀尼导轨
+    _ak_rail(base, 0.100, -0.128, RAIL_Y)
+
+    # ---- 提把：左侧纵向长杆 + 前后立柱 + 中段橡胶握套
+    base.add(cyl((-0.045, 0.058, 0.006), 0.0046, 0.190, axis="z", segs=12, bevel=0.0008), "steel_dark")
+    base.add(cyl((-0.045, 0.058, 0.000), 0.0070, 0.092, axis="z", segs=14, bevel=0.0014), "rubber")
+    for zz in (-0.080, 0.088):
+        base.add(box((-0.0405, 0.047, zz), (0.012, 0.024, 0.018), bevel=0.0022, segs=1), "steel_dark")
+        _ak_screw(base, (-0.0480, 0.054, zz), r=0.0034, h=0.0024, mat="steel")
+
+    # ---- 下机匣 + 扳机座 + 握把
+    base.add(box((0.0, -0.038, 0.035), (0.064, 0.030, 0.330), bevel=0.0032, segs=2), "steel_dark")
+    for s in (-1.0, 1.0):
+        for zz in (-0.100, 0.040, 0.170):
+            _ak_screw(base, (s * 0.0328, -0.038, zz), r=0.0032, h=0.0022, mat="steel")
+    base.add(box((0.0, -0.039, 0.100), (0.066, 0.034, 0.080), bevel=0.0036, segs=2), "polymer")
+    _ak_trigger_guard(base, 0.020, 0.086, -0.050, -0.088)
+    _ak_pistol_grip(base, (0.0, -0.098, 0.118), (0.040, 0.102, 0.052), 18.0, reach=0.018,
+                    grooves=3, mat="polymer", cap_mat="steel_dark")
+    # 弹箱耦合座
+    base.add(box((0.0, -0.062, -0.015), (0.058, 0.024, 0.076), bevel=0.0030, segs=2), "steel_dark")
+
+    # ---- 枪管 + 导气管 + 导气箍 + 准星
+    barrel = [(0.020, 0.0175), (-0.172, 0.0175), (-0.188, 0.0128), (-0.480, 0.0120),
+              (-0.496, 0.0142), (-0.680, 0.0120), (-0.680, 0.0060), (MUZZLE_Z - 0.010, 0.0060)]
+    base.add(lathe(barrel, segs=22, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    base.add(cyl((0.0, 0.0325, -0.340), 0.0056, 0.300, axis="z", segs=12, bevel=0.0008), "steel_dark")
+    _ak_gas_block(base, -0.508, BY, 0.0325, width=0.026, length=0.036, mat="steel")
+    base.add(box((0.0, 0.0400, -0.508), (0.016, 0.010, 0.018), bevel=0.0016, segs=1), "steel_dark")
+    _ak_fsight(base, -0.548, BY, 0.072, mat="steel_dark")
+    # 枪管箍环
+    base.add(cyl((0.0, BY, -0.484), 0.0170, 0.010, axis="z", segs=18, bevel=0.0012), "steel_dark")
+    base.add(cyl((0.0, BY, -0.650), 0.0140, 0.012, axis="z", segs=18, bevel=0.0012), "steel_dark")
+
+    # ---- 散热罩：实体倒角楔形壳 + 真通枪管内孔 + 两侧长圆散热槽 + 顶部泄气槽
+    hs = Part("hs")
+    hs.add(prism([(-0.205, 0.046), (-0.215, 0.050), (-0.430, 0.044), (-0.458, 0.038),
+                   (-0.458, -0.004), (-0.440, -0.016), (-0.236, -0.032), (-0.205, -0.032)],
+                 0.046, axis="x", bevel=0.0030, segs=2), "steel")
+    cut = Part("cut")
+    cut.add(cyl((0.0, BY, -0.330), 0.0192, 0.270, axis="z", segs=16, bevel=0.0), "port")
+    for i in range(5):
+        zz = -0.250 - 0.040 * i
+        for s in (-1.0, 1.0):
+            cut.add(box((s * 0.0238, 0.012, zz), (0.011, 0.015, 0.026), bevel=0.0022, segs=1), "port")
+    for zz in (-0.268, -0.308, -0.348, -0.388):
+        cut.add(box((0.0, 0.044, zz), (0.014, 0.012, 0.020), bevel=0.0018, segs=1), "port")
+    hs.cut(cut, min_vol=0.55)
+    base.merge(hs)
+    # 散热罩前端口箍 + 下部两颗固定螺钉 + 背带钉
+    base.add(tube((0.0, 0.016, -0.452), 0.0255, 0.0192, 0.012, axis="z", segs=18, bevel=0.0016), "steel_dark")
+    for s in (-1.0, 1.0):
+        _ak_screw(base, (s * 0.0232, -0.019, -0.228), axis="x", r=0.0032, h=0.0026, mat="steel")
+    base.add(box((0.0, -0.010, -0.444), (0.014, 0.012, 0.016), bevel=0.0018, segs=1), "steel_dark")
+    _ak_sling_loop(base, 0.0, -0.018, -0.444, axis="x", r=0.0072)
+
+    # ---- 两脚架：抱在前部枪管/散热罩前端
+    _deployed_bipod(base, -0.454, BY, x_foot=0.060, y_foot=-0.150, mat="steel",
+                    collar_r=0.0185, collar_len=0.028, yoke_drop=0.038)
+
+    parts.append(base)
+
+    # ---- 弹链箱：标准/快换/扩容 + 侧立弹鼓 45/60
+    parts.append(_m249_box("standard", (0.0, -0.141, -0.015), (0.100, 0.142, 0.160),
+                           "polymer", "steel_dark", 2))
+    parts.append(_m249_box("quick", (0.0, -0.128, -0.010), (0.086, 0.112, 0.132),
+                           "od_green", "steel_dark", 2))
+    parts.append(_m249_box("extended", (0.0, -0.155, -0.012), (0.108, 0.170, 0.184),
+                           "polymer", "steel_dark", 3))
+    m = Part("Mag_drum_45")
+    _ak_mag_drum(m, (0.0, -0.066, -0.015), 0.056, 0.062, tower_h=0.036, tower_d=0.062,
+                 mat="steel", plate_mat="steel_dark", axis="x")
+    parts.append(m)
+    m = Part("Mag_drum_60")
+    _ak_mag_drum(m, (0.0, -0.066, -0.015), 0.068, 0.072, tower_h=0.042, tower_d=0.070,
+                 mat="steel", plate_mat="steel_dark", axis="x")
+    parts.append(m)
+
+    # ---- 枪口装置：自制短 A2 鸟笼做 none，其余复用 AK 变体
+    mzs = _ak_muzzles(MUZZLE_Z, BY, barrel_r=0.0120, none_style="thread")
+    _release(mzs["none"][0])
+    m_p, m_tip = _a2_short_muzzle("none", MUZZLE_Z, BY, r=0.0138, length=0.034)
+    mzs["none"] = (m_p, m_tip)
+    for p, tip in mzs.values():
+        parts.append(p)
+        anchors.append(Anchor("MuzzleTip_" + p.name[len("Muzzle_"):], (0.0, BY, tip)))
+
+    # ---- 六变体托 + 五变体前握把
+    for key, p in _m249_stocks_v2().items():
+        parts.append(p)
+    for key, p in _ak_grips(-0.300, -0.026).items():
+        parts.append(p)
+
+    anchors.append(Anchor("Anchor_Muzzle", (0.0, BY, m_tip)))
+    anchors.append(Anchor("Anchor_GripRear", (0.0, -0.10, 0.08)))
+    anchors.append(Anchor("Anchor_GripFront", (0.0, -0.05, -0.30)))
+    anchors.append(Anchor("Anchor_Optic", (0.0, RAIL_Y + 0.0072, -0.05)))
+    return parts, anchors
+
+
+BUILDERS["m249"] = build_m249_v2
+
+
+# ================================================================ 硬表面 v2：AK-47 / AK-74M / AK-12 精修层
+# 这三把的 v1 主体已经具备铣削/冲压特征，这里在 v1 产物上做“增材精修”：
+# 抛壳窗内可见枪机与抽壳钩、表尺滑块与风偏轮、冲压机匣压窝与铆钉、护木握持防滑、
+# 通条，以及把三把各自最有辨识度的枪托整体重做成层次完整的实体件。
+# 不改变 v1 的机匣/枪管/锚点/挂点，只替换 Stock_standard 并往 Base 追加细节。
+
+def _forge_swap_part(parts, new_part):
+    """按节点名替换一个 Part，并释放旧 Part 的 bmesh/对象，避免重复节点。"""
+    for i, p in enumerate(parts):
+        if p.name == new_part.name:
+            _release(p)
+            parts[i] = new_part
+            return
+    parts.append(new_part)
+
+
+def _forge_part(parts, name):
+    for p in parts:
+        if p.name == name:
+            return p
+    raise KeyError("part not found: " + name)
+
+
+def _ak47_stock_v2():
+    """AK-47 固定木托：收腰木托 + 包边钢托底板（防滑压槽/螺钉/椭圆储藏仓盖）+ 托颈钢箍 + 后背带环。"""
+    p = Part("Stock_standard")
+    prof = [(0.156, 0.038), (0.156, -0.028), (0.220, -0.032), (0.300, -0.044),
+            (0.360, -0.052), (0.374, -0.048), (0.374, 0.030), (0.344, 0.042),
+            (0.286, 0.041), (0.214, 0.040)]
+    p.add(prism(prof, 0.042, axis="x", bevel=0.0052, segs=3), "wood")
+    zmax = 0.374
+    # 托底板：略大于木托断面，后缘倒圆角
+    p.add(box((0.0, -0.009, zmax + 0.0045), (0.046, 0.090, 0.011), bevel=0.0028, segs=2),
+          "steel_dark")
+    # 托底板后表面的横向防滑压槽（三道凸棱）
+    for i in range(3):
+        p.add(box((0.0, 0.022 - 0.012 * i, zmax + 0.0106), (0.034, 0.0030, 0.0018),
+                  bevel=0.0005, segs=1), "steel")
+    # 托底固定螺钉（上下各一颗）
+    for sy in (0.026, -0.041):
+        _ak_screw(p, (0.0, sy, zmax + 0.0110), axis="z", r=0.0032, h=0.0022, mat="steel")
+    # 托底储藏仓椭圆盖板 + 锁钉
+    p.add(box((0.0, -0.012, zmax + 0.0104), (0.024, 0.040, 0.0026), bevel=0.0042, segs=2),
+          "steel")
+    _ak_screw(p, (0.0075, -0.012, zmax + 0.0120), axis="z", r=0.0021, h=0.0014, mat="steel_dark")
+    # 托颈上钢箍（压住木托顶部并搭进托座）
+    p.add(box((0.0, 0.0385, 0.186), (0.040, 0.008, 0.060), bevel=0.0022, segs=1), "steel_dark")
+    for zz in (0.168, 0.204):
+        _ak_screw(p, (0.0, 0.0430, zz), axis="y", r=0.0024, h=0.0017, mat="steel")
+    # 托颈下钢带
+    p.add(box((0.0, -0.0305, 0.178), (0.040, 0.006, 0.040), bevel=0.0018, segs=1), "steel_dark")
+    # 左侧后背带环
+    _ak_sling_loop(p, -0.0228, -0.026, 0.338, axis="x", r=0.0080, mat="steel_dark")
+    return p
+
+
+def _forge_ak47_details(base):
+    # 抛壳窗内：枪机框 + 亮面枪机 + 抽壳钩，窗下沿加导壳凸台
+    base.add(box((0.0218, 0.0215, 0.008), (0.0070, 0.0105, 0.042), bevel=0.0008), "steel_dark")
+    base.add(box((0.0240, 0.0218, 0.016), (0.0030, 0.0070, 0.016), bevel=0.0006), "steel")
+    base.add(box((0.0246, 0.0242, 0.020), (0.0030, 0.0014, 0.007), bevel=0.0004), "steel_dark")
+    base.add(box((0.0262, 0.0115, 0.006), (0.0028, 0.0050, 0.052), bevel=0.0010, segs=1),
+             "steel_dark")
+    # 下护木两侧掌托防滑棱（浅凸木雕，前部散热孔区留空）
+    for s in (-1.0, 1.0):
+        for i in range(5):
+            base.add(box((s * 0.0224, -0.008, -0.092 - 0.044 * i),
+                         (0.0040, 0.028, 0.036), bevel=0.0016, segs=2), "wood")
+    # 上护木顶部新增防滑棱（与原有三道交错）
+    for zz in (-0.356, -0.396, -0.436):
+        base.add(box((0.0, 0.0510, zz), (0.020, 0.0034, 0.0072), bevel=0.0010, segs=1), "wood")
+    # 枪管下方清洁通条 + 通条头（从导气箍一直伸到斜切制退器后）
+    base.add(cyl((0.0, 0.0040, -0.5365), 0.0024, 0.125, axis="z", segs=10, bevel=0.0005),
+             "steel_dark")
+    base.add(cyl((0.0, 0.0040, -0.601), 0.0036, 0.010, axis="z", segs=10, bevel=0.0008), "steel")
+    # 表尺：滑块 + 右侧风偏旋钮
+    base.add(box((0.0, 0.0600, 0.108), (0.020, 0.0040, 0.008), bevel=0.0012, segs=1), "steel_dark")
+    base.add(cyl((0.0135, 0.057, 0.106), 0.0042, 0.006, axis="x", segs=10, bevel=0.0007),
+             "steel_dark")
+    # 快慢机枢轴螺钉（凸出拨杆外表面）
+    _ak_screw(base, (0.0298, 0.004, 0.116), axis="x", r=0.0032, h=0.0024, mat="steel")
+    # 机匣左侧弹匣井上方冲压压窝
+    base.add(box((-0.0260, -0.003, 0.058), (0.0020, 0.021, 0.040), bevel=0.0009, segs=2),
+             "steel")
+
+
+def _ak74m_fold_stock_v2():
+    """AK-74M 右折聚合物托：铰链座/轴 + 布尔挖空的大三角托架 + 托底板/带横槽橡胶垫 + 锁紧钮。"""
+    p = Part("Stock_standard")
+    p.add(box((0.0315, 0.004, 0.150), (0.020, 0.056, 0.036), bevel=0.0022, segs=1), "steel_dark")
+    p.add(cyl((0.037, 0.004, 0.150), 0.0080, 0.060, axis="y", segs=14, bevel=0.0012), "steel")
+    p.add(cyl((0.037, 0.034, 0.150), 0.0048, 0.008, axis="y", segs=10, bevel=0.0008), "steel_dark")
+    body = Part("foldbody")
+    outer = [(0.150, 0.034), (0.146, 0.039), (0.088, 0.041), (-0.040, 0.041),
+             (-0.092, 0.036), (-0.098, 0.026), (-0.098, -0.018), (-0.090, -0.046),
+             (-0.070, -0.049), (0.014, -0.049), (0.086, -0.034), (0.132, -0.022),
+             (0.150, -0.016)]
+    body.add(prism(outer, 0.024, axis="x", at=0.036, bevel=0.0032, segs=2), "polymer")
+    cut = Part("cut")
+    hole = [(0.104, 0.024), (0.106, -0.008), (0.070, -0.022), (-0.018, -0.030),
+            (-0.056, -0.034), (-0.072, -0.030), (-0.074, -0.012), (-0.064, 0.022),
+            (-0.030, 0.030), (0.070, 0.030)]
+    cut.add(prism(hole, 0.060, axis="x", at=0.036, bevel=0.0014, segs=1), "port")
+    body.cut(cut, min_vol=0.30)
+    p.merge(body)
+    # 铰链到托身的过渡桥与折叠锁扣
+    p.add(box((0.029, 0.004, 0.132), (0.010, 0.030, 0.040), bevel=0.0016, segs=1), "polymer")
+    p.add(box((0.0488, 0.004, 0.136), (0.0030, 0.020, 0.022), bevel=0.0010, segs=1), "steel_dark")
+    # 托底板 + 带横槽的橡胶托垫（折叠朝前）
+    p.add(box((0.036, -0.004, -0.104), (0.028, 0.086, 0.010), bevel=0.0020, segs=1), "steel_dark")
+    p.add(box((0.036, -0.004, -0.113), (0.030, 0.086, 0.012), bevel=0.0028, segs=2), "rubber")
+    for i in range(3):
+        p.add(box((0.036, -0.030 + 0.026 * i, -0.1192), (0.022, 0.006, 0.0018),
+                  bevel=0.0005, segs=1), "rubber")
+    # 托身固定螺钉 + 铰链锁紧钮
+    for yy, zz in ((0.026, -0.040), (0.026, 0.122), (-0.002, 0.126)):
+        _ak_screw(p, (0.0480, yy, zz), axis="x", r=0.0028, h=0.0016, mat="steel")
+    p.add(cyl((0.037, 0.020, 0.128), 0.0072, 0.012, axis="x", segs=12, bevel=0.0012), "steel_dark")
+    return p
+
+
+def _forge_ak74m_details(base):
+    # 抛壳窗内枪机框/枪机/抽壳钩，窗下沿导壳凸台
+    base.add(box((0.0205, 0.021, 0.008), (0.0060, 0.011, 0.042), bevel=0.0008), "steel_dark")
+    base.add(box((0.0230, 0.0215, 0.016), (0.0030, 0.0070, 0.016), bevel=0.0006), "steel")
+    base.add(box((0.0236, 0.0242, 0.020), (0.0016, 0.0014, 0.007), bevel=0.0004), "steel_dark")
+    base.add(box((0.0252, 0.0110, 0.006), (0.0028, 0.0050, 0.050), bevel=0.0010, segs=1),
+             "steel_dark")
+    # 前耳轴加强铆钉（两侧各上下两颗）
+    for s in (-1.0, 1.0):
+        _ak_screw(base, (s * 0.0252, 0.008, -0.138), r=0.0028, h=0.0018)
+        _ak_screw(base, (s * 0.0252, -0.010, -0.138), r=0.0028, h=0.0018)
+    # 机匣左侧弹匣井上方冲压压窝（右侧是快慢机，保持不对称）
+    base.add(box((-0.0252, -0.002, 0.066), (0.0020, 0.020, 0.040), bevel=0.0009, segs=2),
+             "steel")
+    # 防尘盖前端卡扣
+    base.add(box((0.0, 0.0480, -0.128), (0.016, 0.008, 0.009), bevel=0.0012, segs=1),
+             "steel_dark")
+    # 表尺滑块 + 右侧风偏鼓
+    base.add(box((0.0, 0.0660, 0.111), (0.018, 0.0035, 0.0075), bevel=0.0012, segs=1),
+             "steel_dark")
+    base.add(cyl((0.0145, 0.062, 0.112), 0.0040, 0.010, axis="x", segs=10, bevel=0.0006),
+             "steel_dark")
+    # 枪管下方清洁通条 + 通条头（后段穿过导气箍）
+    base.add(cyl((0.0, 0.0040, -0.4805), 0.0024, 0.101, axis="z", segs=10, bevel=0.0005),
+             "steel_dark")
+    base.add(cyl((0.0, 0.0040, -0.532), 0.0034, 0.009, axis="z", segs=10, bevel=0.0008), "steel")
+    # 护木后部两侧钢制背带杯
+    for s in (-1.0, 1.0):
+        _ak_sling_loop(base, s * 0.0227, -0.004, -0.156, axis="x", r=0.0064, mat="steel_dark")
+
+
+def _ak12_stock_v2():
+    """AK-12 伸缩托：缓冲管/锁环/调节刻槽 + 布尔开孔聚合物托身 + 可调托腮(带齿/锁轮) + 横槽橡胶托垫 + QD杯。"""
+    p = Part("Stock_standard")
+    # 缓冲管 + 机匣端锁环 + 管下调节刻槽
+    p.add(cyl((0.0, 0.010, 0.232), 0.0145, 0.160, axis="z", segs=20), "steel_dark")
+    p.add(tube((0.0, 0.010, 0.171), 0.0188, 0.0142, 0.022, axis="z", segs=20, bevel=0.0012), "steel")
+    for zz in (0.196, 0.214):
+        p.add(box((0.0, -0.0051, zz), (0.010, 0.0018, 0.008), bevel=0.0), "port")
+    # 托身前端滑座与锁销
+    p.add(box((0.0, 0.006, 0.206), (0.044, 0.048, 0.056), bevel=0.0028, segs=2), "polymer")
+    p.add(cyl((0.0, 0.006, 0.180), 0.0058, 0.014, axis="y", segs=10, bevel=0.0010), "steel")
+    # 布尔开孔的聚合物托身
+    body = Part("telbody")
+    prof = [(0.224, 0.030), (0.224, -0.032), (0.290, -0.040), (0.400, -0.044),
+            (0.400, 0.034), (0.330, 0.038), (0.250, 0.036)]
+    body.add(prism(prof, 0.040, axis="x", bevel=0.0042, segs=3), "polymer")
+    cut = Part("cut")
+    hole = [(0.386, -0.020), (0.386, 0.018), (0.360, 0.024), (0.292, 0.022),
+            (0.272, 0.014), (0.272, -0.022), (0.292, -0.028), (0.360, -0.030)]
+    cut.add(prism(hole, 0.070, axis="x", bevel=0.0014, segs=1), "port")
+    body.cut(cut, min_vol=0.35)
+    p.merge(body)
+    # 可调托腮：两根钢立柱 + 贴腮垫 + 顶面防滑齿 + 右侧锁紧轮
+    for zz in (0.300, 0.372):
+        p.add(cyl((0.0, 0.034, zz), 0.0042, 0.018, axis="y", segs=10, bevel=0.0008), "steel_dark")
+    p.add(box((0.0, 0.045, 0.336), (0.032, 0.020, 0.104), bevel=0.0030, segs=2), "polymer")
+    for i in range(5):
+        p.add(box((0.0, 0.0558, 0.294 + 0.021 * i), (0.024, 0.0028, 0.008),
+                  bevel=0.0006, segs=1), "polymer")
+    p.add(cyl((0.0195, 0.036, 0.336), 0.0068, 0.008, axis="x", segs=12, bevel=0.0010), "steel_dark")
+    # 橡胶托垫 + 后表面横向防滑筋
+    p.add(box((0.0, -0.006, 0.407), (0.044, 0.088, 0.014), bevel=0.0030, segs=2), "rubber")
+    for i in range(4):
+        p.add(box((0.0, -0.036 + 0.020 * i, 0.4142), (0.034, 0.006, 0.0018),
+                  bevel=0.0005, segs=1), "rubber")
+    # 托底调节拨杆 + 下加强筋
+    p.add(box((0.0, -0.040, 0.300), (0.018, 0.010, 0.060), bevel=0.0020, segs=1), "steel_dark")
+    p.add(box((0.0, -0.046, 0.322), (0.014, 0.008, 0.030), bevel=0.0020, segs=1), "polymer")
+    # 两侧后下方 QD 背带杯
+    for s in (-1.0, 1.0):
+        p.add(tube((s * 0.0205, -0.036, 0.376), 0.0060, 0.0036, 0.005, axis="x", segs=12,
+                   bevel=0.0008), "steel")
+    return p
+
+
+def _forge_ak12_details(base):
+    # 主抛壳窗内枪机框/枪机/抽壳钩 + 前泄气口活塞头/唇口
+    base.add(box((0.0205, 0.024, 0.006), (0.0060, 0.012, 0.048), bevel=0.0008), "steel_dark")
+    base.add(box((0.0230, 0.024, 0.018), (0.0030, 0.008, 0.018), bevel=0.0006), "steel")
+    base.add(box((0.0236, 0.0272, 0.022), (0.0016, 0.0014, 0.007), bevel=0.0004), "steel_dark")
+    base.add(box((0.0200, 0.020, -0.104), (0.0050, 0.010, 0.024), bevel=0.0008), "steel_dark")
+    base.add(box((0.0252, 0.0130, -0.104), (0.0028, 0.0040, 0.030), bevel=0.0010, segs=1),
+             "steel_dark")
+    # 前耳轴销钉 + 双侧快慢机枢轴螺钉
+    for s in (-1.0, 1.0):
+        _ak_screw(base, (s * 0.0252, 0.008, -0.140), r=0.0028, h=0.0018)
+        _ak_screw(base, (s * 0.0252, -0.008, -0.140), r=0.0028, h=0.0018)
+        _ak_screw(base, (s * 0.0300, -0.006, 0.112), axis="x", r=0.0032, h=0.0022, mat="steel")
+    # 缺口里的机械照门：滑块 + 右侧风偏轮
+    base.add(box((0.0, 0.0585, 0.006), (0.018, 0.0040, 0.012), bevel=0.0010, segs=1),
+             "steel_dark")
+    base.add(cyl((0.0140, 0.058, 0.0), 0.0040, 0.008, axis="x", segs=10, bevel=0.0006),
+             "steel_dark")
+    # 弹匣井前后外翻唇口（不挡弹匣通道）
+    base.add(box((0.0, -0.055, 0.082), (0.050, 0.008, 0.010), bevel=0.0022, segs=1), "steel")
+    base.add(box((0.0, -0.055, -0.030), (0.050, 0.008, 0.010), bevel=0.0022, segs=1), "steel")
+    # 护木两侧 QD 背带杯 + 底部附件轨的八道真实齿
+    for s in (-1.0, 1.0):
+        _ak_sling_loop(base, s * 0.0228, -0.004, -0.152, axis="x", r=0.0062, mat="steel_dark")
+    for i in range(8):
+        base.add(box((0.0, -0.0385, -0.199 - 0.0105 * i), (0.030, 0.0050, 0.0068),
+                     bevel=0.0008, segs=1), "steel_dark")
+
+
+def build_ak47_v2():
+    parts, anchors = build_ak47()
+    _forge_ak47_details(_forge_part(parts, "Base"))
+    _forge_swap_part(parts, _ak47_stock_v2())
+    return parts, anchors
+
+
+def build_ak74m_v2():
+    parts, anchors = build_ak74m()
+    _forge_ak74m_details(_forge_part(parts, "Base"))
+    _forge_swap_part(parts, _ak74m_fold_stock_v2())
+    return parts, anchors
+
+
+def build_ak12_v2():
+    parts, anchors = build_ak12()
+    _forge_ak12_details(_forge_part(parts, "Base"))
+    _forge_swap_part(parts, _ak12_stock_v2())
+    return parts, anchors
+
+
+BUILDERS["ak47"] = build_ak47_v2
+BUILDERS["ak74m"] = build_ak74m_v2
+BUILDERS["ak12"] = build_ak12_v2
+
