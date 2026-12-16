@@ -2164,9 +2164,20 @@ func _ready() -> void:
 			# 若第一个必做目标恰是这类，先完成送达，再验证遭遇导演增援。
 			var first_kind := String((mission_objs[first_required] as Dictionary).get("kind", ""))
 			if first_kind in ["recover", "rescue"]:
-				player.global_position = director.get("_extraction_pos")
+				var extraction_spot: Vector3 = director.get("_extraction_pos")
+				player.global_position = extraction_spot
+				director.call("_complete_objective", first_required)
+				if first_kind == "rescue":
+					# 人质是逐帧跟随的 CharacterBody：只瞬移玩家、同帧查送达必然失败
+					# （旧写法先 _update_carry_returns 再 _complete_objective，顺序也反了）。
+					# 把刚生成的人质一并放到撤离区，等一物理帧落稳再判送达。
+					var hostage_node: Variant = director.get("_escort").get("node", null)
+					if hostage_node != null and is_instance_valid(hostage_node):
+						(hostage_node as Node3D).global_position = extraction_spot + Vector3(1.4, 0.2, 0)
+					await get_tree().physics_frame
 				director.call("_update_carry_returns")
-			director.call("_complete_objective", first_required)
+			else:
+				director.call("_complete_objective", first_required)
 		# 世界冻结时完成的波次会挂到解冻后的下一帧；给信号驱动的增援留出处理帧。
 		for _frame in 120:
 			if squad.enemies.size() > enemy_before:
@@ -2195,6 +2206,12 @@ func _ready() -> void:
 				continue
 			director.call("_complete_objective", i)
 			if String(mission_obj.get("kind", "")) in ["recover", "rescue"]:
+				# 护送类同样要把人质放到撤离区并等一物理帧，否则同帧送达判定必失败。
+				if String(mission_obj.get("kind", "")) == "rescue":
+					var escort_node: Variant = director.get("_escort").get("node", null)
+					if escort_node != null and is_instance_valid(escort_node):
+						(escort_node as Node3D).global_position = extraction_pos + Vector3(1.4, 0.2, 0)
+					await get_tree().physics_frame
 				director.call("_update_carry_returns")
 				director.call("_complete_objective", i)
 		# 第一个必做目标若也是取回/护送类，同样补一次送达。
