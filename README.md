@@ -10,8 +10,8 @@
 - 任务目标 13 种，敌人 13 兵种、6 派系；生涯 60 张合同，战役 4 章。
 - 已含真实外部 GLB 模型、WAV/OGG/MP3 音频与霞鹜文楷字体；不再是“纯程序化、无外部素材”。
 - `project.godot` 声明的引擎特性为 Godot 4.7、Forward Plus；本机实际用 4.8 引擎运行，不擅自改工程特性版本。
-- 最新一轮（2026-12-16）：五把手枪重做套筒/瞄具/控制件/握把，士兵重做为带可见面部、军服层次与战术防弹装具的一体式蒙皮，并预留换装数据接口（尚未接装备自动变装，仍是风格化程序化中低模，不是商业 AAA）；新增两层商住骑楼、转角便利店与四类街道设施，四张地图布局调整并补齐专项检查。统一回归 16 套全部通过，但全量 60 张生涯、真人操作/战斗平衡与图形实机验收仍未完成。模型与地图证据边界见总览。
-- 真实引擎生涯回归已通过代表集 4/4（第 2、6、10、60 张）；38 把枪、临街/厂房构件、基地与废土道具均有可重建的 Blender 源；GLB 结构校验 76/76、临街构件审查 14/14、程序化音乐 97 项断言通过。DLC 离线校验器与 40 项自测通过，详见总览。
+- 最新一轮（2026-12-16）：共享士兵改为护目镜罩眼、下半脸呼吸面罩、布军服与弧形战术装具，`soldier_body.glb` 扩为 13 骨全身蒙皮（38834 三角面）；运行时两臂 IK 对齐握把与护木、左支撑手可沿枪回收，保留旧 7 骨/`procedural_body` 回退。仍是风格化程序化人物，不是商业 AAA；无指骨、无内嵌动画剪辑，换装数据接口尚未接实际装备。五把手枪、新房型、四张地图与程序化音乐均已落地；最新 headless 回归、离线取证和地图警告边界见总览。
+- 真实引擎生涯回归已通过代表集 4/4（第 2、6、10、60 张），不代表全量 60 张；38 把枪、临街/厂房构件、基地与废土道具均有可重建的 Blender 源；GLB 结构校验 76/76、临街构件审查 14/14、程序化音乐 97 项断言通过。DLC 离线校验器与 40 项自测通过，详见总览。
 
 ## 运行与校验
 
@@ -20,7 +20,7 @@
 在项目根执行：
 
 ```powershell
-# 默认真实引擎回归：lint、DLC、AI 行为/战术、自建楼/立面套件、程序化音乐、生涯检查与生涯代表集
+# 默认真实引擎回归：lint、DLC、AI 行为/战术、自建楼/立面套件、程序化音乐、角色骨架/持枪、生涯检查与代表集
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1
 # 单独跑完整冒烟等（日志写到 TEMP，超限自动终止子进程；-Suite all 跑全部）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1 -Suite smoke
@@ -33,7 +33,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1
 & 'C:\Program Files\python\python.exe' tools/check_glb.py --quiet
 # 临街套件合同：无假玻璃、洞口留空、材质前缀与退化面
 & 'C:\Program Files\python\python.exe' tools/blender/facade_review.py
-# 手枪/人物工作室渲染与结构校验（输出到 TEMP，不写仓库）
+# 手枪/人物离线审阅渲染与结构校验（输出到 TEMP，不写仓库；非图形实机截图）
 & 'D:\software\Blender 5.3\blender.exe' --background --python tools/blender/pistol_review.py -- assets/weapons/p320.glb "$env:TEMP\p320_review" side,hero
 & 'D:\software\Blender 5.3\blender.exe' --background --python tools/blender/character_review.py -- --glb assets/characters/soldier_body.glb --out "$env:TEMP\ts_char_review\review" --tag review --views front,face --samples 16
 ```
