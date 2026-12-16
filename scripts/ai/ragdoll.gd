@@ -25,7 +25,32 @@ const MAX_LINEAR_SPEED := 4.0     # m/s
 const MAX_ANGULAR_SPEED := 8.0    # rad/s
 # 生成时抬高 3cm：碎块碰撞盒常和地面/尸体原地板重叠，
 # 不抬会被物理引擎的穿透修正瞬间弹飞（"人一死就飞天上"的来源之一）。
-const SPAWN_LIFT := 0.03          # m
+const SPAWN_LIFT := 0.03          # m，最小抬升
+# 大碎块按旋转后的垂直半高自适应抬升，再加 1cm 安全余量，保证底面不嵌进地面。
+const SPAWN_CLEARANCE := 0.01     # m
+
+# 调用方传入的冲量先净化：非有限值归零，方向去掉向上分量，强度封顶 2 m/s（调用方正常范围 0.3~1.2）。
+const MAX_IMPULSE_STRENGTH := 2.0 # m/s
+# 相对生成原点的位移保险：向上最多 2m、水平最多 6m。
+const MAX_UPWARD_DRIFT := 2.0     # m
+const MAX_HORIZONTAL_DRIFT := 6.0 # m
+# 单步位移保险：正常最快 4m/s 在 60Hz 物理步内只走 0.067m，
+# 单步超过 0.5m 只可能是穿透修正/解算爆炸，立即回拉到上一安全位置并冻结。
+const MAX_STEP_DISPLACEMENT := 0.5 # m
+
+const META_SPAWN_ORIGIN := "ragdoll_spawn_origin"
+const META_SPAWN_XFORM := "ragdoll_spawn_xform"
+const META_LAST_SAFE_XFORM := "ragdoll_last_safe_xform"
+const META_GUARD_FROZEN := "ragdoll_guard_frozen"
+const META_GUARD_FREEZE_COUNT := "ragdoll_guard_freeze_count"
+
+
+## 碎块刚体：用内部类实现 _integrate_forces，在物理步内第一时间钳速/位移兜底。
+class ChunkBody extends RigidBody3D:
+	func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+		var owner_ragdoll := get_parent() as Ragdoll
+		if owner_ragdoll != null:
+			owner_ragdoll._guard_integrate(self, state)
 
 
 ## 把 from_body 当前可见的 MeshInstance3D 拆成刚体碎块。
@@ -56,10 +81,8 @@ static func spawn(from_body: Node3D, impulse_dir: Vector3, impulse_strength: flo
 	# 先入树再设 global_transform，否则刚体拿不到正确的世界坐标。
 	host.add_child(ragdoll)
 
-	var dir := Vector3.ZERO
-	if impulse_dir.length_squared() > 0.0001:
-		dir = impulse_dir.normalized()
-	var strength: float = maxf(impulse_strength, 0.0)
+	var dir := _sanitize_dir(impulse_dir)
+	var strength := _sanitize_strength(impulse_strength)
 	# 所有碎块共用一份物理材质：高摩擦、零弹性，落地后尽快停住而不是滑很远。
 	var phys_mat := PhysicsMaterial.new()
 	phys_mat.friction = 0.9
@@ -77,6 +100,23 @@ static func spawn(from_body: Node3D, impulse_dir: Vector3, impulse_strength: flo
 	ragdoll.add_child(timer)
 	timer.start()
 	return ragdoll
+
+
+## 净化调用方传入的冲量方向：非有限值归零，去掉向上分量，再归一化。
+static func _sanitize_dir(impulse_dir: Vector3) -> Vector3:
+	if not impulse_dir.is_finite():
+		return Vector3.ZERO
+	var non_up := Vector3(impulse_dir.x, minf(impulse_dir.y, 0.0), impulse_dir.z)
+	if non_up.length_squared() <= 0.0001:
+		return Vector3.ZERO
+	return non_up.normalized()
+
+
+## 净化调用方传入的冲量强度：非有限值/非正数归零，超过上限封顶。
+static func _sanitize_strength(impulse_strength: float) -> float:
+	if not is_finite(impulse_strength) or impulse_strength <= 0.0:
+		return 0.0
+	return minf(impulse_strength, MAX_IMPULSE_STRENGTH)
 
 
 ## 递归收集 MeshInstance3D：腿的 mesh 挂在枢轴 Node3D 下面，只遍历直接子节点会漏掉腿。
@@ -110,7 +150,7 @@ func _make_chunk(info: Dictionary, dir: Vector3, strength: float, phys_mat: Phys
 	var size: Vector3 = info["size"]
 	var volume: float = info["volume"]
 
-	var body := RigidBody3D.new()
+	var body := ChunkBody.new()
 	body.name = "Chunk%d" % index
 	# 上下限钳制质量：AABB 体积会高估（部件内部是空的），
 	# 不钳制的话躯干能算出几十公斤、小护甲片却只有几两，翻滚表现不一致。
@@ -153,9 +193,25 @@ func _make_chunk(info: Dictionary, dir: Vector3, strength: float, phys_mat: Phys
 	# 旋转只取正交化后的 basis，缩放由视觉网格的局部变换承担。
 	var basis: Basis = xform.basis.orthonormalized()
 	var world_center: Vector3 = xform * source.get_aabb().get_center()
-	world_center.y += SPAWN_LIFT
+	# 旋转后碰撞盒在世界 Y 轴上的半高：大块躯干按固定 3cm 抬升会仍嵌在地板里，
+	# 自适应抬到「半高 + 余量」，让碎块底面至少高于原中心一个余量。
+	var half_height: float = 0.5 * (
+		absf(basis.x.y) * size.x
+		+ absf(basis.y.y) * size.y
+		+ absf(basis.z.y) * size.z
+	)
+	world_center.y += maxf(SPAWN_LIFT, half_height + SPAWN_CLEARANCE)
 	var body_xform := Transform3D(basis, world_center)
+	if not _xform_is_finite(body_xform):
+		# 源变换本身损坏时也保证刚体出生在合法位置。
+		world_center = Vector3.ZERO
+		body_xform = Transform3D(Basis.IDENTITY, world_center)
 	body.global_transform = body_xform
+	body.set_meta(META_SPAWN_ORIGIN, world_center)
+	body.set_meta(META_SPAWN_XFORM, body_xform)
+	body.set_meta(META_LAST_SAFE_XFORM, body_xform)
+	body.set_meta(META_GUARD_FROZEN, false)
+	body.set_meta(META_GUARD_FREEZE_COUNT, 0)
 	mesh_inst.transform = body_xform.affine_inverse() * xform
 
 	# 轻微随机角速度先写入，冲量再叠加扭矩；即使冲量为零也会翻两下。
@@ -173,16 +229,139 @@ func _make_chunk(info: Dictionary, dir: Vector3, strength: float, phys_mat: Phys
 			randf_range(-0.5, 0.5) * size.z
 		) * 0.5
 		body.apply_impulse(dir * strength * body.mass, offset)
+	# 偏置施力点可能叠出很大的角速度，生成当帧就钳到上限，不等下一次物理回调。
+	_sanitize_velocities(body)
 
 
-## 速度保险：每帧把碎块线速度/角速度钳到上限。
-## 碎块生成时可能嵌进地面或墙里，物理引擎的穿透修正会给出极大速度；
-## 冲量参数调对了也挡不住这种偶发解算爆炸，这一层兜底保证尸体不会飞出地图。
+static func _basis_is_finite(basis: Basis) -> bool:
+	return basis.x.is_finite() and basis.y.is_finite() and basis.z.is_finite()
+
+
+static func _xform_is_finite(xform: Transform3D) -> bool:
+	return xform.origin.is_finite() and _basis_is_finite(xform.basis)
+
+
+## 净化速度：非有限值归零，有限但超限的钳到上限。返回是否遇到非有限速度。
+func _sanitize_velocities(body: RigidBody3D) -> bool:
+	var had_non_finite := false
+	var lin := body.linear_velocity
+	if not lin.is_finite():
+		body.linear_velocity = Vector3.ZERO
+		had_non_finite = true
+	elif lin.length_squared() > MAX_LINEAR_SPEED * MAX_LINEAR_SPEED:
+		body.linear_velocity = lin.normalized() * MAX_LINEAR_SPEED
+	var ang := body.angular_velocity
+	if not ang.is_finite():
+		body.angular_velocity = Vector3.ZERO
+		had_non_finite = true
+	elif ang.length_squared() > MAX_ANGULAR_SPEED * MAX_ANGULAR_SPEED:
+		body.angular_velocity = ang.normalized() * MAX_ANGULAR_SPEED
+	return had_non_finite
+
+
+## 物理步内第一道防线：_integrate_forces 在物理解算前调用，
+## 直接改 state 的线/角速度和位移，异常冲量不会先被步进成巨大的位置修正。
+func _guard_integrate(body: RigidBody3D, state: PhysicsDirectBodyState3D) -> void:
+	if bool(body.get_meta(META_GUARD_FROZEN, false)):
+		state.linear_velocity = Vector3.ZERO
+		state.angular_velocity = Vector3.ZERO
+		return
+	var lin: Vector3 = state.linear_velocity
+	if not lin.is_finite():
+		state.linear_velocity = Vector3.ZERO
+	elif lin.length_squared() > MAX_LINEAR_SPEED * MAX_LINEAR_SPEED:
+		state.linear_velocity = lin.normalized() * MAX_LINEAR_SPEED
+	var ang: Vector3 = state.angular_velocity
+	if not ang.is_finite():
+		state.angular_velocity = Vector3.ZERO
+	elif ang.length_squared() > MAX_ANGULAR_SPEED * MAX_ANGULAR_SPEED:
+		state.angular_velocity = ang.normalized() * MAX_ANGULAR_SPEED
+	var xform: Transform3D = state.transform
+	var spawn_origin: Vector3 = body.get_meta(META_SPAWN_ORIGIN, Vector3.ZERO)
+	var last_safe: Transform3D = body.get_meta(
+		META_LAST_SAFE_XFORM, Transform3D(Basis.IDENTITY, spawn_origin)
+	)
+	if not _xform_is_finite(xform) or not spawn_origin.is_finite():
+		_freeze_state(body, state, last_safe, spawn_origin)
+		return
+	if not _xform_is_finite(last_safe):
+		last_safe = Transform3D(Basis.IDENTITY, spawn_origin)
+	var drift: Vector3 = xform.origin - spawn_origin
+	var horizontal: float = Vector2(drift.x, drift.z).length()
+	var step_move: float = xform.origin.distance_to(last_safe.origin)
+	if (
+		drift.y > MAX_UPWARD_DRIFT
+		or horizontal > MAX_HORIZONTAL_DRIFT
+		or step_move > MAX_STEP_DISPLACEMENT
+	):
+		_freeze_state(body, state, last_safe, spawn_origin)
+		return
+	body.set_meta(META_LAST_SAFE_XFORM, xform)
+
+
+func _freeze_state(body: RigidBody3D, state: PhysicsDirectBodyState3D, last_safe: Transform3D, spawn_origin: Vector3) -> void:
+	var restore: Transform3D = last_safe
+	if not _xform_is_finite(restore):
+		var safe_origin: Vector3 = spawn_origin if spawn_origin.is_finite() else Vector3.ZERO
+		restore = Transform3D(Basis.IDENTITY, safe_origin)
+	state.linear_velocity = Vector3.ZERO
+	state.angular_velocity = Vector3.ZERO
+	body.freeze = true
+	state.transform = restore
+	body.global_transform = restore
+	body.set_meta(META_LAST_SAFE_XFORM, restore)
+	body.set_meta(META_GUARD_FROZEN, true)
+	body.set_meta(META_GUARD_FREEZE_COUNT, int(body.get_meta(META_GUARD_FREEZE_COUNT, 0)) + 1)
+
+
+## 速度与位移双重保险（_physics_process 备份）：每帧兜底，保证穿透修正/解算爆炸也不会让碎块飞出地图。
+## 1) 非有限线速度/角速度归零，超限速度钳制；
+## 2) 非有限变换、单步位移超过 0.5m、或相对生成原点向上超 2m/水平超 6m 时，
+##    把碎块回拉到上一安全变换并冻结（冻结后不再参与解算，不会反复爆炸）。
 func _physics_process(_delta: float) -> void:
 	for child in get_children():
 		if child is RigidBody3D:
-			var body: RigidBody3D = child as RigidBody3D
-			if body.linear_velocity.length() > MAX_LINEAR_SPEED:
-				body.linear_velocity = body.linear_velocity.normalized() * MAX_LINEAR_SPEED
-			if body.angular_velocity.length() > MAX_ANGULAR_SPEED:
-				body.angular_velocity = body.angular_velocity.normalized() * MAX_ANGULAR_SPEED
+			_guard_chunk(child as RigidBody3D)
+
+
+func _guard_chunk(body: RigidBody3D) -> void:
+	if bool(body.get_meta(META_GUARD_FROZEN, false)):
+		body.linear_velocity = Vector3.ZERO
+		body.angular_velocity = Vector3.ZERO
+		return
+	_sanitize_velocities(body)
+	var xform: Transform3D = body.global_transform
+	var spawn_origin: Vector3 = body.get_meta(META_SPAWN_ORIGIN, Vector3.ZERO)
+	var last_safe: Transform3D = body.get_meta(
+		META_LAST_SAFE_XFORM, Transform3D(Basis.IDENTITY, spawn_origin)
+	)
+	if not _xform_is_finite(xform) or not spawn_origin.is_finite():
+		_freeze_and_restore(body, last_safe, spawn_origin)
+		return
+	if not _xform_is_finite(last_safe):
+		last_safe = Transform3D(Basis.IDENTITY, spawn_origin)
+	var drift: Vector3 = xform.origin - spawn_origin
+	var horizontal: float = Vector2(drift.x, drift.z).length()
+	var step_move: float = xform.origin.distance_to(last_safe.origin)
+	if (
+		drift.y > MAX_UPWARD_DRIFT
+		or horizontal > MAX_HORIZONTAL_DRIFT
+		or step_move > MAX_STEP_DISPLACEMENT
+	):
+		_freeze_and_restore(body, last_safe, spawn_origin)
+		return
+	body.set_meta(META_LAST_SAFE_XFORM, xform)
+
+
+func _freeze_and_restore(body: RigidBody3D, last_safe: Transform3D, spawn_origin: Vector3) -> void:
+	body.linear_velocity = Vector3.ZERO
+	body.angular_velocity = Vector3.ZERO
+	var restore: Transform3D = last_safe
+	if not _xform_is_finite(restore):
+		var safe_origin: Vector3 = spawn_origin if spawn_origin.is_finite() else Vector3.ZERO
+		restore = Transform3D(Basis.IDENTITY, safe_origin)
+	body.freeze = true
+	body.global_transform = restore
+	body.set_meta(META_LAST_SAFE_XFORM, restore)
+	body.set_meta(META_GUARD_FROZEN, true)
+	body.set_meta(META_GUARD_FREEZE_COUNT, int(body.get_meta(META_GUARD_FREEZE_COUNT, 0)) + 1)
