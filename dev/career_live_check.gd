@@ -559,7 +559,11 @@ func _validate_success(slot: int, contract: Dictionary, baseline: Dictionary, fe
 	#   - 终局选择扣费（escape=25000）
 	#   + settle_mission 的清场奖(500+kills*50)+时间奖(int(round(time_bonus)))
 	#   + career_settle 的佣金 pay + 押金退回 deposit_back + 战利品/缴获变现 + 保险理赔 - 账单划扣
-	var time_reward := int(round(float(director.call("time_bonus"))))
+	# 时间奖必须用「结算那一刻」的 elapsed 复算：director.time_bonus() 随 mission_elapsed
+	# 持续衰减，结算后再读会少 1 信用点（round6b slot10  off-by-1 根因）。
+	# 公式与常量同 mission_director.gd:53-54,290-292；elapsed 由 main 结算时冻结进 last_summary。
+	var settle_elapsed := float(csum.get("elapsed", float(director.call("time_bonus"))))
+	var time_reward := int(round(clampf((600.0 - settle_elapsed) * 0.5, 0.0, 300.0)))
 	var clear_bonus := 500 + int(GameState.kills) * 50
 	var expected_credits: int = credits_after_deploy - choice_cost + int(GameState.objective_bonus) + clear_bonus + time_reward \
 		+ int(csum.get("pay", 0)) + int(csum.get("deposit_back", 0)) + int(csum.get("loot_sold", 0)) \
