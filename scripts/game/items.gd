@@ -1284,6 +1284,8 @@ const AMMO_DEFS := [
 		"pellets": 1, "desc": "单颗重型弹丸，穿透与射程都比鹿弹强。"},
 	{"id": "ammo_12ga_bird", "name": "鸟弹", "caliber_id": "12ga", "damage_mult": 0.45, "armor_pen": -0.30,
 		"desc": "细碎弹丸，对人几乎无害，适合打小动物。"},
+	{"id": "ammo_12ga_frag", "name": "FRAG-12 破片弹", "caliber_id": "12ga", "damage_mult": 1.60, "armor_pen": 0.10,
+		"pellets": 1, "desc": "高爆独头弹，单发高伤害、略能拆甲；AA-12 的可选弹种之一。"},
 
 	# ---- 12.7×55mm ----
 	# 现实里 ASH-12 有轻弹、重弹、双头弹三种；游戏里只保留一种，避免同一把枪靠换弹变出三种手感。

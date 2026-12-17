@@ -262,6 +262,13 @@ func validate_deploy() -> bool:
 		_deploy_error_text = "背包放不下：%s" % "、".join(names)
 		_feedback = _deploy_error_text
 		return false
+	# 武器负重上限：AA-12 这类极重枪单独已贴近上限，再带第二把枪会超预算被拦。
+	# _deploy 已先 _sync_deployed_weapons()，此处 deployed_weapon_ids 即本趟选择。
+	var wids: Array = GameState.deployed_weapon_ids.duplicate()
+	if Loadout.weapon_overweight(wids):
+		_deploy_error_text = "武器超重：%.1fkg 超过上限 %.1fkg，卸下另一把枪" % [Loadout.weapon_weight_of(wids), Loadout.WEAPON_WEIGHT_CAP]
+		_feedback = _deploy_error_text
+		return false
 	_deploy_error_text = ""
 	return true
 

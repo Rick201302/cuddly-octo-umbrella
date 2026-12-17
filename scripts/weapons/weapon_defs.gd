@@ -249,6 +249,23 @@ const DATA := [
 		"weight": 3.6,
 	},
 
+	# ============================================================ 特殊武器（获取方式待定）
+	# AA-12：全自动霰弹枪，20 发弹鼓、330 发/分、全息瞄具。极为重（22kg），
+	# 武器负重上限 22.5kg 使「带了它就不能带别的枪」成为重量预算的自然结果（见 Loadout.WEAPON_WEIGHT_CAP），
+	# 不是针对某把枪的硬编码开关。备弹/散装弹携带与普通枪一致（reserve 56）。
+	# 获取方式用户尚未定：暂不进商店/配装/掉落（UI_HIDDEN），模型与数值先就绪。
+	{
+		"id": "aa12", "name": "AA-12", "caliber": "12 Gauge", "slot": "large",
+		"special": true,
+		"mode": "auto", "rpm": 330, "fire_interval": 0.1818,
+		"ammo": "ammo_12ga_buck", "caliber_id": "12ga", "scale": 1.2,
+		"mag": 20, "reserve": 56, "reload": 3.4,
+		"shell": false, "pellets": 8,
+		"hip": 0.06, "ads": 0.035, "range": 40.0,
+		"optic": "holo_sq", "style": "shotgun", "len": 1.0, "sfx": "m870", "price": 0,
+		"weight": 22.0,
+	},
+
 	# ============================================================ 特殊武器（缴获限定）
 	# 只能从曜石保安（1%）与暗影小队（5%）身上缴获，不进商店、不进配装界面。
 	# 属性比同型量产枪高一档，但配件锁死：special_attachments() 里写什么就是什么。
@@ -574,12 +591,17 @@ const SPECIAL_ATTACHMENTS := {
 		"muzzle": "default", "grip": "default", "mag": "standard",
 		"stock": "fixed", "light": "light_tac", "barrel": "barrel_std",
 	},
+	# AA-12 弹鼓锁死原厂 20 发（Mag_standard 即鼓匣），全息瞄具由 def.optic 指定。
+	"aa12": {
+		"muzzle": "default", "grip": "default", "mag": "standard",
+		"stock": "fixed", "light": "light_tac", "barrel": "barrel_std",
+	},
 }
 
 
 ## 缴获限定的特殊武器（商店/空投不出售）。by_slot() 默认跳过它们，
 ## 需要放进配装列表的地方显式传 include_hidden = true。
-const UI_HIDDEN := ["hk416x", "dmrx", "ump45x", "ash12"]
+const UI_HIDDEN := ["hk416x", "dmrx", "ump45x", "ash12", "aa12"]
 
 
 static func is_special(id: String) -> bool:

@@ -63,6 +63,8 @@ const GUN_MASS := {
 	"vector": 2.70,
 	# ASH-12：空枪 5.2 kg，Boss 级巨口径无托枪。
 	"ash12": 5.20,
+	# AA-12：空枪+20发弹鼓 22 kg。极重枪身把自由后坐能量摊薄，抬枪角落到「中偏小」。
+	"aa12": 22.0,
 }
 const DEFAULT_MASS := 3.5
 

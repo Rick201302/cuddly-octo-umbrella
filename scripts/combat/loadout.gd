@@ -55,7 +55,7 @@ const AMMO_TYPES := [
 	# .45 ACP
 	"ammo_45_fmj", "ammo_45_jhp",
 	# 12 Gauge
-	"ammo_12ga_buck", "ammo_12ga_slug", "ammo_12ga_bird",
+	"ammo_12ga_buck", "ammo_12ga_slug", "ammo_12ga_bird", "ammo_12ga_frag",
 ]
 
 ## 弹种 id → "口径名 弹种名"，例如 "ammo_556_m855" → "5.56×45mm M855"。
@@ -476,6 +476,11 @@ const ERGO_PER_KG := 0.007
 const MAX_ERGONOMICS_WEIGHT_LOSS := 0.16
 ## 携带物累计最多扣掉 45% 的人机功效，避免堆满之后举镜慢到没法玩。
 const MAX_ERGONOMICS_PENALTY := 0.45
+## 武器负重上限（kg）：只算枪，不含装备物资。AA-12 空枪+弹鼓 22kg 已贴近上限，
+## 再塞任何一把枪（最轻手枪 0.9kg）都会超 22.5kg 被部署校验拦下——
+## 「带了 AA-12 就不能带别的枪」是重量预算的自然结果，不是针对某把枪的硬编码开关。
+## 现有最重组合（m249+rpk+手枪≈21.7kg）仍在上限内，不受影响。
+const WEAPON_WEIGHT_CAP := 22.5
 
 
 ## 三把枪的总重量（kg）：主武器 1/2 与手枪一起压在背上。
@@ -489,6 +494,21 @@ func weapon_weight() -> float:
 		if def != null:
 			weight += def.weight
 	return weight
+
+
+## 给定武器 id 列表的总重（kg），供部署校验在拿不到实例时复用同一口径。
+static func weapon_weight_of(ids: Array) -> float:
+	var w := 0.0
+	for raw_id in ids:
+		var def := WeaponDefs.by_id(String(raw_id))
+		if def != null:
+			w += def.weight
+	return w
+
+
+## 是否超武器负重上限（留 1g 容差避免浮点边界误拦）。
+static func weapon_overweight(ids: Array) -> bool:
+	return weapon_weight_of(ids) > WEAPON_WEIGHT_CAP + 0.001
 
 
 ## 身上装备与背包物资的重量（kg）：防弹衣 + 插板 + 头盔 + 胸挂 + 弹药 + 物资，不含枪。
