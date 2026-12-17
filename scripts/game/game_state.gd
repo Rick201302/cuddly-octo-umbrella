@@ -574,7 +574,8 @@ func _ready() -> void:
 	load_quality()
 	apply_display_mode()
 	apply_ui_scale()
-	get_tree().root.size_changed.connect(_on_root_size_changed)
+	if not get_tree().root.size_changed.is_connected(_on_root_size_changed):
+		get_tree().root.size_changed.connect(_on_root_size_changed)
 	load_player_name()
 	load_bindings()
 	profile.load_from_disk()
