@@ -79,6 +79,42 @@ def _rivet(part, pos, axis="x", r=0.0026, h=0.002, mat="steel_dark"):
     part.add(cyl(pos, r, h, axis=axis, segs=6, bevel=0.0), mat)
 
 
+def _rail_under_cn(part, z0, z1, y_bot, mat="steel_dark", step=0.0105, tooth=0.0055):
+    """底置短皮卡汀尼导轨：与 _rail_cn 镜像，给前握把 / 两脚架提供可见安装座。"""
+    z_lo, z_hi = min(z0, z1), max(z0, z1)
+    length = z_hi - z_lo
+    if length <= 0.008:
+        return
+    prof = [(-0.0078, 0.006), (0.0078, 0.006), (0.0078, -0.0004), (0.0106, -0.0030),
+            (0.0106, -0.0046), (-0.0106, -0.0046), (-0.0106, -0.0030), (-0.0078, -0.0004)]
+    part.add(prism([(x, y_bot + dy) for (x, dy) in prof], length, axis="z",
+                   at=(z_lo + z_hi) * 0.5, bevel=0.0), mat)
+    count = int((length - 0.012) / step)
+    if count <= 0:
+        return
+    start = z_lo + (length - step * (count - 1)) * 0.5
+    for i in range(count):
+        part.add(box((0.0, y_bot - 0.0059, start + step * i), (0.0212, 0.0026, tooth),
+                     bevel=0.0), mat)
+
+
+def _poly_y_range(prof, z):
+    """侧面多边形轮廓在给定 z 处的 y 上下界（用于把加强筋夹在轮廓里面）。"""
+    ys = []
+    n = len(prof)
+    for i in range(n):
+        z0, y0 = prof[i]
+        z1, y1 = prof[(i + 1) % n]
+        if abs(z1 - z0) < 1e-9:
+            continue
+        if (z0 - z) * (z1 - z) <= 0.0:
+            t = (z - z0) / (z1 - z0)
+            ys.append(y0 + (y1 - y0) * t)
+    if not ys:
+        return None
+    return min(ys), max(ys)
+
+
 def _pin_cn(part, pos, axis="x", r=0.0034, h=0.054, mat="steel_dark"):
     """机匣销：八边。"""
     part.add(cyl(pos, r, h, axis=axis, segs=8, bevel=0.0004), mat)
@@ -249,14 +285,40 @@ def _drum_cn(part, top, radius, width, tower_h=0.05, tower_d=0.05,
     c = Vector((body_dx, t.y - tower_h - half + 0.010, t.z + body_dz))
     ax = {"x": Vector((1.0, 0.0, 0.0)), "y": Vector((0.0, 1.0, 0.0)),
           "z": Vector((0.0, 0.0, 1.0))}[axis]
-    part.add(cyl(tuple(c), radius, width, axis=axis, segs=20, bevel=0.004), mat)
+    part.add(cyl(tuple(c), radius, width, axis=axis, segs=16, bevel=0.004), mat)
     for s in (-1.0, 1.0):
         part.add(cyl(tuple(c + ax * (s * (width * 0.5 + 0.001))), radius * 0.68, 0.004,
                      axis=axis, segs=16, bevel=0.0012), plate_mat)
+        # 端盖上的放射状加强筋（从轮毂到外圈，六根）
+        for i in range(6):
+            a = math.radians(30.0 + 60.0 * i)
+            if axis == "x":
+                pos = c + Vector((s * (width * 0.5 + 0.0031),
+                                  math.cos(a) * radius * 0.415,
+                                  math.sin(a) * radius * 0.415))
+                rot = (math.degrees(a), 0.0, 0.0)
+            elif axis == "z":
+                pos = c + Vector((math.cos(a) * radius * 0.415,
+                                  math.sin(a) * radius * 0.415,
+                                  s * (width * 0.5 + 0.0031)))
+                rot = (0.0, 0.0, math.degrees(a))
+            else:
+                pos = c + Vector((math.cos(a) * radius * 0.415,
+                                  s * (width * 0.5 + 0.0031),
+                                  math.sin(a) * radius * 0.415))
+                rot = (0.0, math.degrees(a), 0.0)
+            if axis == "x":
+                part.add(box(tuple(pos), (0.0022, radius * 0.40, 0.0070), bevel=0.0,
+                             rot=rot), plate_mat)
+            else:
+                part.add(box(tuple(pos), (radius * 0.40, 0.0070, 0.0022), bevel=0.0,
+                             rot=rot), plate_mat)
         part.add(cyl(tuple(c + ax * (s * (width * 0.5 + 0.003))), radius * 0.16, 0.004,
                      axis=axis, segs=10, bevel=0.001), "accent")
+        part.add(cyl(tuple(c + ax * (s * (width * 0.5 + 0.0048))), radius * 0.075, 0.0034,
+                     axis=axis, segs=8, bevel=0.0006), "steel")
     part.add(tube(tuple(c), radius + 0.002, radius - 0.004, width * 0.34,
-                  axis=axis, segs=20, bevel=0.001), mat)
+                  axis=axis, segs=16, bevel=0.001), mat)
     if axis == "x":
         # 鼓缘的压边条：八块薄片贴在鼓的圆周上，滚花边，鼓身不再是一块光圆柱
         for i in range(8):
@@ -294,10 +356,10 @@ def _mag_box_cn(part, top, size, mat="polymer", plate_mat="steel_dark",
     part.add(box((0.0, t.y - 0.015, t.z), (0.050, 0.030, d * 0.96), bevel=0.002), mat)
     # 箱盖（比箱体宽 8mm，带前檐）
     part.add(box((0.0, t.y - 0.030, t.z), (w + 0.008, 0.014, d + 0.008),
-                 bevel=0.003), lid_mat)
+                 bevel=0.003, segs=1), lid_mat)
     # 箱体
     body_y = t.y - 0.037 - h * 0.5
-    part.add(box((0.0, body_y, t.z), (w, h, d), bevel=0.004, segs=2), mat)
+    part.add(box((0.0, body_y, t.z), (w, h, d), bevel=0.004, segs=1), mat)
     # 底板
     part.add(box((0.0, body_y - h * 0.5 - 0.003, t.z), (w + 0.004, 0.008, d + 0.004),
                  bevel=0.002), plate_mat)
@@ -669,8 +731,39 @@ def _bullpup_body_cn(base, z_front, z_rear, top_y, port_z, port_y=0.014,
     # 侧面点状防滑纹
     _stipple(base, width * 0.5 + 0.0005, port_z - 0.030, port_z + 0.070, 0.030, 0.040,
              7, 2)
-    _stipple(base, width * 0.5 + 0.0005, z_front + 0.020, z_front + 0.100,
-             0.008, 0.036, 6, 3)
+    hx = width * 0.5
+    # 冲压侧板（前段机匣两侧）：深色钢板 + 铆钉 + 冲压加强筋
+    panel = [(z_front + 0.030, 0.004), (z_front + 0.030, 0.032),
+             (port_z - 0.112, 0.034), (port_z - 0.086, 0.020),
+             (port_z - 0.086, 0.004)]
+    bead = [(z_front + 0.038, 0.006), (z_front + 0.038, 0.013),
+            (port_z - 0.106, 0.014), (port_z - 0.084, 0.008),
+            (port_z - 0.084, 0.001), (port_z - 0.106, 0.004)]
+    for s in (-1.0, 1.0):
+        base.add(prism(panel, 0.0024, axis="x", at=s * (hx + 0.0008),
+                       bevel=0.0008, segs=1), "steel_dark")
+        base.add(prism(bead, 0.0022, axis="x", at=s * (hx + 0.0024),
+                       bevel=0.0006, segs=1), "polymer")
+        for z in (z_front + 0.046, z_front + 0.092):
+            _rivet(base, (s * (hx + 0.0022), 0.019, z), axis="x",
+                   r=0.0022, h=0.0016, mat="steel")
+    # 抛壳窗下沿/前后挡边 + 挡壳凸块 + 防尘盖铰链轴
+    base.add(box((hx + 0.0007, port_y - 0.0118, port_z), (0.0018, 0.0028, 0.066),
+                 bevel=0.0006, segs=1), "steel_dark")
+    for dz in (-0.0315, 0.0315):
+        base.add(box((hx + 0.0007, port_y - 0.001, port_z + dz),
+                     (0.0018, 0.022, 0.0028), bevel=0.0006, segs=1), "steel_dark")
+    base.add(prism([(port_z + 0.034, port_y - 0.004), (port_z + 0.034, port_y + 0.018),
+                    (port_z + 0.056, port_y + 0.016), (port_z + 0.048, port_y - 0.004)],
+                   0.008, axis="x", at=hx + 0.002, bevel=0.0012, segs=1), "steel_dark")
+    base.add(cyl((hx + 0.0030, port_y + 0.020, port_z - 0.002), 0.0024, 0.066,
+                 axis="z", segs=8, bevel=0.0005), "steel_dark")
+    base.add(box((hx + 0.0036, port_y + 0.005, port_z + 0.030),
+                 (0.0030, 0.008, 0.008), bevel=0.0010, segs=1), "steel")
+    # 快慢机档位刻线（右侧）
+    for dz in (-0.022, 0.000, 0.022):
+        base.add(box((hx + 0.0028, -0.018, port_z - 0.086 + dz),
+                     (0.0012, 0.0024, 0.0048), bevel=0.0), "steel")
 
 
 def _bullpup_handle_cn(base, z_front, z_rear, rail_y, top_y, simple_sight=False,
@@ -682,22 +775,34 @@ def _bullpup_handle_cn(base, z_front, z_rear, rail_y, top_y, simple_sight=False,
     """
     beam_h = 0.013
     beam_bot = rail_y - beam_h
-    # 前立柱（兼做准星座，向上收窄）
-    h_front = beam_bot - top_y + 0.004
-    base.add(box((0.0, top_y + h_front * 0.5 - 0.002, z_front + 0.015),
-                 (w, h_front, 0.030), bevel=0.003, segs=2), "polymer")
-    # 后立柱
-    h_rear = beam_bot - top_y + 0.004
-    base.add(box((0.0, top_y + h_rear * 0.5 - 0.002, z_rear - 0.016),
-                 (w, h_rear, 0.032), bevel=0.003, segs=2), "polymer")
-    # 顶梁
-    base.add(box((0.0, beam_bot + beam_h * 0.5, (z_front + z_rear) * 0.5),
-                 (w - 0.001, beam_h, z_rear - z_front + 0.004), bevel=0.0028, segs=3),
-             "polymer")
-    # 顶梁下沿的加强筋
-    base.add(box((0.0, beam_bot - 0.002, (z_front + z_rear) * 0.5),
-                 (w + 0.004, 0.004, z_rear - z_front - 0.020), bevel=0.0012),
-             "polymer")
+    # 前立柱（兼做准星座）：下宽上窄的梯形墩，带侧面固定销
+    base.add(prism([(z_front + 0.000, top_y - 0.006),
+                    (z_front + 0.042, top_y - 0.006),
+                    (z_front + 0.030, beam_bot + 0.003),
+                    (z_front + 0.008, beam_bot + 0.003)],
+                   w, axis="x", bevel=0.0028, segs=2), "polymer")
+    # 后立柱：向机匣尾略微后倾
+    base.add(prism([(z_rear - 0.040, top_y - 0.006),
+                    (z_rear + 0.002, top_y - 0.006),
+                    (z_rear - 0.002, beam_bot + 0.003),
+                    (z_rear - 0.028, beam_bot + 0.003)],
+                   w, axis="x", bevel=0.0028, segs=2), "polymer")
+    # 顶梁：底缘中段下凸、两端上收的提把梁（中间留出可见的提把窗口）
+    beam_prof = [(z_front + 0.004, rail_y - beam_h + 0.001),
+                 (z_front + 0.018, rail_y - beam_h - 0.003),
+                 (z_rear - 0.018, rail_y - beam_h - 0.003),
+                 (z_rear + 0.002, rail_y - beam_h + 0.001),
+                 (z_rear + 0.002, rail_y - 0.004),
+                 (z_rear - 0.004, rail_y),
+                 (z_front + 0.010, rail_y),
+                 (z_front + 0.004, rail_y - 0.004)]
+    base.add(prism(beam_prof, w - 0.001, axis="x", bevel=0.0026, segs=2), "polymer")
+    # 提把梁底的握持横纹 + 立柱贯通销
+    for i in range(5):
+        base.add(box((0.0, rail_y - beam_h - 0.0040, z_front + 0.066 + i * 0.021),
+                     (w - 0.008, 0.0034, 0.0085), bevel=0.0), "polymer")
+    for zz in (z_front + 0.020, z_rear - 0.020):
+        _pin_cn(base, (0.0, top_y + 0.006, zz), axis="x", r=0.0036, h=w + 0.004)
     _rail_cn(base, z_rear - 0.014, z_front + 0.046, rail_y)
     # 准星：底座 + 护耳 + 立柱
     base.add(box((0.0, rail_y + 0.006, z_front + 0.016), (0.028, 0.012, 0.022),
@@ -732,6 +837,10 @@ def _bullpup_handle_cn(base, z_front, z_rear, rail_y, top_y, simple_sight=False,
                      bevel=0.0008), "steel_dark")
         base.add(box((0.0, rail_y + 0.010, z_rear - 0.005), (0.020, 0.006, 0.005),
                      bevel=0.0008), "steel_dark")
+    # 照门两侧的调节旋钮（左侧风偏、右侧高低）
+    for s, mat in ((-1.0, "steel_dark"), (1.0, "steel")):
+        base.add(cyl((s * 0.0172, rail_y + 0.014, z_rear - 0.014), 0.0042, 0.0055,
+                     axis="x", segs=10, bevel=0.0006), mat)
     # 提把尾端的背带环
     base.add(tube((-(w * 0.5 + 0.001), beam_bot - 0.012, z_rear - 0.006), 0.0075,
                   0.0045, 0.003, axis="x", segs=12), "steel")
@@ -750,9 +859,16 @@ def _bullpup_grip_cn(base, guard_front, guard_rear, grip_z, width=0.058):
                  (guard_rear + 0.012, -0.078), (guard_rear - 0.020, -0.078)],
                 0.032, axis="x", bevel=0.005, segs=2), "polymer")
     base.merge(p)
-    # 扳机片
-    base.add(box((0.0, -0.062, guard_front + 0.022), (0.0060, 0.030, 0.0070),
-                 bevel=0.0012, rot=(14.0, 0.0, 0.0)), "steel_dark")
+    # 护圈底梁的防滑凸纹
+    for zz in (guard_front + 0.040, guard_front + 0.076):
+        base.add(box((0.0, -0.0822, zz), (0.024, 0.0040, 0.0090),
+                     bevel=0.0012, segs=1), "polymer")
+    # 弧形扳机片 + 转轴销
+    base.add(prism([(guard_front + 0.016, -0.034), (guard_front + 0.022, -0.034),
+                    (guard_front + 0.032, -0.064), (guard_front + 0.027, -0.070),
+                    (guard_front + 0.019, -0.052)], 0.0062, axis="x",
+                   bevel=0.0008, segs=1), "steel_dark")
+    _pin_cn(base, (0.0, -0.038, guard_front + 0.019), axis="x", r=0.0024, h=0.034)
     # 握把（后倾，正面与护圈后段相接）
     _grip_cn(base, (0.0, -0.038, grip_z), (0.032, 0.096, 0.044), 11.0,
              reach=0.006, grooves=3)
@@ -771,7 +887,7 @@ def _bullpup_stocks(prof_std, width, mat="polymer", loops=True, sling_z=None):
     pad_ctr = (y_lo + y_hi) * 0.5
 
     def body(name, prof, w, body_mat, pad_t=0.016, pad_w=None, pad_h=None,
-             cheek=None, hole=None, cheek_mat=None):
+             cheek=None, hole=None, cheek_mat=None, default_cheek=False, qd=False):
         p = Part("Stock_" + name)
         main = Part("main")
         main.add(prism(prof, w, axis="x", bevel=0.004, segs=2), body_mat)
@@ -780,19 +896,68 @@ def _bullpup_stocks(prof_std, width, mat="polymer", loops=True, sling_z=None):
             c.add(prism(hole, w + 0.03, axis="x", bevel=0.0), "port")
             main.cut(c, min_vol=0.35)
         p.merge(main)
+        z_lo = min(z for (z, _) in prof)
+        span = z_max - z_lo
+        z_mid = z_lo + span * 0.47
+        rm = _poly_y_range(prof, z_mid)
+        y_mid = (rm[0] + rm[1]) * 0.5 if rm else 0.0
+        # 侧面加强筋 + 暗槽（有通孔的轻量托不贴，避免把孔遮住）
+        if hole is None and span > 0.06 and rm is not None:
+            za = z_lo + span * 0.24
+            zb = z_lo + span * 0.70
+            for s in (-1.0, 1.0):
+                p.add(box((s * (w * 0.5 + 0.0006), y_mid, (za + zb) * 0.5),
+                          (0.0018, 0.0040, zb - za), bevel=0.0), "port")
+                for off in (-0.022, 0.022):
+                    p.add(box((s * (w * 0.5 + 0.0008), y_mid + off, z_mid - 0.004),
+                              (0.0026, 0.0058, (zb - za) * 0.82), bevel=0.0),
+                          body_mat)
         if cheek is not None:
             p.add(box(cheek[0], cheek[1], bevel=0.004), cheek_mat or body_mat)
+            if name in ("heavy", "stock_sniper"):
+                for dz in (-0.024, 0.0, 0.024):
+                    p.add(box((cheek[0][0], cheek[0][1] + cheek[1][1] * 0.5 - 0.0004,
+                               cheek[0][2] + dz),
+                              (cheek[1][0] * 0.72, 0.0020, 0.0036), bevel=0.0), "port")
+        elif default_cheek:
+            cz = z_max - 0.050
+            rc = _poly_y_range(prof, cz)
+            if rc is not None:
+                p.add(box((0.0, rc[1] + 0.0055, cz), (w * 0.68, 0.012, 0.072),
+                          bevel=0.003, segs=2), body_mat)
+                for dz in (-0.020, 0.0, 0.020):
+                    p.add(box((0.0, rc[1] + 0.0112, cz + dz),
+                              (w * 0.58, 0.0018, 0.0032), bevel=0.0), "port")
+        # 背带环 QD 插座（两侧）
+        if qd:
+            z_q = z_max - 0.030
+            rq = _poly_y_range(prof, z_q)
+            yq = (rq[0] + rq[1]) * 0.5 if rq else pad_ctr
+            for s in (-1.0, 1.0):
+                _rivet(p, (s * (w * 0.5 + 0.0010), yq, z_q), axis="x", r=0.0072,
+                       h=0.0040, mat="steel_dark")
+                _rivet(p, (s * (w * 0.5 + 0.0020), yq, z_q), axis="x", r=0.0036,
+                       h=0.0034, mat="port")
         rear = [y for (z, y) in prof if abs(z - z_max) < 1e-6]
         q_lo, q_hi = min(rear), max(rear)
-        p.add(box((0.0, (q_lo + q_hi) * 0.5, z_max + pad_t * 0.5 - 0.002),
-                  (pad_w or (w + 0.002), pad_h or (q_hi - q_lo - 0.002), pad_t),
-                  bevel=0.0), "rubber")
+        pw = pad_w or (w + 0.002)
+        ph = pad_h or (q_hi - q_lo - 0.002)
+        py = (q_lo + q_hi) * 0.5
+        # 托底钢板（spacer）+ 橡胶托垫 + 三道横向防滑槽
+        p.add(box((0.0, py, z_max + 0.0015), (w + 0.001, max(0.012, ph - 0.010), 0.009),
+                  bevel=0.0), "steel_dark")
+        p.add(box((0.0, py, z_max + 0.006 + pad_t * 0.5),
+                  (pw, ph, pad_t), bevel=0.0024, segs=1), "rubber")
+        for i in range(3):
+            gy = py - ph * 0.28 + ph * 0.28 * i
+            p.add(box((0.0, gy, z_max + 0.006 + pad_t - 0.0008),
+                      (pw * 0.78, 0.0030, 0.0020), bevel=0.0), "port")
         if loops and sling_z is not None:
             p.add(tube((-(w * 0.5 + 0.001), pad_ctr - 0.024, sling_z), 0.0075, 0.0045,
                        0.003, axis="x", segs=14), "steel")
         return p
 
-    out["standard"] = body("standard", prof_std, width, mat)
+    out["standard"] = body("standard", prof_std, width, mat, default_cheek=True, qd=True)
 
     light = [(z_max - 0.104, y_hi - 0.004), (z_max - 0.100, y_lo + 0.010),
              (z_max, y_lo + 0.010), (z_max, y_hi - 0.004)]
@@ -845,8 +1010,20 @@ def _bipod(part, z, y_top=-0.004, x_top=0.013, x_foot=0.062, y_foot=-0.128,
            leg_mat="steel", clamp_size=(0.032, 0.016, 0.026)):
     """两脚架：夹在枪管下面的夹座 + 两条外撇的腿 + 橡胶脚垫。"""
     part.add(box((0.0, y_top + 0.004, z), clamp_size, bevel=0.003), "steel_dark")
+    # 夹座铰链横销 + 两侧锁紧旋钮
+    part.add(cyl((0.0, y_top - 0.002, z), 0.0048, clamp_size[0] + 0.008, axis="x",
+                 segs=10, bevel=0.0008), "steel")
     for s in (-1.0, 1.0):
+        part.add(box((s * 0.0105, y_top + 0.004, z + clamp_size[2] * 0.5 + 0.002),
+                     (0.009, 0.010, 0.006), bevel=0.0014, segs=1), "steel")
         _bar_xy(part, s * x_top, y_top, s * x_foot, y_foot, z, 0.0048, 0.010, leg_mat)
+        # 腿中段的伸缩套箍（沿腿方向）与上端锁环
+        vx = s * (x_foot - x_top)
+        vy = y_foot - y_top
+        ang = math.degrees(math.atan2(-vx, vy))
+        part.add(box((s * (x_top + x_foot) * 0.5, (y_top + y_foot) * 0.5, z),
+                     (0.012, 0.016, 0.011), bevel=0.0018, segs=1, rot=(0.0, 0.0, ang)),
+                 "steel_dark")
         part.add(box((s * (x_foot + 0.001), y_foot - 0.004, z),
                      (0.020, 0.010, 0.022), bevel=0.002), "rubber")
         part.add(box((s * (x_foot + 0.001), y_foot + 0.030, z),
@@ -881,6 +1058,32 @@ def _chassis_191_cn(base, z_rear=0.150, z_front=-0.166, rail_y=0.046, eject_z=0.
                  axis="x", segs=12), "brass")
     base.add(box((up_w * 0.5 + 0.001, port_y + 0.014, eject_z - 0.036),
                  (0.005, 0.009, 0.012), bevel=0.0015, rot=(0.0, 0.0, 24.0)), "steel")
+    # 上机匣侧面冲压盖板（前后两块，避开抛壳窗）+ 铆钉：压住原先大片高光的三角度
+    xp = up_w * 0.5 + 0.0009
+    front_prof = [(z_front + 0.022, 0.004), (z_front + 0.022, 0.030),
+                  (z_front + 0.040, rail_y - 0.006), (eject_z - 0.040, rail_y - 0.006),
+                  (eject_z - 0.040, 0.002), (z_front + 0.036, 0.002)]
+    rear_prof = [(eject_z + 0.040, 0.004), (eject_z + 0.040, rail_y - 0.006),
+                 (z_rear - 0.018, rail_y - 0.006), (z_rear - 0.006, rail_y - 0.020),
+                 (z_rear - 0.006, 0.000), (eject_z + 0.050, -0.004)]
+    for s in (-1.0, 1.0):
+        for prof_p, zs in ((front_prof, (z_front + 0.034, z_front + 0.084, eject_z - 0.052)),
+                           (rear_prof, (eject_z + 0.052, z_rear - 0.022))):
+            base.add(prism(prof_p, 0.0024, axis="x", at=s * xp, bevel=0.0008, segs=1),
+                     "steel_dark")
+            for zz in zs:
+                _rivet(base, (s * (xp + 0.0014), rail_y - 0.014, zz), axis="x",
+                       r=0.0022, h=0.0016, mat="steel")
+    # 抛壳窗下沿/前后挡边 + 抛壳窗后的挡壳凸块
+    hx = up_w * 0.5
+    base.add(box((hx + 0.0008, port_y - 0.0122, eject_z), (0.0018, 0.0026, 0.064),
+                 bevel=0.0006, segs=1), "steel_dark")
+    for dz in (-0.0310, 0.0310):
+        base.add(box((hx + 0.0008, port_y + 0.001, eject_z + dz),
+                     (0.0018, 0.024, 0.0026), bevel=0.0006, segs=1), "steel_dark")
+    base.add(prism([(eject_z + 0.032, port_y - 0.008), (eject_z + 0.032, port_y + 0.012),
+                    (eject_z + 0.050, port_y + 0.010), (eject_z + 0.044, port_y - 0.008)],
+                   0.008, axis="x", at=hx + 0.002, bevel=0.0012, segs=1), "steel_dark")
     # 防尘盖（191 式的翻板盖，盖在抛壳窗上方）
     if dust_cover:
         base.add(box((up_w * 0.5 + 0.0015, port_y + 0.008, eject_z - 0.002),
@@ -905,27 +1108,51 @@ def _chassis_191_cn(base, z_rear=0.150, z_front=-0.166, rail_y=0.046, eject_z=0.
              (z_front, -0.014)]
     lower.add(prism(lprof, low_w, axis="x", bevel=0.003, segs=2), "steel")
     base.merge(lower)
-    # 弹匣井口加厚 + 喇叭口
+    # 弹匣井口加厚 + 喇叭口 + 前后斜面加强块
     base.add(prism([(-0.062, -0.062), (0.038, -0.062), (0.042, -0.070),
                     (-0.066, -0.070)], low_w + 0.004, axis="x", bevel=0.0025),
              "steel_dark")
+    base.add(box((0.0, -0.052, -0.0635), (low_w + 0.002, 0.024, 0.007),
+                 bevel=0.0018, segs=1), "steel_dark")
+    base.add(box((0.0, -0.054, 0.0405), (low_w + 0.002, 0.022, 0.007),
+                 bevel=0.0018, segs=1), "steel_dark")
+    # 下机匣侧面冲压筋 + 弹匣井两侧立筋（两侧对称）
+    for s in (-1.0, 1.0):
+        base.add(box((s * (low_w * 0.5 + 0.0014), -0.026, -0.012),
+                     (0.0028, 0.009, 0.092), bevel=0.0010, segs=1), "steel_dark")
+        base.add(box((s * (low_w * 0.5 + 0.0028), -0.026, -0.012),
+                     (0.0016, 0.0036, 0.076), bevel=0.0006, segs=1), "steel")
+        for zz in (-0.046, 0.020):
+            base.add(box((s * (low_w * 0.5 + 0.0024), -0.050, zz),
+                         (0.0050, 0.026, 0.011), bevel=0.0014, segs=1), "steel_dark")
     # 握把 + 扳机组
     _grip_cn(base, (0.0, -0.036, grip_z), (0.034, 0.098, 0.046), grip_angle,
              reach=0.010, grooves=3)
     _trigger_cn(base, 0.054, 0.100, -0.032, -0.070)
     base.add(box((0.0, -0.036, 0.034), (0.030, 0.014, 0.020), bevel=0.002),
              "steel_dark")
-    # 快慢机（左右各一）+ 弹匣释放 + 空仓挂机
+    # 快慢机（左右各一）：轮毂 + 斜拨杆 + 端钮 + 三档刻线
     for s in (-1.0, 1.0):
-        base.add(cyl((s * (low_w * 0.5 + 0.002), -0.016, 0.058), 0.0075, 0.005,
-                     axis="x", segs=14), "steel_dark")
-        base.add(box((s * (low_w * 0.5 + 0.004), -0.022, 0.040), (0.004, 0.010, 0.020),
-                     bevel=0.001), "steel_dark")
+        xh = s * (low_w * 0.5 + 0.0018)
+        base.add(cyl((xh, -0.016, 0.058), 0.0082, 0.0050, axis="x", segs=12,
+                     bevel=0.0008), "steel_dark")
+        base.add(box((s * (low_w * 0.5 + 0.0048), -0.025, 0.042), (0.0044, 0.009, 0.028),
+                     bevel=0.0012, segs=1, rot=(-24.0, 0.0, 0.0)), "steel_dark")
+        base.add(box((s * (low_w * 0.5 + 0.0052), -0.031, 0.031), (0.0062, 0.007, 0.008),
+                     bevel=0.0014, segs=1, rot=(-24.0, 0.0, 0.0)), "steel")
+        for (dy, dz) in ((0.018, 0.000), (0.013, 0.016), (0.000, 0.022)):
+            base.add(box((s * (low_w * 0.5 + 0.0014), -0.004 + dy, 0.058 - dz),
+                         (0.0012, 0.0026, 0.0044), bevel=0.0), "steel")
+    # 弹匣释放钮 + 空仓挂机拍片
     base.add(box((low_w * 0.5 + 0.002, -0.026, 0.030), (0.006, 0.012, 0.016),
-                 bevel=0.0015), "steel_dark")
-    base.add(box((-low_w * 0.5 - 0.001, -0.020, 0.044), (0.004, 0.010, 0.026),
-                 bevel=0.0012), "steel_dark")
-    # 拉机柄（AR 式 T 形，机匣尾）
+                 bevel=0.0015, segs=1), "steel_dark")
+    base.add(box((-low_w * 0.5 - 0.0022, -0.020, 0.044), (0.0044, 0.010, 0.026),
+                 bevel=0.0012, segs=1), "steel_dark")
+    base.add(box((-low_w * 0.5 - 0.0040, -0.030, 0.028), (0.0038, 0.006, 0.010),
+                 bevel=0.0012, segs=1), "steel")
+    # 拉机柄（AR 式 T 形，机匣尾）+ 左侧拉柄锁扣
+    base.add(box((-up_w * 0.5 - 0.0020, 0.012, z_rear - 0.020), (0.005, 0.010, 0.028),
+                 bevel=0.0012, segs=1), "steel_dark")
     base.add(box((0.0, rail_y - 0.006, z_rear - 0.004), (0.050, 0.010, 0.013),
                  bevel=0.002), "steel_dark")
     base.add(box((0.0, rail_y - 0.002, z_rear + 0.012), (0.020, 0.013, 0.022),
@@ -943,7 +1170,11 @@ def _chassis_191_cn(base, z_rear=0.150, z_front=-0.166, rail_y=0.046, eject_z=0.
             base.add(prism([(z_front + 0.030, 0.010), (z_front + 0.096, 0.010),
                             (z_front + 0.096, 0.030), (z_front + 0.030, 0.030)],
                            0.006, axis="x", at=s * (up_w * 0.5 + 0.003),
-                           bevel=0.0015), "steel_dark")
+                           bevel=0.0015, segs=1), "steel_dark")
+            # 侧面短导轨的齿块（压在座外侧）
+            for i in range(4):
+                base.add(box((s * (up_w * 0.5 + 0.0066), 0.020, z_front + 0.040 + i * 0.014),
+                             (0.0028, 0.015, 0.0070), bevel=0.0006, segs=1), "steel_dark")
     # 铭牌
     if nameplate:
         _nameplate(base, -(low_w * 0.5 + 0.0012), -0.048, 0.062, w=0.030, h=0.010,
@@ -988,11 +1219,24 @@ def _mlok_guard_cn(base, z_front, z_rear, y_c=0.013, w=0.050, h=0.066,
     for s in (-1.0, 1.0):
         for z in (z_front + 0.020, z_rear - 0.020):
             base.add(box((s * (w * 0.5 - 0.001), y_c - 0.014, z),
-                         (0.004, 0.016, 0.020), bevel=0.0012), mat)
+                         (0.004, 0.016, 0.020), bevel=0.0012, segs=1), mat)
+        # 后端抗转凸耳（跨接机匣与护木）+ 六角锁紧螺钉
+        base.add(box((s * 0.0185, top - 0.004, z_rear + 0.003), (0.011, 0.008, 0.015),
+                     bevel=0.0014, segs=1), "steel_dark")
+        _rivet(base, (s * 0.0185, top - 0.001, z_rear + 0.005), axis="y", r=0.0028,
+               h=0.006, mat="steel")
+        # 前端收口环两侧的固定螺钉
+        _rivet(base, (s * (cav_r + 0.0045), y_c + 0.008, z_front + 0.004), axis="x",
+               r=0.0030, h=0.004, mat="steel_dark")
+        # 护木前端两侧的 QD 背带插座（外钢环 + 内暗孔）
+        base.add(cyl((s * (w * 0.5 + 0.0008), y_c - 0.010, z_front + 0.022), 0.0062, 0.0032,
+                     axis="x", segs=10, bevel=0.0006), "steel_dark")
+        base.add(cyl((s * (w * 0.5 + 0.0018), y_c - 0.010, z_front + 0.022), 0.0034, 0.0034,
+                     axis="x", segs=8, bevel=0.0004), "port")
 
 
 def _telescoping_stocks(tube_z0=0.150, tube_len=0.118, tube_y=0.008, width=0.046,
-                        mat="polymer"):
+                        mat="polymer", precision=False):
     """191 式的伸缩托：卡箍 + 托体 + 托腮 + 橡胶垫。六个变体。"""
     out = {}
     z0 = tube_z0 + tube_len - 0.048
@@ -1013,15 +1257,43 @@ def _telescoping_stocks(tube_z0=0.150, tube_len=0.118, tube_y=0.008, width=0.046
             p.add(box(cheek[0], cheek[1], bevel=0.004), bmat)
         if parts_extra is not None:
             parts_extra(p)
+        # 托体侧面：上下两道凸筋 + 中间暗槽（有通孔的轻量托不贴）
+        zm = (z0 + z1) * 0.5 + 0.008
+        if cut is None:
+            for s in (-1.0, 1.0):
+                p.add(box((s * (w * 0.5 + 0.0007), 0.012, zm),
+                          (0.0024, 0.0050, 0.048), bevel=0.0010, segs=1), bmat)
+                p.add(box((s * (w * 0.5 + 0.0007), -0.018, zm),
+                          (0.0024, 0.0050, 0.048), bevel=0.0010, segs=1), bmat)
+                p.add(box((s * (w * 0.5 + 0.0006), -0.003, zm),
+                          (0.0016, 0.0040, 0.040), bevel=0.0), "port")
+        # 两侧 QD 背带插座（外钢环 + 内暗孔）
+        for s in (-1.0, 1.0):
+            _rivet(p, (s * (w * 0.5 + 0.0010), 0.002, z0 + 0.088), axis="x", r=0.0070,
+                   h=0.0040, mat="steel_dark")
+            _rivet(p, (s * (w * 0.5 + 0.0020), 0.002, z0 + 0.088), axis="x", r=0.0036,
+                   h=0.0034, mat="port")
+        # 托腮顶面的三道横向防滑槽
+        if cheek is not None:
+            for dz in (-0.024, 0.0, 0.024):
+                p.add(box((cheek[0][0], cheek[0][1] + cheek[1][1] * 0.5 - 0.0006,
+                           cheek[0][2] + dz),
+                          (cheek[1][0] * 0.68, 0.0022, 0.0042), bevel=0.0), "port")
+        # 锁紧卡箍 + 横向锁销 + 下方的调节扳手
         p.add(box((0.0, tube_y, z0 + 0.006), (w + 0.004, 0.042, 0.020),
-                  bevel=0.0), "steel_dark")
+                  bevel=0.0020, segs=1), "steel_dark")
         p.add(cyl((0.0, tube_y - 0.024, z0 + 0.006), 0.0045, w + 0.010, axis="x",
-                  segs=8), "steel_dark")
-        p.add(box((0.0, 0.0, z1 + pad_t * 0.5 - 0.004), (w + 0.002, 0.068, pad_t),
-                  bevel=0.0), "rubber")
+                  segs=8, bevel=0.0006), "steel")
+        p.add(box((0.0, tube_y - 0.030, z0 + 0.018), (0.012, 0.007, 0.030),
+                  bevel=0.0014, segs=1, rot=(14.0, 0.0, 0.0)), "steel_dark")
+        # 托底板：深色垫板 + 橡胶托垫 + 三道暗槽
+        p.add(box((0.0, pad_y, z1 - 0.002), (w + 0.001, 0.056, 0.008),
+                  bevel=0.0020, segs=1), "steel_dark")
+        p.add(box((0.0, pad_y, z1 + 0.004 + pad_t * 0.5), (w + 0.002, 0.068, pad_t),
+                  bevel=0.0028, segs=1), "rubber")
         for i in range(3):
-            p.add(box((0.0, pad_y - 0.030 + 0.020 * i, z1 + pad_t * 0.5 - 0.005),
-                      (w - 0.004, 0.005, 0.003), bevel=0.0), "rubber")
+            p.add(box((0.0, pad_y - 0.030 + 0.020 * i, z1 + 0.004 + pad_t - 0.0006),
+                      (w - 0.008, 0.0042, 0.0022), bevel=0.0), "port")
         return p
 
     std = [(z0, 0.020), (z0, -0.018), (z0 + 0.052, -0.036), (z1 - 0.014, -0.040),
@@ -1058,6 +1330,23 @@ def _telescoping_stocks(tube_z0=0.150, tube_len=0.118, tube_y=0.008, width=0.046
         parts_extra=lambda p: p.add(box((0.0, -0.052, z0 + 0.046),
                                         (width * 0.55, 0.020, 0.048), bevel=0.003),
                                     "steel_dark"))
+    if precision:
+        # 精确射手型：加高可调托腮 + 两侧调节钮 + 托底独脚架接口
+        sp = out["standard"]
+        sp.add(box((0.0, 0.058, z0 + 0.064), (width * 0.80, 0.022, 0.092),
+                   bevel=0.004, segs=1), mat)
+        for s in (-1.0, 1.0):
+            for zz in (z0 + 0.040, z0 + 0.090):
+                sp.add(box((s * (width * 0.5 + 0.0018), 0.048, zz),
+                           (0.0050, 0.016, 0.016), bevel=0.0015, segs=1), "steel_dark")
+                sp.add(cyl((s * (width * 0.5 + 0.0064), 0.048, zz), 0.0072, 0.0070,
+                           axis="x", segs=10, bevel=0.0008), "steel")
+        sp.add(box((0.0, -0.050, z0 + 0.050), (width * 0.54, 0.022, 0.050),
+                   bevel=0.003, segs=1), "steel_dark")
+        sp.add(cyl((0.0, -0.068, z0 + 0.030), 0.0075, 0.028, axis="y", segs=10,
+                   bevel=0.0010), "steel_dark")
+        sp.add(cyl((0.0, -0.083, z0 + 0.030), 0.0090, 0.008, axis="y", segs=10,
+                   bevel=0.0010), "rubber")
     return out
 
 
@@ -1069,18 +1358,60 @@ def _folding_stocks(hinge_z=0.146, width=0.044, mat="polymer"):
 
     def make(name, upper, lower, w, bmat, cheek=None, pad_t=0.016, strut_w=None):
         p = Part("Stock_" + name)
-        p.add(box((0.0, 0.008, hinge_z + 0.012), (0.036, 0.052, 0.040), bevel=0.002),
-              "steel_dark")
-        p.add(cyl((0.0, 0.030, hinge_z + 0.012), 0.0060, 0.040, axis="x", segs=12),
-              "steel")
+        sw = strut_w or w
+        # 铰链座：方块本体 + 上下铰链耳 + 两侧铰链盘与中心销
+        p.add(box((0.0, 0.008, hinge_z + 0.012), (0.036, 0.052, 0.040), bevel=0.002,
+                  segs=1), "steel_dark")
+        p.add(cyl((0.0, 0.030, hinge_z + 0.012), 0.0060, 0.040, axis="x", segs=12,
+                  bevel=0.0008), "steel")
+        for s in (-1.0, 1.0):
+            p.add(cyl((s * 0.0190, 0.026, hinge_z + 0.012), 0.0090, 0.0040, axis="x",
+                      segs=12, bevel=0.0008), "steel_dark")
+            p.add(cyl((s * 0.0212, 0.026, hinge_z + 0.012), 0.0042, 0.0030, axis="x",
+                      segs=8, bevel=0.0006), "steel")
+        # 铰链座的锁扣拨片（下前方）+ 锁紧销
+        p.add(box((0.0, -0.022, hinge_z + 0.020), (0.016, 0.008, 0.022), bevel=0.0016,
+                  segs=1, rot=(-18.0, 0.0, 0.0)), "steel")
+        p.add(cyl((0.0, 0.010, hinge_z - 0.006), 0.0036, 0.040, axis="x", segs=8,
+                  bevel=0.0006), "steel")
+        # 上下骨架：斜面主梁 + 侧面减重暗槽
         for prof in (upper, lower):
-            p.add(prism(prof, strut_w or w, axis="x", bevel=0.003, segs=2), bmat)
+            p.add(prism(prof, sw, axis="x", bevel=0.003, segs=2), bmat)
+        zm_u = (upper[1][0] + upper[2][0]) * 0.5
+        ang_u = math.degrees(math.atan2(upper[2][1] - upper[1][1], upper[2][0] - upper[1][0]))
+        ym_u = (upper[1][1] + upper[2][1]) * 0.5 - 0.011
+        zm_l = (lower[1][0] + lower[2][0]) * 0.5
+        ang_l = math.degrees(math.atan2(lower[2][1] - lower[1][1], lower[2][0] - lower[1][0]))
+        ym_l = (lower[1][1] + lower[2][1]) * 0.5 + 0.0075
+        # 绕 X 轴正向旋转会把 z 轴压向 -y，所以倾角取反才能贴合骨架斜边
+        for s in (-1.0, 1.0):
+            p.add(box((s * (sw * 0.5 + 0.0003), ym_u, zm_u),
+                      (0.0022, 0.0060, 0.060), bevel=0.0008, segs=1,
+                      rot=(-ang_u, 0.0, 0.0)), "port")
+            p.add(box((s * (sw * 0.5 + 0.0003), ym_l, zm_l),
+                      (0.0022, 0.0070, 0.058), bevel=0.0008, segs=1,
+                      rot=(-ang_l, 0.0, 0.0)), "port")
+        # 托板连接座（深色钢片 + 六角螺钉）
         p.add(prism([(z_b - 0.010, 0.040), (z_b + 0.014, 0.034), (z_b + 0.016, -0.030),
                      (z_b - 0.008, -0.026)], w + 0.004, axis="x", bevel=0.003), bmat)
+        for sy in (0.024, -0.018):
+            for s in (-1.0, 1.0):
+                _rivet(p, (s * (w * 0.5 + 0.0030), sy, z_b + 0.004), axis="x", r=0.0030,
+                       h=0.0030, mat="steel")
         if cheek is not None:
-            p.add(box(cheek[0], cheek[1], bevel=0.003), bmat)
-        p.add(box((0.0, 0.002, z_b + 0.014 + pad_t * 0.5),
-                  (w + 0.002, 0.086, pad_t), bevel=0.002, segs=1), "rubber")
+            p.add(box(cheek[0], cheek[1], bevel=0.003, segs=2), bmat)
+            for dz in (-0.022, 0.0, 0.022):
+                p.add(box((cheek[0][0], cheek[0][1] + cheek[1][1] * 0.5 - 0.0008,
+                           cheek[0][2] + dz),
+                          (cheek[1][0] * 0.66, 0.0030, 0.0050), bevel=0.0), "port")
+        # 托垫：钢垫板 + 倒角橡胶垫 + 三道防滑暗槽
+        p.add(box((0.0, 0.002, z_b + 0.015), (w + 0.001, 0.074, 0.007), bevel=0.0020,
+                  segs=1), "steel_dark")
+        p.add(box((0.0, 0.002, z_b + 0.018 + pad_t * 0.5),
+                  (w + 0.002, 0.086, pad_t), bevel=0.0028, segs=1), "rubber")
+        for i in range(3):
+            p.add(box((0.0, 0.002 - 0.028 + 0.028 * i, z_b + 0.018 + pad_t - 0.0006),
+                      (w - 0.010, 0.0060, 0.0024), bevel=0.0), "port")
         return p
 
     up = [(z_a, 0.030), (z_a + 0.008, 0.042), (z_b - 0.008, 0.036), (z_b + 0.004, 0.030),
@@ -1099,6 +1430,33 @@ def _folding_stocks(hinge_z=0.146, width=0.044, mat="polymer"):
         "stock_sniper", up, lo, width + 0.004, mat, pad_t=0.020,
         cheek=((0.0, 0.062, z_b - 0.030), (width * 0.8, 0.024, 0.092)))
     return out
+
+
+def _buffer_tube_cn(base, z0, z1, y=0.008, r=0.0175):
+    """缓冲管外露段的细节：铸造端板 + 齿圈螺母 + 限位环 + 齿槽 + 侧面 QD 座。"""
+    base.add(tube((0.0, y, z0 + 0.004), r + 0.0060, 0.0050, 0.008, axis="z", segs=16,
+                  bevel=0.0008), "steel_dark")
+    # 齿圈螺母 + 十二个滚花齿
+    base.add(tube((0.0, y, z0 + 0.017), r + 0.0040, r - 0.0010, 0.014, axis="z",
+                  segs=14, bevel=0.0008), "steel")
+    for i in range(12):
+        a = math.radians(30.0 * i)
+        base.add(box((math.cos(a) * (r + 0.0044), y + math.sin(a) * (r + 0.0044),
+                      z0 + 0.017), (0.0024, 0.0036, 0.011), bevel=0.0,
+                     rot=(0.0, 0.0, math.degrees(a))), "steel_dark")
+    # 中段限位环 ×2
+    for zz in (z0 + 0.052, z0 + 0.084):
+        base.add(tube((0.0, y, zz), r + 0.0018, r, 0.007, axis="z", segs=14),
+                 "steel_dark")
+    # 左侧背带 QD 插座（外环 + 暗孔）
+    base.add(cyl((-(r + 0.0005), y - 0.006, z0 + 0.068), 0.0062, 0.0040, axis="x",
+                 segs=10, bevel=0.0006), "steel_dark")
+    base.add(cyl((-(r + 0.0018), y - 0.006, z0 + 0.068), 0.0034, 0.0034, axis="x",
+                 segs=8, bevel=0.0004), "port")
+    # 底部背带槽刻线 ×3
+    for zz in (z0 + 0.036, z0 + 0.060, z0 + 0.096):
+        base.add(box((0.0, y - r - 0.0004, zz), (0.0060, 0.0022, 0.012),
+                     bevel=0.0), "port")
 
 
 # ================================================================ QBZ95-1
@@ -1139,6 +1497,8 @@ def build_qbz95():
         slots.add(box((0.0, -0.010, z), (0.034, 0.030, 0.008), bevel=0.001), "port")
     hg.cut(slots, min_vol=0.45)
     base.merge(hg)
+    # 下护木底面的短附件导轨（前握把的可见安装座）
+    _rail_under_cn(base, -0.284, -0.236, -0.0202)
     # 护木前端的收口环 + 枪管螺母
     base.add(tube((0.0, 0.008, -0.396), 0.0225, 0.0130, 0.010, axis="z", segs=16),
              "steel")
@@ -1259,6 +1619,8 @@ def build_qjb95():
         slots.add(box((0.0, -0.024, z), (0.030, 0.010, 0.024), bevel=0.0015), "port")
     hg.cut(slots, min_vol=0.45)
     base.merge(hg)
+    # 下护木底面的短附件导轨（前握把的可见安装座）
+    _rail_under_cn(base, -0.296, -0.246, -0.0222)
     # 前端收口环 + 重型枪管节套
     base.add(tube((0.0, 0.010, -0.472), 0.0255, 0.0165, 0.012, axis="z", segs=16),
              "steel")
@@ -1358,6 +1720,8 @@ def build_qbz191():
     # ---- M-LOK 护木
     _mlok_guard_cn(base, -0.432, -0.166, y_c=0.013, w=0.050, h=0.066, cav_r=0.0205,
                    slot_z=[-0.212, -0.264, -0.316, -0.368])
+    # 护木前段的底置皮卡汀尼短轨（与 M-LOK 孔错开，前握把的安装座）
+    _rail_under_cn(base, -0.378, -0.320, -0.0208)
 
     # ---- 导气箍 + 导气管
     base.add(box((0.0, 0.018, -0.444), (0.038, 0.054, 0.030), bevel=0.003), "steel")
@@ -1380,6 +1744,7 @@ def build_qbz191():
     base.add(lathe([(0.138, 0.0195), (0.158, 0.0195), (0.160, 0.0175), (0.262, 0.0165),
                     (0.264, 0.0150)], segs=16, axis="z", origin=(0.0, 0.008)),
              "steel_dark")
+    _buffer_tube_cn(base, 0.138, 0.264, y=0.008, r=0.0175)
     for key, p in _telescoping_stocks(0.150, 0.116, 0.008, 0.046, "polymer").items():
         parts.append(p)
 
@@ -1438,6 +1803,8 @@ def build_qbz192():
     # ---- 短护木（3 组 M-LOK）
     _mlok_guard_cn(base, -0.318, -0.166, y_c=0.013, w=0.050, h=0.066, cav_r=0.0200,
                    slot_z=[-0.206, -0.248, -0.290])
+    # 短护木底面的短附件轨（与前握把同轴）
+    _rail_under_cn(base, -0.274, -0.218, -0.0208)
 
     # ---- 短行程活塞的导气箍（紧贴护木前端）
     base.add(box((0.0, 0.018, -0.330), (0.036, 0.050, 0.028), bevel=0.003), "steel")
@@ -1448,6 +1815,11 @@ def build_qbz192():
     barrel = [(-0.168, 0.0128), (-0.340, 0.0120), (MUZZLE_Z, 0.0102),
               (MUZZLE_Z, 0.0050), (MUZZLE_Z + 0.026, 0.0050)]
     base.add(lathe(barrel, segs=20, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    # 短管前段的枪管箍（导气箍前方）与枪管根部定位环
+    base.add(tube((0.0, BY, -0.356), 0.0156, 0.0118, 0.010, axis="z", segs=14,
+                  bevel=0.0008), "steel_dark")
+    base.add(tube((0.0, BY, -0.340), 0.0150, 0.0118, 0.006, axis="z", segs=14,
+                  bevel=0.0006), "steel")
     base.add(tube((-0.026, 0.002, -0.300), 0.0070, 0.0042, 0.003, axis="x", segs=12),
              "steel")
     for s in (-1.0, 1.0):
@@ -1455,6 +1827,10 @@ def build_qbz192():
     # 机匣尾的折叠托铰链座（折叠托本身在 Stock_* 里）
     base.add(box((0.0, 0.006, Z_REAR + 0.008), (0.040, 0.048, 0.022), bevel=0.003),
              "steel_dark")
+    base.add(cyl((0.0, 0.026, Z_REAR + 0.010), 0.0075, 0.036, axis="x", segs=12,
+                 bevel=0.0008), "steel")
+    base.add(box((0.0, -0.016, Z_REAR + 0.020), (0.018, 0.008, 0.014), bevel=0.0015,
+                 segs=1, rot=(20.0, 0.0, 0.0)), "steel")
     parts.append(base)
 
     # ---- 折叠托
@@ -1535,6 +1911,8 @@ def build_qbu191():
     barrel = [(-0.182, 0.0148), (-0.474, 0.0148), (-0.478, 0.0138),
               (MUZZLE_Z, 0.0138), (MUZZLE_Z, 0.0062), (MUZZLE_Z + 0.034, 0.0062)]
     base.add(lathe(barrel, segs=20, axis="z", origin=(0.0, BY), cap_end=False), "steel")
+    # ---- 两脚架：夹在导气箍前方的重枪管下（y_top=-0.004 压进枪管下沿）
+    _bipod(base, -0.530, y_top=-0.004, x_top=0.012, x_foot=0.066, y_foot=-0.142)
     # 枪管护箍：三道加强环沿枪管均布
     for z in (-0.530, -0.600, -0.670):
         base.add(tube((0.0, BY, z), 0.0166, 0.0136, 0.008,
@@ -1566,15 +1944,28 @@ def build_qbu191():
                      segs=10, bevel=0.0), "steel")
     base.add(box((0.0, SCOPE_TOP - 0.0004, -0.027), (0.0060, 0.0014, 0.094),
                  bevel=0.0), "port")
+    # 镜座两侧的夹紧钢板 + 六角锁紧螺母 + 前后两处后坐限位块
+    ym = (RAIL_TOP + SCOPE_TOP) * 0.5
+    for s in (-1.0, 1.0):
+        base.add(box((s * 0.0168, ym, (sz0 + sz1) * 0.5), (0.0040, SCOPE_TOP - RAIL_TOP - 0.008,
+                          sz1 - sz0 - 0.016), bevel=0.0014, segs=1), "steel_dark")
+        for z in (-0.080, -0.014, 0.040):
+            base.add(cyl((s * 0.0196, RAIL_TOP + 0.009, z), 0.0040, 0.0042, axis="x",
+                         segs=10, bevel=0.0006), "steel")
+        for z in (-0.092, 0.050):
+            base.add(box((s * 0.0136, RAIL_TOP + 0.002, z), (0.0050, 0.012, 0.014),
+                         bevel=0.0012, segs=1), "steel")
     for s in (-1.0, 1.0):
         _rivet(base, (s * 0.0254, -0.026, 0.142), r=0.0026, h=0.002)
     parts.append(base)
 
-    # ---- 缓冲管 + 高托腮伸缩托
+    # ---- 缓冲管 + 高托腮伸缩托（精射型：加高可调托腮 + 调节钮 + 托底独脚架接口）
     base.add(lathe([(0.140, 0.0200), (0.162, 0.0200), (0.164, 0.0180), (0.268, 0.0170),
                     (0.270, 0.0155)], segs=16, axis="z", origin=(0.0, 0.008)),
              "steel_dark")
-    for key, p in _telescoping_stocks(0.152, 0.120, 0.008, 0.048, "polymer").items():
+    _buffer_tube_cn(base, 0.140, 0.270, y=0.008, r=0.0188)
+    for key, p in _telescoping_stocks(0.152, 0.120, 0.008, 0.048, "polymer",
+                                      precision=True).items():
         parts.append(p)
 
     # ---- 弹匣（5.8mm 加长匣）
