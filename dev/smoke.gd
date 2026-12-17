@@ -1777,21 +1777,29 @@ func _ready() -> void:
 			str(player.loadout_ids), str(GameState.deployed_slot_keys)])
 		_fail()
 
-	# 背包物品超过胸挂网格时必须扩行并可滚动，而不是把卡片变成 cell=-1 丢掉。
+	# 背包物品超过胸挂网格时不得消失：进「放不下」名单、容量标签标红、部署被拦，
+	# 库存数量仍在（可取回/换大胸挂）。网格行数恒等于胸挂模板（见 loadout_check）。
+	var overflow_ids: Array[String] = []
 	for ammo_entry: Dictionary in Items.all_ammo():
 		var aid := String(ammo_entry.get("id", ""))
 		if aid != "":
 			GameState.add_item(aid, 1)
+			overflow_ids.append(aid)
 	InventoryUI.open()
-	var overflow_ok: bool = InventoryUI._rows > InventoryUI._base_rows \
-		and not InventoryUI._has_unplaced(InventoryUI._cards)
+	var counts_ok := true
+	for aid in overflow_ids:
+		if GameState.item_count(aid) < 1:
+			counts_ok = false
+	var unfit_ok: bool = not InventoryUI._model.unfit_ids().is_empty()
+	var label_ok: bool = String(InventoryUI._capacity_label.text).contains("放不下")
+	var gate_ok: bool = not InventoryUI.validate_deploy()
 	InventoryUI.close()
-	if overflow_ok:
-		print("SMOKE: 背包溢出扩行 OK (%d → %d 行)" % [
-			InventoryUI._base_rows, InventoryUI._rows])
+	if counts_ok and unfit_ok and label_ok and gate_ok:
+		print("SMOKE: 背包溢出进放不下名单 OK (%d 种弹药, 网格 %d×%d)" % [
+			overflow_ids.size(), InventoryUI._cols, InventoryUI._rows])
 	else:
-		push_error("SMOKE: 背包溢出仍丢卡片 (rows=%d base=%d)" % [
-			InventoryUI._rows, InventoryUI._base_rows])
+		push_error("SMOKE: 背包溢出丢失或门禁失效 (counts=%s unfit=%s label=%s gate=%s)" % [
+			str(counts_ok), str(unfit_ok), str(label_ok), str(gate_ok)])
 		_fail()
 
 	# AI 同层进楼：玩家站在楼内时，敌人应返回 walk 目标而不是只找地面掩体。
