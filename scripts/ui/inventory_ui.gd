@@ -37,11 +37,12 @@ const KIND_COLOR := {
 	"mission": Color(0.96, 0.71, 0.24, 1.0),
 	"equipment": Color(0.38, 0.62, 0.42, 1.0),
 	"deployable": Color(0.38, 0.62, 0.42, 1.0),
+	"weapon": Color(0.66, 0.46, 0.32, 1.0),
 }
-## 一键整理的类别顺序：配件/瞄具在前，任务道具压底。
+## 一键整理的类别顺序：武器在前，配件/瞄具随后，任务道具压底。
 const KIND_ORDER := {
-	"attachment": 0, "optic": 1, "mag": 2, "shell": 3, "ammo": 4,
-	"consumable": 5, "equipment": 6, "deployable": 7, "mission": 8,
+	"weapon": 0, "attachment": 1, "optic": 2, "mag": 3, "shell": 4, "ammo": 5,
+	"consumable": 6, "equipment": 7, "deployable": 8, "mission": 9,
 }
 var _sort_next := false
 
@@ -291,7 +292,8 @@ func _zone_summary() -> String:
 ## 卡片 key → 模型里的物品 key：库存物品直接用 id；UI 专属卡保留带前缀的 key。
 func _model_key(card_key: String) -> String:
 	if card_key.begins_with("att:") or card_key.begins_with("optic:") \
-			or card_key.begins_with("mag:") or card_key.begins_with("shell:"):
+			or card_key.begins_with("mag:") or card_key.begins_with("shell:") \
+			or card_key.begins_with("gun:"):
 		return card_key
 	for prefix in ["gear:", "deploy:", "mission:", "use:", "ammo:"]:
 		if card_key.begins_with(prefix):
@@ -301,7 +303,8 @@ func _model_key(card_key: String) -> String:
 
 func _is_extra_key(key: String) -> bool:
 	return key.begins_with("att:") or key.begins_with("optic:") \
-		or key.begins_with("mag:") or key.begins_with("shell:")
+		or key.begins_with("mag:") or key.begins_with("shell:") \
+		or key.begins_with("gun:")
 
 
 func _update_grid_size() -> void:
@@ -537,7 +540,7 @@ func _build() -> void:
 	_capacity_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	right.add_child(_capacity_label)
 
-	# --- 底：悬停/选中物品的说明 + 操作提示 ---
+	# --- 底：悬停/选中物品的说明 + 操作反馈 ---
 	box.add_child(TacticalUIScript.hline(TacticalUIScript.TEXT_FAINT))
 	var info_head := HBoxContainer.new()
 	info_head.add_theme_constant_override("separation", 10)
@@ -621,25 +624,10 @@ func _refresh() -> void:
 	# 于是副标题写着「物资 7」、网格里只有 5 张卡。
 	_subtitle.text = "配件 %d　·　物资 %d" % [
 		GameState.equipped_attachments.size(), GameState.inventory_stack_count()]
-	var prefix: String = "%s　·　" % _feedback if _feedback != "" else ""
-	_footer.text = prefix + "拖拽整理 · R 旋转 · G 丢弃 · %s 医疗菜单 · %s / ESC 关闭" % [
-		_action_key("medical_menu", "H"), _action_key("inventory", "TAB")]
+	# 底部只显示实际操作反馈，不再常驻「R 旋转 / G 丢弃 / 按键关闭」等开场操作提示。
+	_footer.text = _feedback
 	_restyle_cards()
 	_refresh_details()
-
-
-## 读取动作当前键名，改键后背包底部的提示跟着变。
-func _action_key(action: String, fallback: String) -> String:
-	for ev in InputMap.action_get_events(action):
-		if ev is InputEventKey:
-			var key := ev as InputEventKey
-			var code: int = key.physical_keycode
-			if code == 0:
-				code = key.keycode
-			if code != 0:
-				var text := OS.get_keycode_string(code)
-				return "Esc" if text == "Escape" else text
-	return fallback
 
 
 func _refresh_equipment(player: Player) -> void:
@@ -1120,11 +1108,33 @@ func _refresh_grid() -> void:
 			"action": Callable(),
 		})
 
+	# 随身枪械：真相源是 player.loadout_ids（枪位），这里只按携带名单补出摆放卡。
+	# 枪不写进 GameState.inventory，走 _extras 的 gun: 前缀通道；移除也回到枪位/部署名单上做。
+	if player != null:
+		for gi in player.loadout_ids.size():
+			var wid := String(player.loadout_ids[gi])
+			var wdef: WeaponDef = WeaponDefs.by_id(wid)
+			if wdef == null:
+				continue
+			var wsize := _weapon_card_size(wdef)
+			var held := player.weapon != null and player.weapon.index == gi
+			cards.append({
+				"key": "gun:%d:%s" % [gi, wid],
+				"id": wid,
+				"kind": "weapon",
+				"name": wdef.display_name,
+				"base_w": wsize.x, "base_h": wsize.y,
+				"text": ("●" if held else "") + wdef.display_name,
+				"color": attach_col,
+				"action": _switch_weapon.bind(gi),
+				"gun_index": gi,
+			})
+
 	if _sort_next:
 		_sort_next = false
 		cards.sort_custom(_compare_cards)
 
-	# 把 UI 专属卡（已装/携带配件、瞄具、弹匣、霰弹）登记给模型，和库存物资共用同一张网格与分区规则。
+	# 把 UI 专属卡（已装/携带配件、瞄具、弹匣、霰弹、随身枪械）登记给模型，和库存物资共用同一张网格与分区规则。
 	var extras: Array = []
 	for card: Dictionary in cards:
 		var key := String(card.get("key", ""))
@@ -1321,7 +1331,20 @@ func _item_size(kind: String, id: String, info: Dictionary = {}) -> Vector2i:
 			if id == "wire_obstacle":
 				return Vector2i(2, 1)
 			return Vector2i.ONE
+		"weapon":
+			return _weapon_card_size(WeaponDefs.by_id(id))
 	return Vector2i.ONE
+
+
+## 武器在网格里的占格：手枪 2×1，狙击枪 4×2，其余长枪 3×1。
+func _weapon_card_size(def: WeaponDef) -> Vector2i:
+	if def == null:
+		return Vector2i.ONE
+	if def.slot == "sidearm":
+		return Vector2i(2, 1)
+	if def.model_style == "sniper":
+		return Vector2i(4, 2)
+	return Vector2i(3, 1)
 
 
 func _mark_used(used: Array, cell: Vector2i, w: int, h: int) -> void:
@@ -1540,6 +1563,10 @@ func _detail_meta_text(card: Dictionary) -> String:
 		"deployable":
 			bits.append("部署物　%.1f kg" % GearDefs.weight(id))
 			bits.append("剩余 %d" % GameState.deployable_left(id))
+		"weapon":
+			var wdef := WeaponDefs.by_id(id)
+			if wdef != null:
+				bits.append("随身武器　%s" % WeaponDefs.slot_label(wdef.slot))
 	if bool(card.get("mark", false)):
 		bits.append("● 当前装用")
 	return "　·　".join(bits)
@@ -1562,6 +1589,8 @@ func _detail_desc_text(card: Dictionary) -> String:
 			return String(Items.item(id).get("desc", ""))
 		"mag", "shell":
 			return ""
+		"weapon":
+			return "点击切换当前手持，拖到网格外可收回枪库（不携带）；至少保留一把枪。"
 	return ""
 
 
@@ -1655,6 +1684,12 @@ func _finish_drag_at(cell: Vector2i) -> void:
 		else:
 			_feedback = "放不下（越界 / 跨隔断 / 重叠），已退回原位"
 	else:
+		# 枪卡拖出网格 = 从携带名单卸下（不是塞进物资库暂存，网格不能变成第二真相）。
+		var out_card := _card_by_key(key)
+		if String(out_card.get("kind", "")) == "weapon":
+			_end_drag_state()
+			_drop_gun(int(out_card.get("gun_index", -1)), false)
+			return
 		# 拖到网格外 = 放回物资库，本次部署不携带；空出格子给别的物资。
 		var mkey2 := _model_key(key)
 		if _model.unplace_to_stash(mkey2):
@@ -1761,6 +1796,9 @@ func _drop_hovered_or_selected() -> void:
 	var id := String(card.get("id", ""))
 	var name_text := String(card.get("name", id))
 	var kind := String(card.get("kind", ""))
+	if kind == "weapon":
+		_drop_gun(int(card.get("gun_index", -1)))
+		return
 	if kind == "mag":
 		_drop_mag(String(card.get("key", "")).trim_prefix("mag:").to_int())
 		return
@@ -1875,10 +1913,16 @@ func _drop_optic(id: String) -> void:
 	_refresh()
 
 
-## 丢出随身武器：至少保留一把；重建武器列表后按 id 还原其余枪的弹匣。
-func _drop_gun(index: int) -> void:
+## 移除随身武器（drop_to_ground=false 表示拖出网格卸下，不生成地面掉落箱）。
+## 至少保留一把枪，绝不把空名单交给 weapon.setup_with（那会回退成全部武器）；
+## 成功后以 player.loadout_ids 为准同步 GameState.deployed_weapon_ids / deployed_slot_keys。
+func _drop_gun(index: int, drop_to_ground: bool = true) -> void:
 	var player := _player()
 	if player == null:
+		return
+	if player.loadout_ids.is_empty():
+		_feedback = "枪位是空的"
+		_refresh()
 		return
 	var def := _loadout_def(player, index)
 	if def == null:
@@ -1890,19 +1934,38 @@ func _drop_gun(index: int) -> void:
 		_refresh()
 		return
 	var name_text := def.display_name
+	var old_slots: Array[String] = []
+	for raw_slot in GameState.deployed_slot_keys:
+		old_slots.append(String(raw_slot))
 	var dropped_id := player.drop_weapon(index)
 	if dropped_id == "":
 		_feedback = "无法丢出这把枪"
 		_refresh()
 		return
-	if index < GameState.deployed_slot_keys.size():
-		GameState.deployed_slot_keys.remove_at(index)
-	if index < GameState.deployed_weapon_ids.size():
-		GameState.deployed_weapon_ids.remove_at(index)
+	if index >= 0 and index < old_slots.size():
+		old_slots.remove_at(index)
+	GameState.deployed_weapon_ids.clear()
+	GameState.deployed_slot_keys.clear()
+	for i in player.loadout_ids.size():
+		var wid := String(player.loadout_ids[i])
+		GameState.deployed_weapon_ids.append(wid)
+		var slot_key := ""
+		if i < old_slots.size():
+			slot_key = old_slots[i]
+		else:
+			var wd := WeaponDefs.by_id(wid)
+			if wd != null and wd.slot == "sidearm":
+				slot_key = "sidearm"
+			else:
+				slot_key = "large1" if not GameState.deployed_slot_keys.has("large1") else "large2"
+		GameState.deployed_slot_keys.append(slot_key)
 	_hover_gun_index = -1
 	_selected_gun_index = -1
-	_spawn_dropped_item(dropped_id, name_text)
-	_feedback = "已丢出 %s" % name_text
+	if drop_to_ground:
+		_spawn_dropped_item(dropped_id, name_text)
+		_feedback = "已丢出 %s" % name_text
+	else:
+		_feedback = "%s 已收回枪库（不携带）" % name_text
 	_refresh()
 
 

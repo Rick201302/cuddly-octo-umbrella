@@ -560,6 +560,9 @@ func set_extras(list: Array) -> void:
 
 
 func item_kind(id: String) -> String:
+	# 枪械不是库存堆叠物：UI 以 gun: 前缀的 extra 卡把枪位带进网格，类别单独记为 weapon。
+	if id.begins_with("gun:"):
+		return "weapon"
 	var key := canonical(id)
 	if ItemsScript.is_ammo(key):
 		return "ammo"
@@ -816,6 +819,9 @@ func unfit_keys() -> Array:
 			out.append(id)
 	for k in _extras.keys():
 		var key := String(k)
+		if String(_extras[k].get("kind", "")) == "weapon":
+			# 枪由枪位（player.loadout_ids）携带，网格只是摆放视图：摆不下只由 UI 如实显示，不拦部署。
+			continue
 		if not _pieces.has(key) and not _stash.has(key):
 			out.append(key)
 	out.sort()
@@ -1077,7 +1083,8 @@ func load_grid_dict(raw: Variant) -> void:
 			var arr: Array = carr
 			var key := String(k)
 			if not key.begins_with("att:") and not key.begins_with("optic:") \
-					and not key.begins_with("mag:") and not key.begins_with("shell:"):
+					and not key.begins_with("mag:") and not key.begins_with("shell:") \
+					and not key.begins_with("gun:"):
 				key = canonical(key)
 			_pieces[key] = {
 				"cell": Vector2i(int(arr[0]), int(arr[1])),
@@ -1088,7 +1095,8 @@ func load_grid_dict(raw: Variant) -> void:
 		for k in (stash as Array):
 			var sk := String(k)
 			if not sk.begins_with("att:") and not sk.begins_with("optic:") \
-					and not sk.begins_with("mag:") and not sk.begins_with("shell:"):
+					and not sk.begins_with("mag:") and not sk.begins_with("shell:") \
+					and not sk.begins_with("gun:"):
 				sk = canonical(sk)
 			_stash[sk] = true
 	# 保存的格子若因模板/尺码变化失效，reconcile 会重排或归入 unfit。
