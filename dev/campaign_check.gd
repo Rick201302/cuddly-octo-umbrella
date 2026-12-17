@@ -119,7 +119,7 @@ func _ready() -> void:
 	_check(int(plan2.get("required_count", 0)) == 1, "第 4 章应只有 1 个必做目标")
 	director.free()
 
-	# 教学：按 at 秒逐条弹一次。
+	# 教学：默认不自动弹横幅（非必要提示已关），显式 show_tip 才出。
 	var hud := StubHud.new()
 	add_child(hud)
 	var tutorial := CampaignTutorialScript.new()
@@ -131,8 +131,9 @@ func _ready() -> void:
 	tutorial._process(1.1)
 	tutorial._process(2.0)
 	tutorial._process(10.0)
-	_check(hud.shown.size() == 2, "教学应只弹 2 条，实际 %d" % hud.shown.size())
-	_check(hud.shown[0] == "提示 A" and hud.shown[1] == "提示 B", "教学文本或顺序不对")
+	_check(hud.shown.size() == 0, "教学不应自动弹横幅，实际 %d" % hud.shown.size())
+	tutorial.show_tip(0)
+	_check(hud.shown.size() == 1 and hud.shown[0] == "提示 A", "显式 show_tip 应只弹指定一条")
 	tutorial.stop()
 	tutorial.free()
 	hud.free()

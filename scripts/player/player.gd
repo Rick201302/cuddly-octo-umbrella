@@ -2458,15 +2458,16 @@ func spo2_value() -> float:
 
 # ---------------------------------------------------------------- 测量
 
-## 部位能不能放袖带/探头：能测返回 ""，不能则返回原因。
-## 七部位任意一处都能测——袖带套手臂、探头贴胸腹或腿都一样出数。
+## 部位能不能测脉搏：能测返回 ""，不能则返回原因。
+## 脉搏只在手臂（腕部/袖带）测；胸、腹、腿不是测脉搏的位置。
+const MEASURE_ZONES := ["arm_l", "arm_r"]
 func can_measure(zone: String) -> String:
 	if not is_alive() or downed:
 		return "当前无法测量"
 	if measuring():
 		return "正在测量"
-	if not (zone in PART_ZONES):
-		return "这个部位测不了"
+	if not (zone in MEASURE_ZONES):
+		return "仅限手臂"
 	if part_ratio(zone) <= 0.15:
 		return "这一部位已废"
 	if bleeding and bleed_zone == zone and bleed_tier >= 3:

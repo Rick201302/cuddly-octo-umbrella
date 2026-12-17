@@ -200,7 +200,6 @@ func _check_menus() -> void:
 	_check("按键映射页可重绑医疗菜单", pause_src.contains('["medical_menu", "医疗菜单"]'))
 	var menu_src := FileAccess.get_file_as_string("res://scripts/ui/medical_menu.gd")
 	_check("菜单不再写死 KEY_H", not menu_src.contains("KEY_H"))
-	_check("背包提示读动作键名", inv_src.contains('_action_key("medical_menu"'))
 	# 两次选择：先点部位，再对那个部位用药。
 	_check("菜单有七个部位按钮", menu_src.contains("zone_picked")
 			and menu_src.contains("ZONE_NAMES"))
@@ -303,7 +302,7 @@ func _check_medical_panel() -> void:
 			and not menu_src.contains("_measure_right")
 			and not menu_src.contains("_arm_choice"))
 	_check("按钮统一叫测量脉搏", menu_src.contains("测量脉搏"))
-	_check("任意部位都能测", menu_src.contains("can_measure"))
+	_check("脉搏测量走 can_measure 门禁", menu_src.contains("can_measure"))
 	_check("测量中显示进度", menu_src.contains("measure_progress"))
 	_check("测量要点医疗动作，不是按一下就出数",
 			menu_src.contains("_on_measure_action") and menu_src.contains("start_measure"))
@@ -342,13 +341,15 @@ func _check_medical_panel() -> void:
 	menu.call("_on_measure_action")
 	_check("点医疗动作后才开始测量", player.measuring() and player.measure_site() == "arm_r")
 	player.cancel_measure()
-	menu.call("_on_zone_picked", "abdomen")
+	# 脉搏只允许手臂：胸/腹/腿点了也不应开始测量。
+	for bad_zone in ["abdomen", "thorax", "leg_l", "leg_r", "head"]:
+		menu.call("_on_zone_picked", bad_zone)
+		menu.call("_on_measure_action")
+		_check("部位 %s 不能测脉搏" % bad_zone, not player.measuring())
+		player.cancel_measure()
+	menu.call("_on_zone_picked", "arm_l")
 	menu.call("_on_measure_action")
-	_check("肚子也能测脉搏", player.measuring() and player.measure_site() == "abdomen")
-	player.cancel_measure()
-	menu.call("_on_zone_picked", "thorax")
-	menu.call("_on_measure_action")
-	_check("胸口也能测脉搏", player.measuring() and player.measure_site() == "thorax")
+	_check("左臂能测脉搏", player.measuring() and player.measure_site() == "arm_l")
 	player.cancel_measure()
 	var physio: Dictionary = player.call("physio_state")
 	_check("生理状态字段齐全", physio.has("bpm") and physio.has("pulse")

@@ -115,11 +115,9 @@ func _move_input() -> bool:
 
 
 func _announce() -> void:
-	if _done or hud == null or not is_instance_valid(hud):
-		return
-	var text := String(_steps[_index].get("text", ""))
-	if text != "" and hud.has_method("show_banner"):
-		hud.show_banner(text, 5.0)
+	# 不再自动弹操控说明横幅（按W前进这类非必要提示已按需求关闭）；
+	# 步骤判定与推进保留，训练合同仍按做到才换步。
+	return
 
 
 func _finish() -> void:

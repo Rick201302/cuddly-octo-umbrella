@@ -610,14 +610,8 @@ func _refresh_measure() -> void:
 	if reason == "":
 		_measure_note.text = ""
 		return
-	# 还有别的部位能测：只说明当前部位为什么不行，玩家换一处点就行。
-	for zone: String in ZONES:
-		if zone != _selected and player.can_measure(zone) == "":
-			_measure_note.text = "%s：%s" % [
-				String(ZONE_NAMES.get(_selected, _selected)), reason]
-			return
-	# 七处都不能测：这是没有可测部位的说明，不是某一处的原因。
-	_measure_note.text = "没有可测的部位"
+	# 不再铺解释性说明：不可测时按钮自身已禁用，无需另写一段原因文字。
+	_measure_note.text = ""
 
 
 ## 医疗动作区的第一行：测量脉搏。测量点就是人体图上点中的部位。
@@ -639,7 +633,7 @@ func _make_measure_row(player: Player) -> Control:
 	var reason: String = player.can_measure(_selected)
 	if reason != "":
 		button.disabled = true
-		button.text = "测量脉搏 · %s" % reason
+		button.text = "测量脉搏 · 不可用"
 		button.modulate = Color(1, 1, 1, 0.55)
 		return button
 	var cuffed: String = "监护仪读数" if player.device_owned() else "袖带估算"
@@ -657,7 +651,7 @@ func _on_measure_action() -> void:
 		return
 	if not player.start_measure(_selected):
 		var reason: String = player.can_measure(_selected)
-		_measure_note.text = "不能测：%s" % reason if reason != "" else ""
+		_measure_note.text = ""
 		_refresh_measure()
 		return
 	_measure_note.text = ""
