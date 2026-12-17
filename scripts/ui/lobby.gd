@@ -386,6 +386,10 @@ func _show_page(page_id: String) -> void:
 		Preloader.warm_lighting()
 	if not _pages.has(page_id):
 		return
+	# 升级树记下来源页：从生涯页进就退回生涯页，从每日任务进就退回每日任务。
+	if page_id == PAGE_TREE and _current_page != PAGE_TREE:
+		var origin := PAGE_CAREER if _current_page == PAGE_CAREER else PAGE_DAILY
+		(_pages[PAGE_TREE] as Control).set_meta("back_to", origin)
 	_current_page = page_id
 	for key in _pages:
 		(_pages[key] as Control).visible = String(key) == page_id
@@ -663,13 +667,20 @@ func _build_career_page() -> VBoxContainer:
 	tabs.add_theme_constant_override("separation", 8)
 	content.add_child(tabs)
 
-	for pair in [[CAREER_TAB_CONTRACT, "合同"], [CAREER_TAB_DATA, "数据"], [CAREER_TAB_ACH, "成就"]]:
+	for pair in [[CAREER_TAB_CONTRACT, "合同"], [CAREER_TAB_DATA, "数据"], [CAREER_TAB_PERMIT, "授权表"], [CAREER_TAB_ACH, "成就"]]:
 		var tab_id := String(pair[0])
 		var button := _make_button(String(pair[1]))
 		button.custom_minimum_size = Vector2(150, 34)
 		button.pressed.connect(_on_career_tab.bind(tab_id))
 		tabs.add_child(button)
 		_career_tab_buttons[tab_id] = button
+
+	var tree_btn := _make_button("升级树")
+	tree_btn.name = "CareerUpgradeTreeButton"
+	tree_btn.custom_minimum_size = Vector2(0, 48)
+	_style_primary(tree_btn)
+	tree_btn.pressed.connect(_show_page.bind(PAGE_TREE))
+	content.add_child(tree_btn)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -2053,6 +2064,8 @@ func _build_tree_page() -> Control:
 	margin.add_theme_constant_override("margin_bottom", 32)
 	page.add_child(margin)
 	var parts := _build_page_shell(PAGE_TREE, "升级树", "", PAGE_DAILY)
+	# 返回目标记在外层整屏页上（_go_back 读的是 _pages[PAGE_TREE] 的元数据）。
+	page.set_meta("back_to", PAGE_DAILY)
 	margin.add_child(parts[0])
 	var content: VBoxContainer = parts[1]
 

@@ -1,8 +1,8 @@
 class_name CampaignTutorial
 extends Node
 
-## 章节教学：按章节数据里的 tips.at 秒数弹 HUD 横幅，每条只弹一次。
-## 不做阻塞、不做检测——战役表里「是否强制」默认否，这里只负责提示。
+## 章节提示：tips 多为操作说明/非必要解释，setup 后不再自动按时弹横幅。
+## 需要时可由调用方显式调用 show_tip(index) 单条展示。
 
 var hud: Node = null
 var tips: Array = []
@@ -15,7 +15,7 @@ func setup(hud_ref: Node, tip_list: Array) -> void:
 	hud = hud_ref
 	tips = tip_list.duplicate(true)
 	elapsed = 0.0
-	running = true
+	running = false
 	_shown.clear()
 
 
@@ -23,17 +23,16 @@ func stop() -> void:
 	running = false
 
 
-func _process(delta: float) -> void:
+## 显式展示第 index 条提示；自动计时展示已关闭，只能由调用方主动触发。
+func show_tip(index: int) -> void:
+	if index < 0 or index >= tips.size():
+		return
+	var text := String((tips[index] as Dictionary).get("text", ""))
+	if text != "" and is_instance_valid(hud) and hud.has_method("show_banner"):
+		_shown[index] = true
+		hud.show_banner(text, 4.5)
+
+
+func _process(_delta: float) -> void:
 	if not running:
 		return
-	elapsed += delta
-	for i in tips.size():
-		if _shown.has(i):
-			continue
-		var tip: Dictionary = tips[i]
-		if elapsed < float(tip.get("at", 0.0)):
-			continue
-		_shown[i] = true
-		var text := String(tip.get("text", ""))
-		if text != "" and is_instance_valid(hud) and hud.has_method("show_banner"):
-			hud.show_banner(text, 4.5)

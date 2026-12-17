@@ -1038,15 +1038,9 @@ func _spawn_campaign_allies() -> void:
 		ally.bind(player, squad, i)
 
 
-## 战役教学：按章节 tips 的秒数弹横幅，只提示一次。
+## 战役提示横幅：章节 tips 多为操作说明/非必要解释，默认不再自动弹出。
 func _start_campaign_tutorial() -> void:
-	if hud == null or not GameState.campaign_active():
-		return
-	if _campaign_tutorial == null or not is_instance_valid(_campaign_tutorial):
-		_campaign_tutorial = CampaignTutorialScript.new()
-		_campaign_tutorial.name = "CampaignTutorial"
-		add_child(_campaign_tutorial)
-	_campaign_tutorial.setup(hud, GameState.campaign.tips())
+	return
 
 
 ## 训练场人物展示台：builder 只抛信号，建面板和开关都归这里管。
@@ -1225,7 +1219,6 @@ func _on_deployed() -> void:
 	if GameState.campaign_active():
 		_spawn_campaign_extras()
 		_spawn_campaign_allies()
-		_start_campaign_tutorial()
 		_request_mission_begin()
 		return
 	# 整备费 + 已选保单的保费：显示与 charge_deployment() 的实扣必须是同一个数。
