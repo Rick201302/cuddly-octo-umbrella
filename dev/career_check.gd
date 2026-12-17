@@ -2410,12 +2410,13 @@ func _check_raven_desktop() -> void:
 	desktop.open_app("permit")
 	_expect("PERMIT 打开", bool(window.get("visible")), str(window))
 	_expect("PERMIT 有内容", body.get_child_count() > 0, body.get_child_count())
-	# 补给商城与军械库已从电脑里移除，只剩基地的军火库立柜。
+	# 超市（supply）恢复为终端唯一购买入口；armory 为其兼容壳，默认落武器分区。
 	desktop.open_app("supply")
-	_expect("SUPPLY 已从桌面下架", not bool(window.get("visible")), str(window))
+	_expect("SUPPLY 超市打开", bool(window.get("visible")), str(window))
+	_expect("SUPPLY 有内容", body.get_child_count() > 0, body.get_child_count())
 	desktop.close_app()
 	desktop.open_app("armory")
-	_expect("ARMORY 已从桌面下架", not bool(window.get("visible")), str(window))
+	_expect("ARMORY 兼容壳打开", bool(window.get("visible")), str(window))
 	desktop.close_app()
 	desktop.open_app("gig")
 	_expect("GIG 打开", bool(window.get("visible")), str(window))

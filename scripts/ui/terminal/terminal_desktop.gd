@@ -19,8 +19,9 @@ const InsuranceAppScript := preload("res://scripts/ui/terminal/apps/insurance_ap
 const APPS := [
 	{"id": "mail", "name": "MAIL", "label_zh": "邮件", "script": MailAppScript},
 	{"id": "permit", "name": "PERMIT", "label_zh": "许可", "script": PermitAppScript},
-	# 补给商城 / 军械库已从电脑里移除（军械库改在基地的立柜上做）。
-	# SupplyAppScript / ArmoryAppScript 保留，要恢复直接加回 APPS。
+	# 超市：武器 / 物品 / 手雷 / 支援标记物统一在这一个入口买；旧军械库已并入超市，
+	# 不再单独占桌面图标（ArmoryAppScript 保留为超市武器分区的兼容壳）。
+	{"id": "supply", "name": "MARKET", "label_zh": "超市", "script": SupplyAppScript},
 	{"id": "archive", "name": "ARCHIVE", "label_zh": "图鉴", "script": ArchiveAppScript},
 	# PAWN 已停用：战利品自动出售。不要删 PawnAppScript / pawn_* 实现，以后可能恢复。
 	{"id": "gig", "name": "GIG", "label_zh": "零工", "script": GigAppScript},

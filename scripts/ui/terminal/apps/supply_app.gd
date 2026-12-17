@@ -1,113 +1,697 @@
 extends "res://scripts/ui/terminal/terminal_app.gd"
 
-## SUPPLY.NET：网上商城。左分类、右商品卡片，购买走 GameState.buy_item()，
-## 和部署台同一个扣款入口，价格也读同一份定义。
+## 超市（DARK ZONE MARKET）：暗区网格货架。
+## 四个分区：武器买断 / 医疗物资进背包 / 手雷买断并占携带位 / 支援标记物占携带位。
+## 扣款与拥有状态全部走 GameState 现成入口，这里只管展示与交互：
+## 点击商品格，或把商品格拖进右侧「结算背包」都能购买。
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const ItemsScript := preload("res://scripts/game/items.gd")
+const WeaponDefsScript := preload("res://scripts/weapons/weapon_defs.gd")
 
 const CATEGORIES := [
-	{"id": "medical", "name": "医疗"},
-	{"id": "throwable", "name": "投掷物"},
+	{"id": "weapon", "name": "武器"},
+	{"id": "item", "name": "物品"},
+	{"id": "throwable", "name": "手雷"},
+	{"id": "support", "name": "支援标记物"},
 ]
+const GRID_COLUMNS := 3
+const SLOT_SIZE := Vector2(196, 132)
+const DRAG_TYPE := "supply_item"
 
-var _grid: VBoxContainer
+
+## 一个暗区货格：面板不画默认底，由 _draw 自己铺暗底、细格线与四角定位角标。
+class GridSlot extends PanelContainer:
+	signal picked
+
+	const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+
+	var item: Dictionary = {}
+	var app: Node = null
+	var slot_index := 0
+	var _hover := false
+
+	func setup(data: Dictionary, index: int, owner_app: Node) -> void:
+		item = data
+		slot_index = index
+		app = owner_app
+		custom_minimum_size = Vector2(196, 132)
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if bool(item.get("can_buy", false)) else Control.CURSOR_ARROW
+		add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		tooltip_text = String(item.get("tip", ""))
+		name = "Slot_%s_%s" % [String(item.get("cat", "")), String(item.get("id", ""))]
+		set_meta("darkzone_grid_slot", true)
+		set_meta("slot_category", String(item.get("cat", "")))
+		set_meta("slot_id", String(item.get("id", "")))
+		mouse_entered.connect(_on_mouse_entered)
+		mouse_exited.connect(_on_mouse_exited)
+		build_content()
+
+	func _on_mouse_entered() -> void:
+		_hover = true
+		queue_redraw()
+
+	func _on_mouse_exited() -> void:
+		_hover = false
+		queue_redraw()
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_RESIZED:
+			queue_redraw()
+
+	## 暗区网格绘制：深色槽底 + 16px 细格线 + 内嵌定位框 + 四角角标 + 顶部色条。
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		if w <= 0.0 or h <= 0.0:
+			return
+		var can_buy := bool(item.get("can_buy", false))
+		var base := TacticalUIScript.SURFACE_CARD
+		if not can_buy:
+			base = TacticalUIScript.SURFACE_DISABLED
+		if _hover and can_buy:
+			base = TacticalUIScript.SURFACE_HOVER
+		draw_rect(Rect2(Vector2.ZERO, size), base, true)
+		# 暗区背景细格线
+		var step := 16.0
+		var line_col := Color(1.0, 1.0, 1.0, 0.035)
+		var x := step
+		while x < w:
+			draw_line(Vector2(x, 0.0), Vector2(x, h), line_col, 1.0)
+			x += step
+		var y := step
+		while y < h:
+			draw_line(Vector2(0.0, y), Vector2(w, y), line_col, 1.0)
+			y += step
+		# 内嵌货位框
+		var inner := TacticalUIScript.ACCENT_DIM if can_buy else TacticalUIScript.BORDER_SUBTLE
+		inner.a = 0.55 if can_buy else 0.5
+		draw_rect(Rect2(7.0, 7.0, w - 14.0, h - 14.0), inner, false, 1.0)
+		# 四角定位角标
+		var mark := TacticalUIScript.ACCENT if (_hover and can_buy) else (TacticalUIScript.ACCENT_DIM if can_buy else TacticalUIScript.TEXT_FAINT)
+		var arm := 9.0
+		var pad := 2.0
+		draw_line(Vector2(pad, pad), Vector2(pad + arm, pad), mark, 2.0)
+		draw_line(Vector2(pad, pad), Vector2(pad, pad + arm), mark, 2.0)
+		draw_line(Vector2(w - pad, pad), Vector2(w - pad - arm, pad), mark, 2.0)
+		draw_line(Vector2(w - pad, pad), Vector2(w - pad, pad + arm), mark, 2.0)
+		draw_line(Vector2(pad, h - pad), Vector2(pad + arm, h - pad), mark, 2.0)
+		draw_line(Vector2(pad, h - pad), Vector2(pad, h - pad - arm), mark, 2.0)
+		draw_line(Vector2(w - pad, h - pad), Vector2(w - pad - arm, h - pad), mark, 2.0)
+		draw_line(Vector2(w - pad, h - pad), Vector2(w - pad, h - pad - arm), mark, 2.0)
+		# 顶部色条：在售亮琥珀，灰掉则弱描边
+		draw_rect(Rect2(0.0, 0.0, w, 2.0), TacticalUIScript.ACCENT if can_buy else TacticalUIScript.BORDER_SUBTLE, true)
+		# 右下角条码刻度
+		var bar_col := TacticalUIScript.TEXT_FAINT
+		bar_col.a = 0.6
+		var bx := w - 34.0
+		var bars := [3.0, 1.0, 2.0, 1.0, 3.0, 2.0, 1.0]
+		for i in bars.size():
+			draw_rect(Rect2(bx, h - 11.0, float(bars[i]), 4.0), bar_col, true)
+			bx += float(bars[i]) + 1.0
+
+	func build_content() -> void:
+		var pad := MarginContainer.new()
+		pad.add_theme_constant_override("margin_left", 14)
+		pad.add_theme_constant_override("margin_right", 14)
+		pad.add_theme_constant_override("margin_top", 12)
+		pad.add_theme_constant_override("margin_bottom", 10)
+		pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(pad)
+		var col := VBoxContainer.new()
+		col.add_theme_constant_override("separation", 3)
+		col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pad.add_child(col)
+
+		var top := HBoxContainer.new()
+		top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		col.add_child(top)
+		var code := _make_label("%s-%02d" % [String(item.get("code", "ITM")), slot_index + 1], TacticalUIScript.FONT_XS, TacticalUIScript.ACCENT_DIM)
+		code.name = "CodeLabel"
+		code.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(code)
+		var status_col := TacticalUIScript.SUCCESS if bool(item.get("owned", false)) else (TacticalUIScript.ACCENT if bool(item.get("can_buy", false)) else TacticalUIScript.TEXT_DIM)
+		var status := _make_label(String(item.get("status", "")), TacticalUIScript.FONT_XS, status_col)
+		status.name = "StatusLabel"
+		top.add_child(status)
+
+		var name_label := _make_label(String(item.get("name", "")), TacticalUIScript.FONT_MD, TacticalUIScript.TEXT_PRIMARY)
+		name_label.name = "NameLabel"
+		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		col.add_child(name_label)
+
+		var sub := _make_label(String(item.get("sub", "")), TacticalUIScript.FONT_XS, TacticalUIScript.TEXT_DIM)
+		sub.name = "SubLabel"
+		sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		col.add_child(sub)
+
+		var spacer := Control.new()
+		spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		col.add_child(spacer)
+
+		var bottom := HBoxContainer.new()
+		bottom.add_theme_constant_override("separation", 6)
+		bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		col.add_child(bottom)
+		var price := _make_label("$%s" % _money(int(item.get("price", 0))), TacticalUIScript.FONT_MD, TacticalUIScript.ACCENT if bool(item.get("can_buy", false)) else TacticalUIScript.TEXT_DIM)
+		price.name = "PriceLabel"
+		price.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bottom.add_child(price)
+
+		var buy := Button.new()
+		buy.name = "BuyButton"
+		buy.text = String(item.get("action", "购买"))
+		buy.custom_minimum_size = Vector2(74, 28)
+		buy.focus_mode = Control.FOCUS_NONE
+		buy.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
+		if bool(item.get("can_buy", false)):
+			TacticalUIScript.style_primary_button(buy)
+		else:
+			buy.disabled = true
+		buy.pressed.connect(_on_buy_pressed)
+		bottom.add_child(buy)
+
+	func _make_label(text: String, font_size: int, color: Color) -> Label:
+		var l := Label.new()
+		l.text = text
+		l.add_theme_font_size_override("font_size", font_size)
+		l.add_theme_color_override("font_color", color)
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		return l
+
+	func _money(value: int) -> String:
+		var s := str(maxi(value, 0))
+		var out := ""
+		while s.length() > 3:
+			out = "," + s.substr(s.length() - 3) + out
+			s = s.substr(0, s.length() - 3)
+		return s + out
+
+	func _on_buy_pressed() -> void:
+		picked.emit()
+
+	## 点击格子本体（按钮自己会吃掉点击，不会重复触发）也购买。
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			accept_event()
+			picked.emit()
+
+	## 把在售商品拖进右侧「结算背包」即结算购买。
+	func _get_drag_data(_at_position: Vector2) -> Variant:
+		if not bool(item.get("can_buy", false)):
+			return null
+		var preview := PanelContainer.new()
+		preview.add_theme_stylebox_override("panel", TacticalUIScript.make_box(TacticalUIScript.SURFACE_PRESSED, TacticalUIScript.ACCENT, 0, 1, 10, 6))
+		var pl := Label.new()
+		pl.text = "拖入背包  %s  $%d" % [String(item.get("name", "")), int(item.get("price", 0))]
+		pl.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
+		pl.add_theme_color_override("font_color", TacticalUIScript.ACCENT_HOVER)
+		preview.add_child(pl)
+		set_drag_preview(preview)
+		return drag_payload()
+
+	## 拖拽负载（单独拆出，方便检查脚本直接取用，不触发真实拖拽预览）。
+	func drag_payload() -> Dictionary:
+		if not bool(item.get("can_buy", false)):
+			return {}
+		return {"type": "supply_item", "cat": String(item.get("cat", "")), "id": String(item.get("id", ""))}
+
+
+## 右侧结算背包：既是迷你网格背包，也是拖拽落点。
+class BackpackDrop extends PanelContainer:
+	var app: Node = null
+	var _hot := false
+
+	func _ready() -> void:
+		_apply_style()
+
+	func _can_drop_data(_at_position: Vector2, data: Variant) -> bool:
+		var ok := data is Dictionary and String(data.get("type", "")) == "supply_item"
+		if ok:
+			_set_hot(true)
+		return ok
+
+	func _drop_data(_at_position: Vector2, data: Variant) -> void:
+		_set_hot(false)
+		if app != null and data is Dictionary:
+			app.call("_purchase_from_drag", String(data.get("cat", "")), String(data.get("id", "")))
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_DRAG_END or what == NOTIFICATION_MOUSE_EXIT:
+			_set_hot(false)
+
+	func _set_hot(value: bool) -> void:
+		if _hot == value:
+			return
+		_hot = value
+		_apply_style()
+
+	func _apply_style() -> void:
+		var border := TacticalUIScript.ACCENT if _hot else TacticalUIScript.BORDER_SUBTLE
+		var bg := TacticalUIScript.SURFACE_HOVER if _hot else TacticalUIScript.SURFACE_CARD
+		add_theme_stylebox_override("panel", TacticalUIScript.make_box(bg, border, 0, 1, 10, 10))
+
+
+var _grid: GridContainer
 var _cash: Label
-var _category := "medical"
+var _feed: Label
+var _limits: Label
+var _tray: BackpackDrop
+var _tabs: Dictionary = {}
+var _category := "weapon"
+var _last_purchase: Dictionary = {}
+var _last_error := ""
 
 
 func _build() -> void:
-	var split := HBoxContainer.new()
-	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.add_theme_constant_override("separation", 14)
-	add_child(split)
-
-	var side := VBoxContainer.new()
-	side.custom_minimum_size = Vector2(160, 0)
-	side.add_theme_constant_override("separation", 6)
-	split.add_child(side)
-
-	for cat in CATEGORIES:
-		var btn := Button.new()
-		btn.text = String(cat.get("name", ""))
-		btn.custom_minimum_size = Vector2(0, 36)
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.add_theme_font_size_override("font_size", TacticalUIScript.FONT_BODY)
-		btn.pressed.connect(_set_category.bind(String(cat.get("id", ""))))
-		side.add_child(btn)
-
-	_cash = Label.new()
-	_cash.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
-	_cash.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
-	side.add_child(_cash)
-
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	split.add_child(scroll)
-
-	_grid = VBoxContainer.new()
-	_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_grid.add_theme_constant_override("separation", 6)
-	scroll.add_child(_grid)
-
+	name = "SupplyApp"
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	set_meta("app_id", "supply")
+	add_theme_constant_override("separation", 8)
+	_build_header()
+	_build_tabs()
+	add_child(TacticalUIScript.hline())
+	_build_body()
 	_refresh()
 
 
+func _build_header() -> void:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 12)
+	add_child(head)
+
+	var titles := VBoxContainer.new()
+	titles.add_theme_constant_override("separation", 0)
+	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(titles)
+
+	var title := Label.new()
+	title.text = "超市 · DARK ZONE MARKET"
+	title.add_theme_font_size_override("font_size", TacticalUIScript.FONT_MD)
+	title.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
+	titles.add_child(title)
+
+	var sub := Label.new()
+	sub.text = "暗区军需与补给 · 点击货格或拖进右侧背包购买"
+	sub.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
+	sub.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	titles.add_child(sub)
+
+	var wallet := VBoxContainer.new()
+	wallet.add_theme_constant_override("separation", 0)
+	wallet.alignment = BoxContainer.ALIGNMENT_CENTER
+	head.add_child(wallet)
+
+	var cash_cap := Label.new()
+	cash_cap.text = "CREDITS // 余额"
+	cash_cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	cash_cap.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
+	cash_cap.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	wallet.add_child(cash_cap)
+
+	_cash = Label.new()
+	_cash.name = "CashLabel"
+	_cash.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_cash.add_theme_font_size_override("font_size", TacticalUIScript.FONT_LG)
+	_cash.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
+	wallet.add_child(_cash)
+
+
+func _build_tabs() -> void:
+	var row := HBoxContainer.new()
+	row.name = "CategoryTabs"
+	row.add_theme_constant_override("separation", 6)
+	add_child(row)
+	for cat in CATEGORIES:
+		var id := String(cat.get("id", ""))
+		var btn := Button.new()
+		btn.name = "Tab_" + id
+		btn.text = String(cat.get("name", ""))
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.custom_minimum_size = Vector2(108, 32)
+		btn.add_theme_font_size_override("font_size", TacticalUIScript.FONT_BODY)
+		btn.pressed.connect(_set_category.bind(id))
+		btn.set_meta("category", id)
+		row.add_child(btn)
+		_tabs[id] = btn
+
+
+func _build_body() -> void:
+	var split := HBoxContainer.new()
+	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	split.add_theme_constant_override("separation", 12)
+	add_child(split)
+
+	var scroll := ScrollContainer.new()
+	scroll.name = "ShopScroll"
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	split.add_child(scroll)
+
+	_grid = GridContainer.new()
+	_grid.name = "ShopGrid"
+	_grid.columns = GRID_COLUMNS
+	_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_grid.add_theme_constant_override("h_separation", 8)
+	_grid.add_theme_constant_override("v_separation", 8)
+	_grid.set_meta("darkzone_grid", true)
+	_grid.set_meta("columns", GRID_COLUMNS)
+	scroll.add_child(_grid)
+
+	var rail := PanelContainer.new()
+	var rail_box := TacticalUIScript.make_box(TacticalUIScript.SURFACE, TacticalUIScript.BORDER_SUBTLE, 0, 1, 10, 10)
+	rail.add_theme_stylebox_override("panel", rail_box)
+	rail.custom_minimum_size = Vector2(196, 0)
+	rail.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	split.add_child(rail)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	rail.add_child(col)
+
+	var bag_title := Label.new()
+	bag_title.text = "结算背包 // BAG"
+	bag_title.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
+	bag_title.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
+	col.add_child(bag_title)
+
+	_tray = BackpackDrop.new()
+	_tray.name = "BackpackTray"
+	_tray.app = self
+	_tray.set_meta("supply_drop_target", true)
+	col.add_child(_tray)
+
+	var tray_col := VBoxContainer.new()
+	tray_col.add_theme_constant_override("separation", 6)
+	_tray.add_child(tray_col)
+
+	var tray_grid := GridContainer.new()
+	tray_grid.name = "TrayGrid"
+	tray_grid.columns = 3
+	tray_grid.add_theme_constant_override("h_separation", 4)
+	tray_grid.add_theme_constant_override("v_separation", 4)
+	tray_grid.set_meta("darkzone_grid", true)
+	for i in 6:
+		var cell := PanelContainer.new()
+		cell.custom_minimum_size = Vector2(48, 30)
+		cell.add_theme_stylebox_override("panel", TacticalUIScript.make_box(TacticalUIScript.SURFACE_DISABLED, TacticalUIScript.BORDER_SUBTLE, 0, 1, 2, 2))
+		var tick := ColorRect.new()
+		tick.color = TacticalUIScript.ACCENT_DIM
+		tick.custom_minimum_size = Vector2(10, 2)
+		tick.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		tick.size_flags_vertical = Control.SIZE_SHRINK_END
+		tick.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cell.add_child(tick)
+		tray_grid.add_child(cell)
+	tray_col.add_child(tray_grid)
+
+	var drop_hint := Label.new()
+	drop_hint.text = "点击货格购买，或把货格拖到这里结算。"
+	drop_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	drop_hint.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
+	drop_hint.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	tray_col.add_child(drop_hint)
+
+	_feed = Label.new()
+	_feed.name = "FeedLabel"
+	_feed.text = "等待选购。"
+	_feed.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_feed.custom_minimum_size = Vector2(0, 36)
+	_feed.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
+	_feed.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
+	col.add_child(_feed)
+
+	col.add_child(TacticalUIScript.hline())
+
+	_limits = Label.new()
+	_limits.name = "LimitsLabel"
+	_limits.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
+	_limits.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
+	col.add_child(_limits)
+
+	var foot := Label.new()
+	foot.text = "武器：买断后可在部署台装配。\n物品：付款后直接进入背包。\n手雷 / 支援标记物：占本局携带位，达到上限即停售。"
+	foot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	foot.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
+	foot.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	col.add_child(foot)
+
+
 func _set_category(id: String) -> void:
+	if not _tabs.has(id):
+		return
 	_category = id
 	_refresh()
 
 
 func _refresh() -> void:
-	_cash.text = "$%d" % int(GameState.credits)
+	if _grid == null:
+		return
+	_cash.text = "$%s" % _money(int(GameState.credits))
+	for id in _tabs.keys():
+		var btn: Button = _tabs[id]
+		var cat_name := String(id)
+		for c in CATEGORIES:
+			if String(c.get("id", "")) == id:
+				cat_name = String(c.get("name", id))
+		btn.text = "%s %d" % [cat_name, _entries(id).size()]
+		TacticalUIScript.style_tab_button(btn, String(id) == _category)
 	for c in _grid.get_children():
+		_grid.remove_child(c)
 		c.queue_free()
-	if _category == "throwable":
-		for id in GameState.THROWABLE_IDS:
-			_add_card(String(id), String(GameState.THROWABLE_NAMES.get(id, id)),
-				int(GameState.THROWABLE_PRICES.get(id, 0)))
+	var rows := _entries(_category)
+	for i in rows.size():
+		var slot := GridSlot.new()
+		slot.setup(rows[i], i, self)
+		slot.picked.connect(_on_slot_picked.bind(slot))
+		_grid.add_child(slot)
+	_limits.text = "携带配额\n手雷 %d / %d\n支援标记 %d / %d" % [
+		_throwable_total(), GameState.max_throwables(),
+		GameState.support_carry_total(), GameState.support_carry_limit()]
+
+
+func _on_slot_picked(slot: GridSlot) -> void:
+	if slot == null or not is_instance_valid(slot):
+		return
+	_attempt_purchase(slot.item)
+
+
+## 生成某个分区的货格数据。字段：cat/id/name/sub/price/owned/status/can_buy/action/tip/code。
+func _entries(category: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	match category:
+		"weapon":
+			for w in WeaponDefsScript.all():
+				var wid := String(w.id)
+				if WeaponDefsScript.ui_hidden(wid) or WeaponDefsScript.is_special(wid):
+					continue
+				var owned := GameState.weapon_owned(wid)
+				var unlocked := GameState.weapon_unlocked(wid)
+				var gate: Dictionary = GameState.tree_gate("weapon", wid)
+				var can_buy := unlocked and not owned
+				var action := "买断"
+				var status := "在售"
+				var tip := ""
+				if owned:
+					action = "已拥有"
+					status = "已拥有"
+					tip = "已买断，可在部署台装配。"
+				elif not unlocked:
+					action = "未解锁"
+					status = "未解锁"
+					tip = String(gate.get("text", "升级树尚未解锁"))
+				out.append({
+					"cat": "weapon", "id": wid, "code": "WPN",
+					"name": String(w.display_name),
+					"sub": "口径 %s · 永久买断" % String(w.caliber),
+					"price": GameState.weapon_price_of(wid),
+					"owned": owned, "status": status, "can_buy": can_buy, "action": action, "tip": tip,
+				})
+		"item":
+			for raw_id in GameState.MEDICAL_SHOP_IDS:
+				var iid := String(raw_id)
+				var item: Dictionary = ItemsScript.item(iid)
+				var held := GameState.item_count(iid)
+				var stack_cap := GameState.medical_stack_max(iid)
+				var full := stack_cap > 0 and held >= stack_cap
+				out.append({
+					"cat": "item", "id": iid, "code": "MED",
+					"name": String(item.get("name", iid)),
+					"sub": "医疗物资 · 背包 %d / %d" % [held, stack_cap],
+					"price": int(item.get("price", 0)),
+					"owned": false, "status": "已满" if full else "在售",
+					"can_buy": not full, "action": "已达上限" if full else "购买",
+					"tip": "背包里已到堆叠上限。" if full else "付款后直接放进背包。",
+				})
+		"throwable":
+			var t_cap := GameState.max_throwables()
+			var t_total := _throwable_total()
+			for raw_id in GameState.THROWABLE_IDS:
+				var tid := String(raw_id)
+				var owned := GameState.throwable_owned(tid)
+				var carry := int(GameState.deployed_throwables.get(tid, 0))
+				var full := t_total >= t_cap
+				var status := "未买断"
+				if owned:
+					status = "已装备" if carry > 0 else "已买断"
+				if full:
+					status = "已满"
+				out.append({
+					"cat": "throwable", "id": tid, "code": "THR",
+					"name": String(GameState.THROWABLE_NAMES.get(tid, tid)),
+					"sub": "携带 %d · 总配额 %d / %d" % [carry, t_total, t_cap],
+					"price": GameState.throwable_price_of(tid),
+					"owned": owned, "status": status, "can_buy": not full,
+					"action": "已达上限" if full else ("买断" if not owned else "购买"),
+					"tip": "手雷携带上限 %d 已满。" % t_cap if full else "购买后立即占 1 个手雷携带位，上限 %d。" % t_cap,
+				})
+		"support":
+			var s_cap := GameState.support_carry_limit()
+			var s_total := GameState.support_carry_total()
+			for raw_id in GameState.SUPPORT_MARKER_IDS:
+				var sid := String(raw_id)
+				var owned := GameState.support_owned(sid)
+				var unlocked := GameState.support_unlocked(sid)
+				var carry := GameState.support_carry_count(sid)
+				var full := s_total >= s_cap
+				var can_buy := unlocked and not full
+				var action := "已达上限" if full else ("买断" if not owned else "购买")
+				var status := "已装备" if carry > 0 else ("已买断" if owned else "在售")
+				var tip := "购买后立即占 1 个支援标记携带位，上限 %d。" % s_cap
+				# 携带位已满优先于未解锁提示：此时任何标记物都买不了，按钮统一显示「已达上限」。
+				if full:
+					action = "已达上限"
+					status = "已满"
+					tip = "支援标记携带上限 %d 已满。" % s_cap
+				elif not unlocked:
+					action = "未解锁"
+					status = "未解锁"
+					var gate: Dictionary = GameState.tree_gate("support", sid)
+					tip = String(gate.get("text", "升级树尚未解锁"))
+				out.append({
+					"cat": "support", "id": sid, "code": "SUP",
+					"name": GameState.support_name(sid),
+					"sub": "携带 %d · 总配额 %d / %d" % [carry, s_total, s_cap],
+					"price": GameState.support_price(sid),
+					"owned": owned, "status": status, "can_buy": can_buy, "action": action, "tip": tip,
+				})
+	return out
+
+
+func _throwable_total() -> int:
+	var total := 0
+	for raw_id in GameState.THROWABLE_IDS:
+		total += int(GameState.deployed_throwables.get(String(raw_id), 0))
+	return total
+
+
+func _purchase_from_drag(category: String, id: String) -> void:
+	purchase(category, id)
+
+
+## 对外统一的购买入口（拖拽落点与自检也走这里）。
+func purchase(category: String, id: String) -> bool:
+	for e in _entries(category):
+		if String(e.get("id", "")) == id:
+			return _attempt_purchase(e)
+	_last_error = "未找到商品：%s/%s" % [category, id]
+	_set_feed(_last_error, TacticalUIScript.DANGER)
+	return false
+
+
+func _attempt_purchase(entry: Dictionary) -> bool:
+	if not bool(entry.get("can_buy", false)):
+		_last_error = String(entry.get("tip", "该商品当前不可购买。"))
+		_set_feed(_last_error, TacticalUIScript.DANGER)
+		return false
+	var cat := String(entry.get("cat", ""))
+	var id := String(entry.get("id", ""))
+	var price := int(entry.get("price", 0))
+	var display_name := String(entry.get("name", id))
+	var before := int(GameState.credits)
+	var ok := false
+	match cat:
+		"weapon":
+			ok = GameState.buy_weapon(id)
+		"item":
+			ok = GameState.buy_item(id)
+		"throwable":
+			ok = _buy_throwable(id, price)
+		"support":
+			ok = _buy_support(id, price)
+	if not ok:
+		_last_error = "购买失败：余额不足或未满足购买条件（%s）" % display_name
+		_set_feed(_last_error, TacticalUIScript.DANGER)
+		return false
+	var spent := maxi(0, before - int(GameState.credits))
+	_last_purchase = {"cat": cat, "id": id, "name": display_name, "price": price, "spent": spent}
+	_last_error = ""
+	if spent > 0:
+		_set_feed("已购入「%s」  -$%s" % [display_name, _money(spent)], TacticalUIScript.SUCCESS)
 	else:
-		for id in GameState.MEDICAL_SHOP_IDS:
-			var item: Dictionary = ItemsScript.item(String(id))
-			_add_card(String(id), String(item.get("name", id)), int(item.get("price", 0)))
+		_set_feed("已购入「%s」" % display_name, TacticalUIScript.SUCCESS)
+	_refresh()
+	return true
 
 
-func _add_card(id: String, display_name: String, price: int) -> void:
-	var card := PanelContainer.new()
-	card.add_theme_stylebox_override("panel",
-		TacticalUIScript.make_box(TacticalUIScript.SURFACE_CARD, TacticalUIScript.BORDER_SUBTLE))
-	_grid.add_child(card)
-
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	card.add_child(row)
-
-	var box := VBoxContainer.new()
-	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(box)
-
-	var name_label := Label.new()
-	name_label.text = display_name
-	name_label.add_theme_font_size_override("font_size", TacticalUIScript.FONT_BODY)
-	name_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
-	box.add_child(name_label)
-
-	var price_label := Label.new()
-	price_label.text = "$%d · 持有 %d" % [price, GameState.item_count(id)]
-	price_label.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
-	price_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
-	box.add_child(price_label)
-
-	var buy := Button.new()
-	buy.text = "购买"
-	buy.custom_minimum_size = Vector2(96, 34)
-	buy.add_theme_font_size_override("font_size", TacticalUIScript.FONT_BODY)
-	TacticalUIScript.style_primary_button(buy)
-	buy.pressed.connect(_on_buy.bind(id))
-	row.add_child(buy)
+## 手雷：首次购买走 buy_throwable() 买断；再次购买或已买断后按单价补一枚携带，
+## 总额受 GameState.max_throwables() 限制，满了不扣款。
+func _buy_throwable(id: String, price: int) -> bool:
+	if _throwable_total() >= GameState.max_throwables():
+		return false
+	if not GameState.throwable_owned(id):
+		if not GameState.buy_throwable(id):
+			return false
+		GameState.deployed_throwables[id] = int(GameState.deployed_throwables.get(id, 0)) + 1
+		return true
+	if not GameState.spend(price):
+		return false
+	GameState.deployed_throwables[id] = int(GameState.deployed_throwables.get(id, 0)) + 1
+	GameState.persist_progress()
+	return true
 
 
-func _on_buy(id: String) -> void:
-	if GameState.buy_item(id):
-		_refresh()
+## 支援标记物：首次购买走 buy_support() 买断；再次购买按单价补一枚携带，
+## 总额受 GameState.support_carry_limit() 限制，用 bump_support_carry() 占位，满了不扣款。
+func _buy_support(id: String, price: int) -> bool:
+	if GameState.support_carry_total() >= GameState.support_carry_limit():
+		return false
+	if not GameState.support_owned(id):
+		if not GameState.support_unlocked(id):
+			return false
+		if not GameState.buy_support(id):
+			return false
+		GameState.bump_support_carry(id, 1)
+		return true
+	if not GameState.spend(price):
+		return false
+	if not GameState.bump_support_carry(id, 1):
+		# 抢占失败（并发/上限变化）把刚扣的钱退回去。
+		if GameState.economy_enabled and not GameState.infinite_funds:
+			GameState.credits += price
+		return false
+	GameState.persist_progress()
+	return true
+
+
+func _set_feed(text: String, color: Color) -> void:
+	if _feed == null:
+		return
+	_feed.text = text
+	_feed.add_theme_color_override("font_color", color)
+	_feed.set_meta("last_text", text)
+
+
+func _money(value: int) -> String:
+	var s := str(maxi(value, 0))
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.substr(s.length() - 3) + out
+		s = s.substr(0, s.length() - 3)
+	return s + out
