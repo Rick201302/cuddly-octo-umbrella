@@ -2416,7 +2416,7 @@ func _check_raven_desktop() -> void:
 	_expect("SUPPLY 有内容", body.get_child_count() > 0, body.get_child_count())
 	desktop.close_app()
 	desktop.open_app("armory")
-	_expect("ARMORY 兼容壳打开", bool(window.get("visible")), str(window))
+	_expect("ARMORY 不在桌面入口（兼容壳仅供代码复用）", not bool(window.get("visible")), str(window))
 	desktop.close_app()
 	desktop.open_app("gig")
 	_expect("GIG 打开", bool(window.get("visible")), str(window))
