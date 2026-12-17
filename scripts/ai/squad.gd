@@ -88,6 +88,12 @@ const SHOT_EVENT_THROTTLE := 0.5
 
 # 最近一次有队员被玩家火力压制的时刻；指挥官据此临时收缩包抄。
 var _suppress_report_time := -1000.0
+
+## 压制火力明细：谁、朝哪打、什么时候。全局 suppress_time 只回答"有人开火"，
+## 回答不了"火力是否盖在玩家身上"——盲射旧位置、刮角扫射也会刷新全局窗口。
+var _suppress_shots: Array = []
+const SUPPRESS_SHOT_CAP := 12
+const SUPPRESS_COVER_RADIUS := 6.0
 ## 上一次派人反压制的时间，用来节流（被压制是每发子弹都会触发的）。
 var _counter_fire_time := -1000.0
 ## ADVANCE 成对跃进的配对表：[[甲,乙], [丙,丁], ...]。
@@ -193,6 +199,7 @@ func respawn() -> void:
 	shared_time = -1000.0
 	order_time = -1000.0
 	suppress_time = -1000.0
+	_suppress_shots.clear()
 	shot_time = -1000.0
 	shot_shooter_id = -1
 	_suppress_report_time = -1000.0
@@ -1624,9 +1631,21 @@ func note_reload(unit) -> void:
 	_orders[best] = Order.SUPPRESS
 
 
-## SUPPRESS 队员开火时调用，刷新小队压制窗口。
-func note_suppression_fire() -> void:
-	suppress_time = Time.get_ticks_msec() / 1000.0
+## SUPPRESS 队员开火时调用，刷新小队压制窗口；带上射手与瞄准点时同时
+## 记一条明细，供 suppression_covering 判断火力是否真的盖在目标身上。
+## 旧无参调用保持兼容：只刷全局窗口，不记明细。
+func note_suppression_fire(shooter = null, aim_pos := Vector3.ZERO) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	suppress_time = now
+	if shooter == null or aim_pos == Vector3.ZERO:
+		return
+	_suppress_shots.append({
+		"shooter_id": shooter.get_instance_id(),
+		"pos": aim_pos,
+		"time": now,
+	})
+	if _suppress_shots.size() > SUPPRESS_SHOT_CAP:
+		_suppress_shots.pop_front()
 
 
 ## 队友开枪时广播枪声事件（限流 0.5 秒）。只记位置不记精确瞄准，
@@ -1652,6 +1671,42 @@ func get_recent_shot(seconds := 1.0) -> Dictionary:
 func suppression_recent(seconds := 2.5) -> bool:
 	var now := Time.get_ticks_msec() / 1000.0
 	return now - suppress_time <= seconds
+
+
+## 最近 seconds 秒内是否有存活队员的压制弹着点落在 target_pos 半径 radius 内。
+## 跃进节流/战术换弹/跃进加速改用它：盲射旧位置的"压制"不再给推进手放行。
+func suppression_covering(target_pos: Vector3, seconds := 2.5, radius := SUPPRESS_COVER_RADIUS) -> bool:
+	if target_pos == Vector3.ZERO:
+		return false
+	var now := _now()
+	for rec in _suppress_shots:
+		if now - float(rec["time"]) > seconds:
+			continue
+		var shooter: Object = instance_from_id(int(rec["shooter_id"]))
+		if shooter == null or not is_instance_valid(shooter):
+			continue
+		if not shooter.has_method("is_dead") or shooter.is_dead():
+			continue
+		if (rec["pos"] as Vector3).distance_to(target_pos) <= radius:
+			return true
+	return false
+
+
+## 交叉火力是否成型：至少两名看得见玩家的压制手，且对玩家方位夹角 >= 60 度。
+func crossfire_ready() -> bool:
+	if not is_leader_alive():
+		return false
+	var bearings: Array = []
+	for e in enemies:
+		if not is_instance_valid(e) or e.is_dead():
+			continue
+		if get_order_for(e) == Order.SUPPRESS and e.can_see_player:
+			bearings.append(_bearing_from_player(e.global_position))
+	for i in range(bearings.size()):
+		for j in range(i + 1, bearings.size()):
+			if rad_to_deg(_angle_between(bearings[i], bearings[j])) >= CROSSFIRE_MIN_DEG:
+				return true
+	return false
 
 
 ## 有队员被压制时刷新时间戳；指挥官据此收缩包抄、先把火力架起来。
@@ -1823,13 +1878,22 @@ func _angle_between(a: float, b: float) -> float:
 
 
 ## 另一名 SUPPRESS 队员；没有则返回 null。掩体评分用它拉开夹击角度。
+## 只认看得见玩家的压制手：盲射的队友不构成夹击；优先夹角 >= 60 度的那位，
+## 没有合格角度时退回任意在射击的压制手，全盲则返回 null（不再给假夹击加分）。
 func crossfire_partner(enemy) -> EnemyAgent:
+	var fallback: EnemyAgent = null
+	var my_bearing := _bearing_from_player((enemy as Node3D).global_position)
 	for e in enemies:
 		if e == enemy or not is_instance_valid(e) or e.is_dead():
 			continue
-		if get_order_for(e) == Order.SUPPRESS:
+		if get_order_for(e) != Order.SUPPRESS or not e.can_see_player:
+			continue
+		var sep := rad_to_deg(_angle_between(my_bearing, _bearing_from_player(e.global_position)))
+		if sep >= CROSSFIRE_MIN_DEG:
 			return e
-	return null
+		if fallback == null:
+			fallback = e
+	return fallback
 
 
 ## 包夹手分到哪一翼：按 FLANK 职责内部的序号交替，保证两名包夹手分居两侧。

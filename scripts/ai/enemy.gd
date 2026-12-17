@@ -1608,6 +1608,11 @@ func _build_world_state() -> Dictionary:
 		# 对面快不快死：残血对枪时决定"撤"还是"补刀"，见 _action_cost_scale。
 		"target_hurt": _target_health_ratio() < 0.35,
 		"grenade_ready": grenades > 0 and _grenade_cooldown <= 0.0,
+		# 指挥层事实：压制职责/被压程度/交叉火力是否成型，供成本账本 shaping。
+		"order_suppress": _order == Squad.Order.SUPPRESS \
+			and squad != null and squad.is_leader_alive(),
+		"suppressed": suppression >= CROUCH_SUPPRESS,
+		"crossfire_ready": squad != null and squad.crossfire_ready(),
 	}
 
 
@@ -1666,6 +1671,16 @@ func _goap_goals(world: Dictionary) -> Array:
 ## 已经在掩体里时 attack 计划只有一步（1.0），乘 0.55 后压过撤退的 1.8，补刀才会成立。
 func _action_cost_scale(world: Dictionary) -> Dictionary:
 	var scale := {}
+	# 指挥层 shaping：压制手不离火线；被压住的人不站着硬打、先找掩体；
+	# 交叉火力成型时鼓励推进手借窗口压上（压制手自己不吃这条）。
+	if world.get("order_suppress", false):
+		scale["advance"] = 2.2
+		scale["investigate"] = 1.6
+	if world.get("suppressed", false):
+		scale["attack_open"] = 1.6
+		scale["seek_cover"] = 0.6
+	if world.get("crossfire_ready", false) and not world.get("order_suppress", false):
+		scale["advance"] = minf(float(scale.get("advance", 1.0)), 0.8)
 	if not world["low_health"]:
 		return scale
 	if world["target_hurt"]:
@@ -2052,7 +2067,7 @@ func _try_tactical_reload() -> void:
 		return
 	if _now() - _last_shot_time < 1.2:
 		return
-	if squad == null or not squad.suppression_recent(3.0):
+	if squad == null or not squad.suppression_covering(_suppress_cover_target(), 3.0):
 		return
 	start_reload()
 
@@ -2343,7 +2358,7 @@ func _do_combat(delta: float) -> void:
 			_face_toward(_aim_pos(), delta)
 	elif dist_to_cover > 1.6:
 		var speed := combat_speed
-		if advancing and squad != null and squad.suppression_recent(2.5):
+		if advancing and squad != null and squad.suppression_covering(_suppress_cover_target(), 2.5):
 			speed *= 1.2  # 借压制窗口加速跃进
 		if hold_position:
 			speed *= 0.8
@@ -2773,6 +2788,24 @@ func _is_advancing() -> bool:
 		or (_order == Squad.Order.FLANK and _flank_stage == 2)
 
 
+## 压制火力该盖住的位置：看得见就是玩家当前位置，否则是最后目击点。
+## 跃进/换弹/加速只认盖在这个点附近的弹着，不认全局"有人开火"。
+func _suppress_cover_target() -> Vector3:
+	if can_see_player and player != null and is_instance_valid(player):
+		return player.global_position
+	if last_seen_time >= 0.0 and last_seen_pos != Vector3.ZERO:
+		return last_seen_pos
+	if player != null and is_instance_valid(player):
+		return player.global_position
+	return Vector3.ZERO
+
+
+## SUPPRESS 职责开火时上报"谁朝哪打"，供小队判断压制是否盖在玩家身上。
+func _note_suppression_shot(aim_pos: Vector3) -> void:
+	if _order == Squad.Order.SUPPRESS and squad != null:
+		squad.note_suppression_fire(self, aim_pos)
+
+
 func _advance_allowed() -> bool:
 	# 没有指挥链时各自为战，不做跃进节流。
 	if squad == null or not squad.is_leader_alive():
@@ -2786,7 +2819,7 @@ func _advance_allowed() -> bool:
 	# 没有压制手在看目标，推进手可以自行借掩体前压。
 	if not squad.suppressors_engaging(self):
 		return true
-	if not squad.suppression_recent(2.5):
+	if not squad.suppression_covering(_suppress_cover_target(), 2.5):
 		return false
 	# 成对跃进：一对两人交替移动，同一时刻只放一个人离开掩体，另一个留在原地架枪。
 	# 以前按全局时间片放 1~2 人，谁动和"谁在掩护"没有关系，看不出配合。
@@ -2944,6 +2977,9 @@ static func _cover_job(snapshot: Dictionary, out: Dictionary) -> void:
 				var candidate_bearing := _cover_bearing(pos, player_pos)
 				var separation := _cover_angle_between(partner_bearing, candidate_bearing)
 				score += clampf(rad_to_deg(separation), 0.0, 180.0) * 0.45
+				# 60 度是交叉火力成立线：过线额外加分，让掩体选择真的把两翼拉开。
+				if separation >= deg_to_rad(Squad.CROSSFIRE_MIN_DEG):
+					score += 18.0
 		elif order == Squad.Order.HOLD:
 			score -= d_me * 1.5
 
@@ -3355,10 +3391,6 @@ func _try_fire(delta: float) -> void:
 			_shred_burst_len = randi_range(5, 8)
 			interval = 0.6
 	_fire_timer = interval
-	if _order == Squad.Order.SUPPRESS and squad != null:
-		# 告诉全队压制火力在线，ADVANCE 可以借此窗口跃进。
-		squad.note_suppression_fire()
-
 	if shredding:
 		# 刮角：每一发轮换一个玩家最后位置周围的边缘点，封住探头方向。
 		# 保持原来的单发节奏，不并进新的连发系统。
@@ -3366,25 +3398,31 @@ func _try_fire(delta: float) -> void:
 		if pts.is_empty():
 			return
 		_shred_index += 1
-		_fire_round(pts[_shred_index % pts.size()], 2.5)
+		var shred_pos: Vector3 = pts[_shred_index % pts.size()]
+		_note_suppression_shot(shred_pos)
+		_fire_round(shred_pos, 2.5)
 		return
 	if not preaim.is_empty():
 		# 预瞄压制：瞄预测位置，散布放大一倍，不求命中只求把玩家钉住。
 		var predicted: Vector3 = preaim["pos"]
+		_note_suppression_shot(predicted)
 		_fire_round(predicted + Vector3(0, 1.0, 0), 2.0, true)
 		return
 
 	# 精确/快速单发：狙击手、OVERWATCH、28 米外。其余情况打点射，
 	# 机枪手一梭 10~16 发，其余 3~6 发（burst_min/burst_max 由兵种声明）。
 	var dist := global_position.distance_to(_aim_pos())
+	var aim_point := _default_fire_target()
 	if kind == "sniper" or _order == Squad.Order.OVERWATCH or dist > 28.0:
-		_fire_round(_default_fire_target(), 1.0)
+		_note_suppression_shot(aim_point)
+		_fire_round(aim_point, 1.0)
 		return
 	_burst_left = randi_range(burst_min, burst_max)
 	_burst_timer = BURST_GAP
 	# 扣掉本梭已经打出的第一发，剩下的留给后续帧按 0.09 秒间隔补。
 	_burst_left -= 1
-	_fire_round(_default_fire_target(), 1.0)
+	_note_suppression_shot(aim_point)
+	_fire_round(aim_point, 1.0)
 
 
 ## 精确射手蓄力：站定并持续看见目标才慢慢变准；移动或失去视野时以两倍速度回落。
