@@ -1441,6 +1441,9 @@ var career_resuming := false
 ## 接单：把合同里的地图与时段写进本局设置，等部署完成再正式生效（career_begin）。
 ## 返回 false 表示当前不该接（训练场、联机房间）。
 func career_plan(contract: Dictionary) -> bool:
+	# 调用方可能直接把 const FIXED 里的只读合同行（或其它共享只读字典）传进来；
+	# 本函数会写回 faction_id，先复制一份可写副本，避免 "Dictionary is in read-only state"。
+	contract = contract.duplicate(true)
 	if contract.is_empty():
 		return false
 	# 生涯已经走完（出结局或 60 张全完成）就不再受理，哪怕调用方手里还攥着旧合同。

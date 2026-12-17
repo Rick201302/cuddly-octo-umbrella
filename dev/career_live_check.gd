@@ -271,6 +271,13 @@ func _prepare_career(slot: int, seed_value: int, final_choice: String) -> Dictio
 	if GameState.career_active() or GameState.career_pending:
 		GameState.career_abort()
 	GameState.insurance_clear()
+	# 隔离每日任务：进程启动时 GameState 已从真实 user://daily_1.cfg 载入今日任务；
+	# 本测试用 skip_save_load 只挡写盘、不挡已载入内存的任务，局内完成每日会直接
+	# 往 credits 入账，而这里的现金逐项对账只算生涯账。每个用例前清空，测试不继承
+	# 真实存档的每日进度，也不在槽位之间互相累计。
+	GameState.daily.tasks.clear()
+	GameState.daily.completed_kinds.clear()
+	GameState.daily.date_key = ""
 	GameState.career_final_resolution = ""
 	GameState.training_range = false
 	GameState.test_invincible = true

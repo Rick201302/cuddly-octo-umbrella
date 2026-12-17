@@ -174,6 +174,8 @@ const NODES := [
 			"kind": "headset", "target": "headset_amp"},
 	{"id": "gear_rig_light", "name": "轻型胸挂", "desc": "解锁轻型胸挂（4 个弹匣位、32 格医疗位）", "cost": 1, "needs": "", "tier": 1,
 			"kind": "rig", "target": "rig_light"},
+	{"id": "gear_rig_assault", "name": "突击胸挂", "desc": "解锁突击胸挂（9×6 网格、快速槽带独立投掷物位）", "cost": 2, "needs": "gear_rig_light", "tier": 2,
+			"kind": "rig", "target": "rig_assault"},
 	{"id": "gear_rig_heavy", "name": "重型胸挂", "desc": "解锁重型胸挂（8 个弹匣位、56 格医疗位）", "cost": 2, "needs": "gear_rig_light", "tier": 2,
 			"kind": "rig", "target": "rig_heavy"},
 	# ---------------------------------------------------------------- 夜视 / 支援

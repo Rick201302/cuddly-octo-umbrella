@@ -174,6 +174,8 @@ var _scroll: ScrollContainer
 var _credits_label: Label
 var _deploy_button: Button
 var _deploy_hint: Label
+## 部署被配装校验拦下时的提示（如背包放不下），下次部署通过后清空。
+var _deploy_error := ""
 # 当前分页与分页按钮，切换时只重建内容区，不重排整个配置台。
 var _tab := "weapons"
 var _tab_buttons: Dictionary = {}
@@ -4323,7 +4325,8 @@ func _update_credits() -> void:
 			_deploy_button.disabled = false
 			_deploy_button.text = "部署"
 		if _deploy_hint != null:
-			_deploy_hint.visible = false
+			_deploy_hint.visible = _deploy_error != ""
+			_deploy_hint.text = _deploy_error
 		return
 	var cost := GameState.deployment_cost()
 	var premium := GameState.insurance_premium()
@@ -4348,10 +4351,12 @@ func _update_credits() -> void:
 		_deploy_button.disabled = not affordable
 		_deploy_button.text = "部署　$%s" % _money(total) if GameState.economy_enabled else "部署"
 	if _deploy_hint != null:
-		_deploy_hint.visible = not affordable
+		_deploy_hint.visible = (not affordable) or _deploy_error != ""
 		if not affordable:
 			_deploy_hint.text = "资金不足：需要 $%s，当前 $%s" % [
 				_money(total), _money(GameState.credits)]
+		elif _deploy_error != "":
+			_deploy_hint.text = _deploy_error
 
 
 func _on_faction(id: String) -> void:
@@ -4592,6 +4597,20 @@ func _deploy() -> bool:
 	# 否则"没出动却动了背包"。
 	var inventory_before := GameState.inventory.duplicate(true)
 	GameState.sync_carried_gear()
+	# 暗区式配装校验：库存里仍然放不进当前胸挂格子的物资（越界 / 抢不到位）不能带上场，
+	# 直接拦下并回滚库存，提示玩家整理或收回物资库。
+	_deploy_error = ""
+	if InventoryUI != null and InventoryUI.has_method("validate_deploy"):
+		if not InventoryUI.validate_deploy():
+			var reason := ""
+			if InventoryUI.has_method("deploy_error_text"):
+				reason = String(InventoryUI.deploy_error_text())
+			if reason == "":
+				reason = "背包放不下：有物资装不进当前胸挂"
+			GameState.inventory = inventory_before
+			_deploy_error = reason + "，请打开背包整理或收回物资库"
+			_update_credits()
+			return false
 	# 生涯局要连押金一起付得起才算过：押金出击时实扣，成功退回。
 	var cost := GameState.deploy_total_cost() + GameState.career_deposit_due()
 	# 买不起就不应用任何装备；否则部署完再扣费失败，玩家会白拿一套。

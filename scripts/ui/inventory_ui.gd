@@ -5,19 +5,21 @@ extends CanvasLayer
 ## 作为 autoload 常驻：main.gd 不创建它，自己盖在全屏最上层。
 ## 打开时不暂停游戏：整理背包的同时敌人仍在逼近，不能把它当安全屋。
 ##
-## 左侧是三个专属枪位（两个主武器位 + 一个手枪位），右侧是 8×7 背包网格。
-## 网格里的附件 / 消耗品 / 弹药可以左键拖动、按 R 或右键旋转 90°，
-## 布局记在 _layout 里，刷新时优先沿用旧格子。背包打开时按 G 丢弃悬停物品。
-## 卡片顶部色条区分类别；拖拽时网格实时预览落点可否放置；
-## 「一键整理」按类别重排；手动布局存 user://inventory_layout.json，重启不丢。
+## 左侧是三个专属枪位（两个主武器位 + 一个手枪位），右侧是胸挂决定的 W×H 背包网格。
+## 网格里的物品占 w×h 格，可左键拖动、按 R 或右键旋转 90°；格子按胸挂模板分快速槽/主仓隔断，
+## 越界、跨隔断、类别不符或重叠都会被拒绝。拖到网格外 = 收回物资库（不携带）。
+## 网格摆放由 InventoryModel 统一维护并序列化；放不下的物资归入「未携带」，部署前会被拦下。
+## 卡片顶部色条区分类别；拖拽时网格实时预览落点可否放置；背包打开时按 G 丢弃悬停物品。
+## 「一键整理」按类别重排；布局存 user://inventory_layout.json，重启不丢，旧版布局自动迁移。
 
 const DROPPED_ITEM_SCRIPT := preload("res://scripts/items/dropped_item.gd")
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+const InventoryModelScript := preload("res://scripts/game/inventory_model.gd")
 
-var _cols := 8
-var _rows := 7
-## 胸挂决定的基准行数；物品太多时允许向下扩行并用滚动条查看，不改携带上限。
-var _base_rows := 7
+var _cols := 5
+var _rows := 4
+## 胸挂模板决定的固定行数；不再自动向下扩行，放不下的物资计入「未携带」并拦住部署。
+var _base_rows := 4
 var _grid_scroll: ScrollContainer
 const CELL := 56
 const GAP := 2
@@ -68,8 +70,16 @@ var _selected_mag_uid := -1
 # 装弹进度由 WeaponController 推进，背包只是显示端；关掉界面不会中断。
 var _was_filling_mag := false
 
-# 网格布局：物品 key → {"cell": Vector2i, "rot": 0/1}。只在内存里持久。
+# 网格数据模型：唯一真源是 _model 的格子摆放；_layout 仅留作旧脚本/旧布局迁移读取。
+var _model = InventoryModelScript.new()
+var _deploy_error_text := ""                # 最近一次部署校验失败原因
 var _layout: Dictionary = {}
+var _pending_extra_layout: Dictionary = {}   # 旧布局里 UI 专属卡（配件/瞄具/弹匣/霰弹）的落点
+var _pending_extra_stash: Dictionary = {}    # 旧布局里暂存在物资库的 UI 专属卡
+var _pending_legacy_items: Dictionary = {}   # v1 旧布局：库存物品 id → {cell,rot}
+var _loaded_grid_raw: Variant = null         # 从磁盘读出的 v2 grid，等库存加载后再灌进模型
+var _capacity_label: Label
+var _zone_label: Label
 var _cards: Array[Dictionary] = []
 var _selected_key := ""
 var _hover_key := ""
@@ -193,18 +203,105 @@ func can_open() -> bool:
 		and not GameState.deploying and not GameState.cheat_mode
 
 
-## 网格尺寸跟着胸挂走：弹匣位越多，能带的格子越大。
+## 网格尺寸与隔断由当前胸挂模板决定（见 inventory_model.gd RIG_TEMPLATES）。
+## 每次打开先把 GameState 的真实库存同步进模型，再按当前胸挂重排；不再自动扩行。
 func _apply_rig_grid() -> void:
-	var cap := clampi(GameState.max_magazines(), 1, 8)
-	var cols := clampi(6 + int(cap / 2.0), 7, 10)
-	var rows := clampi(5 + int(cap / 2.0), 6, 9)
-	if cols != _cols or rows != _base_rows:
-		# 格子尺寸变了，旧布局可能越界，开背包时整体重排一次。
-		_layout.clear()
-		_cols = cols
-		_base_rows = rows
-		_rows = rows
+	var rig := GameState.rig_id
+	if not _model.RIG_TEMPLATES.has(rig):
+		rig = "rig_none"
+	_model.replace_counts(GameState.inventory.duplicate(true))
+	if _loaded_grid_raw != null:
+		_model.load_grid_dict(_loaded_grid_raw)
+		_loaded_grid_raw = null
+		if _model.current_rig() != rig:
+			_model.set_rig(rig)
+		else:
+			_model.reconcile(rig)
+	else:
+		_model.reconcile(rig)
+		if not _pending_legacy_items.is_empty():
+			# v1 旧布局迁移：格子换算到当前胸挂的分区里，放不下的交给 reconcile 自动找位。
+			for id in _pending_legacy_items.keys():
+				var entry: Dictionary = _pending_legacy_items[id]
+				var cell: Vector2i = entry.get("cell", Vector2i(-1, -1))
+				var rot := int(entry.get("rot", 0)) % 2
+				_model.place(String(id), cell, rot)
+			_pending_legacy_items.clear()
+			_model.reconcile(rig)
+	var size := _model.grid_size()
+	_cols = size.x
+	_rows = size.y
+	_base_rows = size.y
 	_update_grid_size()
+
+
+## 部署前校验入口（deploy_screen 调用）：同步库存 → 按当前胸挂整理 → 仍有放不下的物资则阻止部署。
+func validate_deploy() -> bool:
+	var rig := GameState.rig_id
+	if not _model.RIG_TEMPLATES.has(rig):
+		rig = "rig_none"
+	_model.replace_counts(GameState.inventory.duplicate(true))
+	_model.reconcile(rig)
+	var res: Dictionary = _model.deploy_check()
+	var size := _model.grid_size()
+	_cols = size.x
+	_rows = size.y
+	_base_rows = size.y
+	_update_grid_size()
+	if not bool(res.get("ok", false)):
+		var names: Array[String] = []
+		for raw_id in (res.get("unfit", []) as Array):
+			var id := String(raw_id)
+			var def: Dictionary = Items.item(id)
+			var nm := String(def.get("name", id))
+			if nm == "":
+				nm = GearDefs.display_name(id)
+			if not names.has(nm):
+				names.append(nm)
+		_deploy_error_text = "背包放不下：%s" % "、".join(names)
+		_feedback = _deploy_error_text
+		return false
+	_deploy_error_text = ""
+	return true
+
+
+## 最近一次部署校验失败的原因（空串表示通过），供部署页提示行显示。
+func deploy_error_text() -> String:
+	return _deploy_error_text
+
+
+## 当前胸挂的快速槽与主仓说明。
+func _zone_summary() -> String:
+	var quick_names: Array[String] = []
+	var main_desc := ""
+	for raw in _model.zones():
+		var z: Dictionary = raw
+		if bool(z.get("quick", false)):
+			quick_names.append("%s %d×%d" % [String(z.get("name", z.get("id", "槽"))),
+				int(z.get("w", 0)), int(z.get("h", 0))])
+		else:
+			main_desc = "%s %d×%d" % [String(z.get("name", "主仓")),
+				int(z.get("w", 0)), int(z.get("h", 0))]
+	var tpl: Dictionary = _model.rig_template(_model.current_rig())
+	var quick_desc := " / ".join(quick_names) if not quick_names.is_empty() else "无"
+	return "胸挂：%s　快速槽：%s　%s" % [String(tpl.get("name", _model.current_rig())),
+		quick_desc, main_desc]
+
+
+## 卡片 key → 模型里的物品 key：库存物品直接用 id；UI 专属卡保留带前缀的 key。
+func _model_key(card_key: String) -> String:
+	if card_key.begins_with("att:") or card_key.begins_with("optic:") \
+			or card_key.begins_with("mag:") or card_key.begins_with("shell:"):
+		return card_key
+	for prefix in ["gear:", "deploy:", "mission:", "use:", "ammo:"]:
+		if card_key.begins_with(prefix):
+			return card_key.substr(prefix.length())
+	return card_key
+
+
+func _is_extra_key(key: String) -> bool:
+	return key.begins_with("att:") or key.begins_with("optic:") \
+		or key.begins_with("mag:") or key.begins_with("shell:")
 
 
 func _update_grid_size() -> void:
@@ -428,6 +525,17 @@ func _build() -> void:
 	_grid.mouse_filter = Control.MOUSE_FILTER_PASS
 	_grid.draw.connect(_draw_grid)
 	_grid_scroll.add_child(_grid)
+
+	_zone_label = Label.new()
+	_zone_label.add_theme_font_size_override("font_size", 11)
+	_zone_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	_zone_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	right.add_child(_zone_label)
+	_capacity_label = Label.new()
+	_capacity_label.add_theme_font_size_override("font_size", 11)
+	_capacity_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
+	_capacity_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	right.add_child(_capacity_label)
 
 	# --- 底：悬停/选中物品的说明 + 操作提示 ---
 	box.add_child(TacticalUIScript.hline(TacticalUIScript.TEXT_FAINT))
@@ -1012,21 +1120,103 @@ func _refresh_grid() -> void:
 			"action": Callable(),
 		})
 
-	# 先回到胸挂决定的基准行数；放不下的卡片靠向下扩行解决，而不是让它们消失。
 	if _sort_next:
 		_sort_next = false
 		cards.sort_custom(_compare_cards)
-	_rows = _base_rows
-	_layout_items(cards)
-	var grow_guard := 0
-	while _has_unplaced(cards) and grow_guard < 48:
-		_rows += 1
-		grow_guard += 1
-		_layout_items(cards)
+
+	# 把 UI 专属卡（已装/携带配件、瞄具、弹匣、霰弹）登记给模型，和库存物资共用同一张网格与分区规则。
+	var extras: Array = []
+	for card: Dictionary in cards:
+		var key := String(card.get("key", ""))
+		if not _is_extra_key(key):
+			continue
+		extras.append({
+			"key": key,
+			"id": String(card.get("id", key)),
+			"kind": String(card.get("kind", "general")),
+			"base_w": int(card.get("base_w", 1)),
+			"base_h": int(card.get("base_h", 1)),
+		})
+	_model.set_extras(extras)
+	_model.reconcile()
+	# 旧布局里保存的 UI 专属卡落点：合法就摆回去，不合法（越界/跨隔断/被占）则交给模型自动找位。
+	for key in _pending_extra_layout.keys():
+		var k := String(key)
+		if _model.piece(k).is_empty():
+			var entry: Dictionary = _pending_extra_layout[key]
+			var cell: Vector2i = entry.get("cell", Vector2i(-1, -1))
+			_model.place(k, cell, int(entry.get("rot", 0)) % 2)
+	_pending_extra_layout.clear()
+	for key in _pending_extra_stash.keys():
+		_model.unplace_to_stash(String(key))
+	_pending_extra_stash.clear()
+
+	# 卡片位置/朝向/占格全部以模型为准；模型放不下的卡片 cell=(-1,-1)，不画在网格里。
+	for card: Dictionary in cards:
+		var mkey := _model_key(String(card.get("key", "")))
+		var p: Dictionary = _model.piece(mkey)
+		if p.is_empty():
+			card["cell"] = Vector2i(-1, -1)
+			card["rot"] = 0
+			card["w"] = int(card.get("base_w", 1))
+			card["h"] = int(card.get("base_h", 1))
+		else:
+			card["cell"] = p.get("cell", Vector2i(-1, -1))
+			card["rot"] = int(p.get("rot", 0)) % 2
+			card["w"] = int(p.get("w", 1))
+			card["h"] = int(p.get("h", 1))
+	var size := _model.grid_size()
+	_cols = size.x
+	_rows = size.y
+	_base_rows = size.y
 	_update_grid_size()
 	_cards = cards
 	for card: Dictionary in _cards:
 		_make_card(card)
+	_refresh_capacity_status()
+	_save_layout()
+
+
+## 右上角的分区/携带状态：当前胸挂隔断、物资库暂存数、放不下（未携带）的物品名单。
+func _refresh_capacity_status() -> void:
+	if _zone_label != null:
+		_zone_label.text = _zone_summary()
+	if _capacity_label == null:
+		return
+	var carried := 0
+	for card: Dictionary in _cards:
+		var cell: Vector2i = card.get("cell", Vector2i(-1, -1))
+		if cell.x >= 0 and cell.y >= 0:
+			carried += 1
+	var stash_names: Array[String] = []
+	for key in _model.stash_ids():
+		var want: Dictionary = _model._wanted(String(key))
+		var id := String(want.get("id", key))
+		var card := _card_by_key(String(key))
+		var nm := String(card.get("name", "")) if not card.is_empty() else ""
+		if nm == "":
+			nm = String(Items.item(id).get("name", id))
+		stash_names.append(nm)
+	var unfit_names: Array[String] = []
+	for key in _model.unfit_keys():
+		var want: Dictionary = _model._wanted(String(key))
+		var id := String(want.get("id", key))
+		var card := _card_by_key(String(key))
+		var nm := String(card.get("name", "")) if not card.is_empty() else ""
+		if nm == "":
+			nm = String(Items.item(id).get("name", id))
+			if nm == id and id != "":
+				nm = GearDefs.display_name(id) if GearDefs.display_name(id) != "" else id
+		unfit_names.append(nm)
+	var text := "已携带 %d 件　物资库 %d 件" % [carried, stash_names.size()]
+	if not stash_names.is_empty():
+		text += "（%s）" % "、".join(stash_names)
+	if not unfit_names.is_empty():
+		text += "　放不下 %d 件：%s" % [unfit_names.size(), "、".join(unfit_names)]
+		_capacity_label.add_theme_color_override("font_color", Color(0.92, 0.45, 0.38, 1.0))
+	else:
+		_capacity_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
+	_capacity_label.text = text
 
 
 func _has_unplaced(cards: Array[Dictionary]) -> bool:
@@ -1037,65 +1227,22 @@ func _has_unplaced(cards: Array[Dictionary]) -> bool:
 	return false
 
 
-## 先放有旧布局的物品，剩下的自动找空位；新物品优先横放，放不下再竖放。
+## 旧接口保留：摆放真源已移到 InventoryModel，这里只把模型里的落点回填到卡片上。
 func _layout_items(cards: Array[Dictionary]) -> void:
-	var used: Array = []
-	used.resize(_cols * _rows)
-	used.fill(false)
-
-	var valid := {}
+	_model.reconcile()
 	for card: Dictionary in cards:
-		valid[String(card.get("key", ""))] = true
-	for key in _layout.keys():
-		if not valid.has(key):
-			_layout.erase(key)
-
-	var pending: Array[Dictionary] = []
-	for card: Dictionary in cards:
-		var key := String(card.get("key", ""))
-		var base_w := int(card.get("base_w", 1))
-		var base_h := int(card.get("base_h", 1))
-		var placed := false
-		if _layout.has(key):
-			var entry: Dictionary = _layout[key]
-			var rot := int(entry.get("rot", 0)) % 2
-			var dims := _dims_for(base_w, base_h, rot)
-			var cell: Vector2i = entry.get("cell", Vector2i(-1, -1))
-			if _area_free(used, cell, dims.x, dims.y):
-				_mark_used(used, cell, dims.x, dims.y)
-				card["cell"] = cell
-				card["rot"] = rot
-				card["w"] = dims.x
-				card["h"] = dims.y
-				placed = true
-		if not placed:
-			pending.append(card)
-
-	for card: Dictionary in pending:
-		var key := String(card.get("key", ""))
-		var base_w := int(card.get("base_w", 1))
-		var base_h := int(card.get("base_h", 1))
-		var done := false
-		for rot in 2:
-			if rot == 1 and base_w == base_h:
-				break
-			var dims := _dims_for(base_w, base_h, rot)
-			var cell := _pack(used, dims.x, dims.y)
-			if cell.x < 0:
-				continue
-			_mark_used(used, cell, dims.x, dims.y)
-			card["cell"] = cell
-			card["rot"] = rot
-			card["w"] = dims.x
-			card["h"] = dims.y
-			_layout[key] = {"cell": cell, "rot": rot}
-			done = true
-			break
-		if not done:
+		var mkey := _model_key(String(card.get("key", "")))
+		var p: Dictionary = _model.piece(mkey)
+		if p.is_empty():
 			card["cell"] = Vector2i(-1, -1)
 			card["rot"] = 0
-			card["w"] = base_w
-			card["h"] = base_h
+			card["w"] = int(card.get("base_w", 1))
+			card["h"] = int(card.get("base_h", 1))
+		else:
+			card["cell"] = p.get("cell", Vector2i(-1, -1))
+			card["rot"] = int(p.get("rot", 0)) % 2
+			card["w"] = int(p.get("w", 1))
+			card["h"] = int(p.get("h", 1))
 
 
 func _dims_for(base_w: int, base_h: int, rot: int) -> Vector2i:
@@ -1339,7 +1486,9 @@ func _refresh_details() -> void:
 	if card.is_empty():
 		var used := 0
 		for c: Dictionary in _cards:
-			used += int(c.get("w", 1)) * int(c.get("h", 1))
+			var ccell: Vector2i = c.get("cell", Vector2i(-1, -1))
+			if ccell.x >= 0 and ccell.y >= 0:
+				used += int(c.get("w", 1)) * int(c.get("h", 1))
 		_detail_name.text = "未选中物品"
 		_detail_meta.text = "背包 %d×%d　·　已用 %d / %d 格" % [
 			_cols, _rows, used, _cols * _rows]
@@ -1478,9 +1627,15 @@ func _refresh_ghost() -> void:
 func _finish_drag() -> void:
 	if not _dragging:
 		return
+	_finish_drag_at(_cell_at_pointer())
+
+
+## 在指定格子上结算拖拽（cell 任一维为负 = 拖到网格外）。
+func _finish_drag_at(cell: Vector2i) -> void:
+	if not _dragging:
+		return
 	var key := _drag_key
 	var dims := _drag_dims()
-	var cell := _cell_at_pointer()
 	if cell.x >= 0 and cell.y >= 0:
 		# 把散装弹药拖到弹夹卡上 = 开始装填（走读条），不再只是挪格子。
 		var dragged := _card_by_key(key)
@@ -1491,14 +1646,24 @@ func _finish_drag() -> void:
 			_end_drag_state()
 			_load_selected_mag()
 			return
-	if cell.x >= 0 and cell.y >= 0 and _can_drop_at(cell, dims):
-		_layout[key] = {"cell": cell, "rot": _drag_rot % 2}
-		_feedback = ""
-		_save_layout()
+	if cell.x >= 0 and cell.y >= 0:
+		# 网格内：越界 / 跨隔断 / 类别不符 / 重叠一律拒绝，保留原位。
+		var mkey := _model_key(key)
+		if _can_drop_at(cell, dims) and _model.place(mkey, cell, _drag_rot % 2):
+			_feedback = ""
+			_pending_extra_layout.erase(mkey)
+		else:
+			_feedback = "放不下（越界 / 跨隔断 / 重叠），已退回原位"
 	else:
-		_feedback = "放不下，已退回原位"
+		# 拖到网格外 = 放回物资库，本次部署不携带；空出格子给别的物资。
+		var mkey2 := _model_key(key)
+		if _model.unplace_to_stash(mkey2):
+			_feedback = "%s 已收回物资库（不携带）" % String(_card_by_key(key).get("name", mkey2))
+		else:
+			_feedback = "放不下，已退回原位"
 	_end_drag_state()
 	_refresh()
+	_save_layout()
 
 
 ## 指针所在格子里已摆放的物品卡；空格返回空字典。
@@ -1547,8 +1712,12 @@ func _cell_at_pointer() -> Vector2i:
 
 
 func _can_drop_at(cell: Vector2i, dims: Vector2i) -> bool:
-	var used := _grid_used(_drag_key)
-	return _area_free(used, cell, dims.x, dims.y)
+	if _drag_key == "":
+		# 非拖拽调用（旧校验脚本）：按当前卡片占位判断空位。
+		var used := _grid_used("")
+		return _area_free(used, cell, dims.x, dims.y)
+	var mkey := _model_key(_drag_key)
+	return _model.can_place(mkey, cell, _drag_rot % 2, mkey)
 
 
 func _grid_used(ignore_key: String) -> Array:
@@ -1963,6 +2132,23 @@ func _draw_grid() -> void:
 			var rect := Rect2(float(c * CELL), float(r * CELL), float(CELL), float(CELL))
 			_grid.draw_rect(rect, TacticalUIScript.SURFACE_DISABLED)
 			_grid.draw_rect(rect.grow(-0.5), TacticalUIScript.BORDER_SUBTLE, false, 1.0)
+	# 胸挂隔断分区：快速槽加一层淡琥珀底 + 分区名，主仓加淡边框，拖拽时能看清哪一格属于哪个区。
+	var font := _grid.get_theme_default_font()
+	for raw_zone in _model.zones():
+		var zone: Dictionary = raw_zone
+		var zr := Rect2(float(int(zone.get("x", 0)) * CELL), float(int(zone.get("y", 0)) * CELL),
+			float(int(zone.get("w", 0)) * CELL), float(int(zone.get("h", 0)) * CELL))
+		if bool(zone.get("quick", false)):
+			_grid.draw_rect(zr.grow(-1.0), Color(TacticalUIScript.ACCENT.r,
+				TacticalUIScript.ACCENT.g, TacticalUIScript.ACCENT.b, 0.07))
+			_grid.draw_rect(zr.grow(-1.0), TacticalUIScript.ACCENT_DIM, false, 1.5)
+		else:
+			_grid.draw_rect(zr.grow(-1.0), TacticalUIScript.BORDER, false, 1.0)
+		if font != null and zr.size.x >= 56.0 and zr.size.y >= 18.0:
+			var label := String(zone.get("name", zone.get("id", "")))
+			_grid.draw_string(font, Vector2(zr.position.x + 5.0, zr.position.y + 13.0),
+				label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10,
+				TacticalUIScript.ACCENT_DIM if bool(zone.get("quick", false)) else TacticalUIScript.TEXT_FAINT)
 	# 拖拽落点预览：绿=可放，红=放不下，琥珀=弹药拖到弹夹上（装填）。
 	if not _dragging:
 		return
@@ -2024,26 +2210,53 @@ func _compare_cards(a: Dictionary, b: Dictionary) -> bool:
 
 ## 一键整理：清掉手动布局，按类别 + 面积重新装箱。
 func _auto_arrange() -> void:
+	# 一键整理：把物资库里的暂存物也取回，按类别顺序从头装箱；仍放不下的继续留在「未携带」名单里。
+	_model.clear_stash()
 	_layout.clear()
-	_sort_next = true
+	_pending_extra_layout.clear()
+	_sort_next = false
+	var order: Array = []
+	if _cards.is_empty():
+		_refresh()
+	var sorted_cards: Array = _cards.duplicate()
+	sorted_cards.sort_custom(_compare_cards)
+	for card: Dictionary in sorted_cards:
+		order.append(_model_key(String(card.get("key", ""))))
+	_model.repack(order)
+	_sort_next = false
 	_feedback = "已按类别整理"
 	_refresh()
 	_save_layout()
 
 
 func _save_layout() -> void:
+	# v2：完整网格（胸挂、每件物品的格子/朝向/尺码、物资库暂存）；items 保留给旧读取端。
+	var grid: Dictionary = _model.grid_dict()
 	var items := {}
-	for key in _layout.keys():
-		var entry: Dictionary = _layout[key]
-		var cell: Vector2i = entry.get("cell", Vector2i(-1, -1))
-		items[key] = {"cell": [cell.x, cell.y], "rot": int(entry.get("rot", 0))}
+	var pieces: Dictionary = grid.get("pieces", {})
+	for key in pieces.keys():
+		var p: Dictionary = pieces[key]
+		var cell: Array = p.get("cell", [0, 0])
+		items[String(key)] = {"cell": [int(cell[0]), int(cell[1])], "rot": int(p.get("rot", 0))}
 	var file := FileAccess.open(LAYOUT_PATH, FileAccess.WRITE)
 	if file == null:
 		return
-	file.store_string(JSON.stringify({"cols": _cols, "rows": _base_rows, "items": items}))
+	file.store_string(JSON.stringify({
+		"version": 2,
+		"rig": _model.current_rig(),
+		"cols": _cols,
+		"rows": _base_rows,
+		"grid": grid,
+		"items": items,
+	}))
 
 
 func _load_layout() -> void:
+	_loaded_grid_raw = null
+	_pending_extra_layout.clear()
+	_pending_extra_stash.clear()
+	_pending_legacy_items.clear()
+	_layout.clear()
 	if not FileAccess.file_exists(LAYOUT_PATH):
 		return
 	var file := FileAccess.open(LAYOUT_PATH, FileAccess.READ)
@@ -2053,16 +2266,75 @@ func _load_layout() -> void:
 	if not (parsed is Dictionary):
 		return
 	var data: Dictionary = parsed
-	_cols = int(data.get("cols", _cols))
-	_base_rows = int(data.get("rows", _base_rows))
-	_rows = _base_rows
-	var items: Dictionary = data.get("items", {})
-	for key in items.keys():
-		var entry: Dictionary = items[key]
-		var cell: Array = entry.get("cell", [])
-		if cell.size() != 2:
+	if data.has("grid") and typeof(data["grid"]) == TYPE_DICTIONARY:
+		# v2 新存档：模型落点先存起来，等 _apply_rig_grid 同步真实库存后再灌入（否则库存 id 会被当成未知）。
+		var grid: Dictionary = data["grid"]
+		_loaded_grid_raw = grid
+		var pieces: Variant = grid.get("pieces", {})
+		if typeof(pieces) == TYPE_DICTIONARY:
+			for raw_key in (pieces as Dictionary).keys():
+				var key := String(raw_key)
+				if not _is_extra_key(key):
+					continue
+				var entry: Variant = (pieces as Dictionary)[raw_key]
+				if typeof(entry) != TYPE_DICTIONARY:
+					continue
+				var cell: Variant = (entry as Dictionary).get("cell", [])
+				if typeof(cell) != TYPE_ARRAY or (cell as Array).size() != 2:
+					continue
+				var carr: Array = cell
+				_pending_extra_layout[key] = {
+					"cell": Vector2i(int(carr[0]), int(carr[1])),
+					"rot": int((entry as Dictionary).get("rot", 0)) % 2,
+				}
+		var stash: Variant = grid.get("stash", [])
+		if typeof(stash) == TYPE_ARRAY:
+			for raw_key in (stash as Array):
+				var key := String(raw_key)
+				if _is_extra_key(key):
+					_pending_extra_stash[key] = true
+		# 旧读取端仍可能看 items：把非库存卡（配件/瞄具/弹匣/霰弹）的落点也收进 _layout。
+		var items: Variant = data.get("items", {})
+		if typeof(items) == TYPE_DICTIONARY:
+			for raw_key in (items as Dictionary).keys():
+				var key := String(raw_key)
+				if not _is_extra_key(key):
+					continue
+				var entry: Variant = (items as Dictionary)[raw_key]
+				if typeof(entry) != TYPE_DICTIONARY:
+					continue
+				var cell: Variant = (entry as Dictionary).get("cell", [])
+				if typeof(cell) != TYPE_ARRAY or (cell as Array).size() != 2:
+					continue
+				if _pending_extra_layout.has(key):
+					continue
+				var carr2: Array = cell
+				_pending_extra_layout[key] = {
+					"cell": Vector2i(int(carr2[0]), int(carr2[1])),
+					"rot": int((entry as Dictionary).get("rot", 0)) % 2,
+				}
+		return
+	# v1 旧布局：只有 items（key → 格子/朝向），按当前胸挂迁移落点。
+	var legacy: Variant = data.get("items", {})
+	if typeof(legacy) != TYPE_DICTIONARY:
+		return
+	for raw_key in (legacy as Dictionary).keys():
+		var key := String(raw_key)
+		var entry: Variant = (legacy as Dictionary)[raw_key]
+		if typeof(entry) != TYPE_DICTIONARY:
 			continue
-		_layout[String(key)] = {
-			"cell": Vector2i(int(cell[0]), int(cell[1])),
-			"rot": int(entry.get("rot", 0)) % 2,
-		}
+		var cell: Variant = (entry as Dictionary).get("cell", [])
+		if typeof(cell) != TYPE_ARRAY or (cell as Array).size() != 2:
+			continue
+		var carr: Array = cell
+		var pos := Vector2i(int(carr[0]), int(carr[1]))
+		var rot := int((entry as Dictionary).get("rot", 0)) % 2
+		if _is_extra_key(key):
+			_pending_extra_layout[key] = {"cell": pos, "rot": rot}
+			continue
+		var item_id := key
+		for prefix in ["gear:", "deploy:", "mission:", "use:", "ammo:"]:
+			if key.begins_with(prefix):
+				item_id = key.substr(prefix.length())
+				break
+		_pending_legacy_items[item_id] = {"cell": pos, "rot": rot}

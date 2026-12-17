@@ -392,6 +392,8 @@ func _show_page(page_id: String) -> void:
 	# 技能点在做任务时会变，进升级树时按实时值重刷一次状态。
 	if page_id == PAGE_TREE:
 		_refresh_tree_graph()
+	if page_id == PAGE_DAILY:
+		_refresh_daily_header()
 	# 部署页一显示就要有队伍内容，不能等到下一次计时器跳。
 	if page_id == PAGE_ROOM:
 		_refresh_room()
@@ -632,7 +634,8 @@ func _build_action_modes() -> VBoxContainer:
 	group.add_child(row)
 	row.add_child(_make_mode_card("clear", "自由清剿", "", _on_single))
 	row.add_child(_make_mode_card("campaign", "战役", PAGE_CAMPAIGN))
-	# 「每日任务」入口已撤（Rick 要求主菜单不再进入每日任务/升级树）；页面实现保留。
+	# 每日任务入口恢复：升级树挂在该页内，主菜单从这里进任务与升级。
+	row.add_child(_make_mode_card("daily", "每日任务", PAGE_DAILY))
 	row.add_child(_make_mode_card("training", "训练场", "", _on_training))
 	row.add_child(_make_mode_card("deathmatch", "单人死斗", "", _on_solo_deathmatch))
 	return group
@@ -1893,18 +1896,38 @@ func _build_daily_page() -> VBoxContainer:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 18)
 	content.add_child(head)
-	head.add_child(_stat_label("等级 %d" % int(GameState.profile.level)))
-	head.add_child(_stat_label("经验 %d / %d" % [
-		int(GameState.profile.xp), int(GameState.profile.xp_to_next())]))
+	_daily_level_label = _stat_label("等级 %d" % int(GameState.profile.level))
+	head.add_child(_daily_level_label)
+	_daily_xp_label = _stat_label("经验 %d / %d" % [
+		int(GameState.profile.xp), int(GameState.profile.xp_to_next())])
+	head.add_child(_daily_xp_label)
 	# 货币统一成美金：信用点旧名不再出现在界面上。
-	head.add_child(_stat_label("$%d" % int(GameState.credits)))
+	_daily_credits_label = _stat_label("$%d" % int(GameState.credits))
+	head.add_child(_daily_credits_label)
+
+	var tree_btn := _make_button("升级树")
+	tree_btn.name = "UpgradeTreeButton"
+	tree_btn.custom_minimum_size = Vector2(0, 48)
+	_style_primary(tree_btn)
+	tree_btn.pressed.connect(_show_page.bind(PAGE_TREE))
+	content.add_child(tree_btn)
 
 	content.add_child(_section("今日"))
 	for task: Dictionary in GameState.daily.tasks:
 		content.add_child(_task_row(task))
 
-	# 「升级树」按钮已撤（入口随每日任务一起下线）；PAGE_TREE 的实现保留，以后要用再加回来。
 	return parts[0]
+
+
+## 每日任务页头部的等级 / 经验 / 美金按实时存档刷新（升级扣费后返回这一页不会停在旧数字）。
+func _refresh_daily_header() -> void:
+	if _daily_level_label != null:
+		_daily_level_label.text = "等级 %d" % int(GameState.profile.level)
+	if _daily_xp_label != null:
+		_daily_xp_label.text = "经验 %d / %d" % [
+			int(GameState.profile.xp), int(GameState.profile.xp_to_next())]
+	if _daily_credits_label != null:
+		_daily_credits_label.text = "$%d" % int(GameState.credits)
 
 
 func _stat_label(text: String) -> Label:
@@ -1999,6 +2022,9 @@ const TREE_BRANCHES := [
 ]
 
 var _tree_canvas: Control = null
+var _daily_level_label: Label = null
+var _daily_xp_label: Label = null
+var _daily_credits_label: Label = null
 var _tree_points: Label = null
 var _tree_root_points: Label = null
 var _tree_nodes: Dictionary = {}
@@ -2356,9 +2382,10 @@ func _curve_point(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) 
 func _on_unlock_node(_btn: Button, node: Dictionary) -> void:
 	if not GameState.profile.unlock(String(node["id"])):
 		return
-	# 解锁会改技能点、也会让后继节点变成可点，整张图重刷一遍最省事。
-	# 头部的等级/技能点数字在每日任务页头部，回那一页时会按实时值重新构建。
+	# 解锁会扣美金、也会让后继节点变成可点，整张图重刷一遍最省事；
+	# 每日任务页头部的等级/经验/美金同步刷新，返回时看到的是实时余额。
 	_refresh_tree_graph()
+	_refresh_daily_header()
 
 func _build_keys_page() -> VBoxContainer:
 	var parts := _build_page_shell(PAGE_KEYS, "按键映射", "", PAGE_SETTINGS)

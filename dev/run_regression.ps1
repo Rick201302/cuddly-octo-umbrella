@@ -42,8 +42,9 @@ $Manifest = [ordered]@{
     'ragdoll_check'       = @{ Scene = 'dev/ragdoll_check.tscn';        Timeout = 180 }
     'boss_encounter_check'= @{ Scene = 'dev/boss_encounter_check.tscn'; Timeout = 240 }
     'product_fixes_check' = @{ Scene = 'dev/product_fixes_check.tscn';  Timeout = 240 }
+    'loadout_check'       = @{ Scene = 'dev/loadout_check.tscn';        Timeout = 240 }
 }
-$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'career_check', 'career_live')
+$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'loadout_check', 'career_check', 'career_live')
 
 if ($List) {
     Write-Host ("Default suites: " + ($DefaultSuites -join ','))
