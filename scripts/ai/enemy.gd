@@ -637,12 +637,33 @@ func _on_player_fired() -> void:
 	_player_fired_time = _now()
 
 
+## 非有限物理量纵深防御：上游偶发 NaN 速度/位置不得积进 CharacterBody 变换，
+## 否则 move_and_slide 会把 NaN 写进 global_position，触发引擎「Object went too far away」
+## 与 _check_sight 的非有限归一化告警（round7 career_live 间歇复现）。
+var _sanity_pos := Vector3.ZERO
+var _sanity_ready := false
+
+
+func _sanitize_body_motion() -> void:
+	if not velocity.is_finite():
+		velocity = Vector3.ZERO
+	if velocity.length() > 40.0:
+		velocity = velocity.normalized() * 40.0
+	if global_position.is_finite():
+		_sanity_pos = global_position
+		_sanity_ready = true
+	elif _sanity_ready:
+		global_position = _sanity_pos
+		velocity = Vector3.ZERO
+
+
 func _physics_process(delta: float) -> void:
 	if state == State.DEAD:
 		# 死后唯一还要跑的：推进倒地过渡。走完 0.45 秒才拆碎块，
 		# 拆早了视觉上就是「站着瞬间炸成一堆方块」。
 		_tick_death_pose(delta)
 		return
+	_sanitize_body_motion()
 	# 所有距离都按物理帧跑完整 AI：不再按距离跳帧，也不因玩家看向自己而提频。
 	# 后台决策任务只在这里取结果；没算完就沿用上一帧决策，绝不阻塞主线程。
 	_poll_ai_jobs()
@@ -1194,6 +1215,8 @@ func _check_sight() -> bool:
 		else:
 			targets.append(point + Vector3(0, 1.6, 0))
 		for target in targets:
+			if not target.is_finite() or not eye.is_finite():
+				continue
 			var to_target := target - eye
 			var dist := to_target.length()
 			if dist > effective_range:
@@ -2513,6 +2536,7 @@ func _climb_to(target: Vector3, delta: float) -> void:
 	# 梯顶那一阶与楼面之间是竖直落差，光靠向上速度推不上去，要登步。
 	if is_on_floor():
 		_try_step_up(dir)
+	_sanitize_body_motion()
 	move_and_slide()
 
 
@@ -5833,6 +5857,7 @@ func _move_to(target: Vector3, speed: float, delta: float, face_override = null)
 		velocity.y = maxf(velocity.y, minf(climb_dy * 4.0, 3.0))
 	if is_on_floor():
 		_try_step_up(dir)
+	_sanitize_body_motion()
 	move_and_slide()
 	_check_stuck(delta)
 
@@ -5841,6 +5866,7 @@ func _stand_still(delta: float) -> void:
 	velocity.x = move_toward(velocity.x, 0.0, 18.0 * delta)
 	velocity.z = move_toward(velocity.z, 0.0, 18.0 * delta)
 	_apply_gravity(delta)
+	_sanitize_body_motion()
 	move_and_slide()
 
 
