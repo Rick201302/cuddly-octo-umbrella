@@ -43,8 +43,13 @@ $Manifest = [ordered]@{
     'boss_encounter_check'= @{ Scene = 'dev/boss_encounter_check.tscn'; Timeout = 240 }
     'product_fixes_check' = @{ Scene = 'dev/product_fixes_check.tscn';  Timeout = 240 }
     'loadout_check'       = @{ Scene = 'dev/loadout_check.tscn';        Timeout = 240 }
+'career_tree_check'   = @{ Scene = 'dev/career_tree_check.tscn';    Timeout = 120 }
+'medical_menu_check'  = @{ Scene = 'dev/medical_menu_check.tscn';   Timeout = 120 }
+'weapon_grid_check'   = @{ Scene = 'dev/weapon_grid_check.tscn';    Timeout = 180 }
+'shop_check'          = @{ Scene = 'dev/shop_check.tscn';           Timeout = 120 }
+'deploy_grid_check'   = @{ Scene = 'dev/deploy_grid_check.tscn';    Timeout = 180 }
 }
-$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'loadout_check', 'career_check', 'career_live')
+$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'loadout_check', 'career_tree_check', 'medical_menu_check', 'weapon_grid_check', 'shop_check', 'deploy_grid_check', 'career_check', 'career_live')
 
 if ($List) {
     Write-Host ("Default suites: " + ($DefaultSuites -join ','))

@@ -16,6 +16,8 @@ const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const LobbyBackdropScript := preload("res://scripts/ui/lobby_backdrop.gd")
 const InsuranceScript := preload("res://scripts/game/insurance.gd")
 const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
+## 暗区式携行网格（部署台 / 军火库共用；只做拖拽摆放，落格规则复用 InventoryModel）。
+const InventoryGridViewScript := preload("res://scripts/ui/inventory_grid_view.gd")
 const SLOT_KEYS := ["large1", "large2", "sidearm"]
 const SLOT_TITLES := {"large1": "主武器 1", "large2": "主武器 2", "sidearm": "手枪位"}
 ## 护甲部位显示名。键与 Items.PLATE_PART_CAPS 一致；界面优先用
@@ -1258,6 +1260,17 @@ var _weapon_page: HBoxContainer = null
 var _resize_pending := false
 var _weapon_list_scroll: ScrollContainer = null
 var _weapon_detail_scroll: ScrollContainer = null
+## 部署台网格：所有页签 / 子页共用同一个组件实例，切页时把它搬进新面板（不丢摆放）。
+var _grid_view = null
+var _grid_info_label: Label = null
+var _grid_hint_label: Label = null
+var _grid_notice := ""
+## 最近一次上棋盘的所有 canonical id（投掷物 + 医疗），拖出网格时按它清携带标记。
+var _grid_ids: Array = []
+## 上一次上棋盘的 key -> 显示名，部署拦截时拼提示用。
+var _grid_card_names: Dictionary = {}
+## 武器页是否切到网格摆放视图（默认 false：保留原来的武器列表 / 详情两栏）。
+var _weapon_grid_open := false
 
 
 ## 整页重建。左右两栏各自的滚动位置要保住：挑完一把枪回来，
@@ -1284,6 +1297,21 @@ func _build_weapon_page() -> void:
 	_weapon_page.add_child(column)
 
 	column.add_child(_weapon_slot_row())
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 8)
+	var mode_hint := _small_label("网格摆放：把三个枪位和已携带的投掷物、医疗摆进当前胸挂的格子；拖出网格＝收回不携带。")
+	mode_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mode_row.add_child(mode_hint)
+	var mode_btn := Button.new()
+	mode_btn.set_meta("not_a_choice", true)
+	mode_btn.text = "返回列表" if _weapon_grid_open else "网格摆放"
+	mode_btn.custom_minimum_size = Vector2(96, 28)
+	mode_btn.pressed.connect(_toggle_weapon_grid)
+	mode_row.add_child(mode_btn)
+	column.add_child(mode_row)
+	if _weapon_grid_open:
+		_build_grid_board(column)
+		return
 
 	# 宽屏（带鱼屏/高分屏）下两栏都按比例吃掉宽度，而不是把详情拉成一整条：
 	# 列表列数跟着列宽变，详情封顶 840 —— 属性条再宽，数值也会被甩到屏幕另一端。
@@ -1308,6 +1336,233 @@ func _build_weapon_page() -> void:
 	# 重建时旧节点还没释放，滚动位置要等布局完再写。
 	_restore_scroll(_weapon_list_scroll, keep_list, keep_list_ratio)
 	_restore_scroll(_weapon_detail_scroll, keep_detail, keep_detail_ratio)
+
+
+## ================================================================ 部署台携行网格
+## 三个枪位 + 已携带的投掷物 / 医疗都摆进当前胸挂的格子：拖动换位、右键或 R 旋转、
+## 拖出网格＝收回（枪位清空 / 携带数归零）。落格规则直接复用 InventoryModel，
+## 与背包同一套分区与尺寸；部署时仍由 InventoryUI.validate_deploy 兜底拦截没摆下的物资。
+
+func _toggle_weapon_grid() -> void:
+	_weapon_grid_open = not _weapon_grid_open
+	_rebuild_content()
+
+
+## 懒创建单个网格实例；之后由 _build_grid_board 在重建时把它重新挂到新面板下。
+func _ensure_grid_view() -> Control:
+	if _grid_view != null and is_instance_valid(_grid_view):
+		return _grid_view
+	_grid_view = InventoryGridViewScript.new()
+	_grid_view.name = "DeployGrid"
+	_grid_view.layout_changed.connect(_on_grid_layout_changed)
+	_grid_view.feedback.connect(_on_grid_feedback)
+	_grid_view.card_activated.connect(_on_grid_card_activated)
+	return _grid_view
+
+
+## 网格面板：标题 + 胸挂/携带上限信息 + 操作提示 + 组件本体。
+func _build_grid_board(parent: VBoxContainer) -> Control:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	TacticalUIScript.style_card(panel, 12, 10)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	panel.add_child(box)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	var title := Label.new()
+	title.text = "出战携行网格"
+	title.add_theme_font_size_override("font_size", 15)
+	title.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
+	head.add_child(title)
+	_grid_info_label = Label.new()
+	_grid_info_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_grid_info_label.add_theme_font_size_override("font_size", 12)
+	_grid_info_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	head.add_child(_grid_info_label)
+	box.add_child(head)
+	_grid_hint_label = Label.new()
+	_grid_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_grid_hint_label.add_theme_font_size_override("font_size", 12)
+	box.add_child(_grid_hint_label)
+	var view := _ensure_grid_view()
+	view.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	parent.add_child(panel)
+	# 网格组件是跨页复用的同一个实例：挂到新面板前先从旧宿主（可能已被移出树、等待释放）摘下来，
+	# 否则 add_child 会失败，组件会跟着上一块面板被一起释放。
+	if view.get_parent() != null:
+		view.get_parent().remove_child(view)
+	box.add_child(view)
+	_grid_notice = ""
+	_refresh_grid_board()
+	return panel
+
+
+func _current_rig_id() -> String:
+	var rig := String(GameState.rig_id)
+	if not ["rig_none", "rig_light", "rig_assault", "rig_heavy"].has(rig):
+		rig = "rig_none"
+	return rig
+
+
+## 已携带的投掷物 / 医疗件数（>0 才上棋盘，key 用库存 id，和模型 canonical 对齐）。
+func _grid_counts() -> Dictionary:
+	var counts: Dictionary = {}
+	for raw in GameState.THROWABLE_IDS:
+		var tid := String(raw)
+		var c := int(GameState.deployed_throwables.get(tid, 0))
+		if c > 0:
+			counts[tid] = c
+	for raw in GameState.MEDICAL_IDS:
+		var mid := String(raw)
+		var c := int(GameState.deployed_medical.get(mid, 0))
+		if c > 0:
+			counts[mid] = c
+	return counts
+
+
+## 一枚枪位 extra 卡：sidearm 2×1，狙击 4×2，其余 3×1（与背包里的枪卡同尺寸）。
+func _grid_gun_size(def: WeaponDef) -> Vector2i:
+	if def == null:
+		return Vector2i(1, 1)
+	if def.slot == "sidearm":
+		return Vector2i(2, 1)
+	if def.model_style == "sniper":
+		return Vector2i(4, 2)
+	return Vector2i(3, 1)
+
+
+## 三个枪位里可用且不为空的枪，作为 kind=weapon 的 extra 进网格。
+func _grid_extras() -> Array:
+	var out: Array = []
+	for raw_slot in SLOT_KEYS:
+		var slot := String(raw_slot)
+		var wid := String(_loadout_ids.get(slot, ""))
+		var def := WeaponDefs.by_id(wid)
+		if wid == "" or def == null or not GameState.weapon_available(wid):
+			continue
+		var sz := _grid_gun_size(def)
+		out.append({"key": "gun:%s:%s" % [slot, wid], "id": wid, "kind": "weapon",
+			"base_w": sz.x, "base_h": sz.y})
+	return out
+
+
+## 用当前 _loadout_ids / deployed_* 刷新棋盘（同一胸挂下模型会保留仍合法的旧摆放）。
+func _refresh_grid_board() -> void:
+	if _grid_view == null or not is_instance_valid(_grid_view):
+		return
+	var counts := _grid_counts()
+	var extras := _grid_extras()
+	var names: Dictionary = {}
+	var subs: Dictionary = {}
+	var colors: Dictionary = {}
+	_grid_ids.clear()
+	for raw in GameState.THROWABLE_IDS:
+		var tid := String(raw)
+		_grid_ids.append(tid)
+		names[tid] = String(GameState.THROWABLE_NAMES.get(tid, tid))
+		colors[tid] = Color(0.78, 0.62, 0.30, 1.0)
+	for raw in GameState.MEDICAL_IDS:
+		var mid := String(raw)
+		_grid_ids.append(mid)
+		names[mid] = String(Items.consumable(mid).get("name", mid))
+		colors[mid] = Color(0.75, 0.32, 0.32, 1.0)
+	for raw in extras:
+		var e: Dictionary = raw
+		var key := String(e["key"])
+		var def := WeaponDefs.by_id(String(e["id"]))
+		if def == null:
+			continue
+		names[key] = def.display_name
+		subs[key] = String(def.caliber).replace("x", "×")
+		colors[key] = Color(0.66, 0.46, 0.32, 1.0)
+	_grid_card_names = names.duplicate()
+	for raw in counts.keys():
+		subs[String(raw)] = "×%d" % int(counts[raw])
+	_grid_view.set_state(_current_rig_id(), counts, extras, names, subs, colors)
+	_update_grid_labels()
+
+
+func _update_grid_labels() -> void:
+	if _grid_info_label != null and is_instance_valid(_grid_info_label):
+		var rig := _current_rig_id()
+		var rig_info: Dictionary = Items.rig(rig)
+		var rig_name := String(rig_info.get("name", rig))
+		_grid_info_label.text = "胸挂：%s　投掷 %d/%d　医疗 %d/%d" % [rig_name,
+			_throwable_total(), GameState.max_throwables(),
+			GameState.medical_carry_used(), GameState.max_medical_carry()]
+	if _grid_hint_label == null or not is_instance_valid(_grid_hint_label):
+		return
+	var unfit: Array = []
+	if _grid_view != null and is_instance_valid(_grid_view):
+		unfit = _grid_view.unfit_keys()
+	if not unfit.is_empty():
+		var parts: Array = []
+		for raw in unfit:
+			var nm := String(_grid_card_names.get(String(raw), String(raw)))
+			if not parts.has(nm):
+				parts.append(nm)
+		_grid_hint_label.text = "未摆下：%s（拖回网格，或拖出网格收回）" % "、".join(parts)
+		_grid_hint_label.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
+	elif _grid_notice != "":
+		_grid_hint_label.text = _grid_notice
+		_grid_hint_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	else:
+		_grid_hint_label.text = "拖动卡片摆放；右键或按 R 旋转；拖出网格＝收回（不携带）"
+		_grid_hint_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+
+
+func _on_grid_feedback(text: String) -> void:
+	_grid_notice = text
+	_update_grid_labels()
+
+
+## 网格里点一下枪位卡不改变已选槽位；保留信号入口，后续可接详情面板。
+func _on_grid_card_activated(_key: String) -> void:
+	pass
+
+
+## 网格拖拽落定后的回写：拖出网格的枪位清空 _loadout_ids；拖出网格的投掷物 / 医疗
+## 由模型 unplace_to_stash 标记为收回，这里把携带件数归零（不携带 = 不进库存）。
+func _on_grid_layout_changed() -> void:
+	if _grid_view == null or not is_instance_valid(_grid_view):
+		return
+	var placed_set: Dictionary = {}
+	for raw in _grid_view.placed_keys():
+		placed_set[String(raw)] = true
+	var unfit_set: Dictionary = {}
+	for raw in _grid_view.unfit_keys():
+		unfit_set[String(raw)] = true
+	var changed := false
+	for raw_slot in SLOT_KEYS:
+		var slot := String(raw_slot)
+		var wid := String(_loadout_ids.get(slot, ""))
+		if wid == "":
+			continue
+		var key := "gun:%s:%s" % [slot, wid]
+		if not placed_set.has(key) and not unfit_set.has(key):
+			_loadout_ids[slot] = ""
+			if _selected_attach_slot.has(slot):
+				_selected_attach_slot[slot] = ""
+			changed = true
+	for raw in _grid_ids:
+		var id := String(raw)
+		if placed_set.has(id) or unfit_set.has(id):
+			continue
+		if GameState.deployed_throwables.has(id) and int(GameState.deployed_throwables.get(id, 0)) > 0:
+			GameState.deployed_throwables[id] = 0
+			changed = true
+		elif GameState.deployed_medical.has(id) and int(GameState.deployed_medical.get(id, 0)) > 0:
+			GameState.deployed_medical[id] = 0
+			changed = true
+	_sync_deployed_weapons()
+	# 不在这里 _rebuild_content：正处在组件信号回调里，重建会把当前面板连同输入吞掉。
+	# 只刷新受影响的账目 / 总览 / 棋盘标签，页面里旧的 ± 行下次重建时自然对齐。
+	_update_credits()
+	_rebuild_summary()
+	_refresh_grid_board()
+	if changed:
+		_update_grid_labels()
 
 
 ## 当前滚动位置占内容高度的比例（0..1）。
@@ -2335,6 +2590,8 @@ func _build_rig_section(parent: VBoxContainer) -> void:
 ## 投掷物：三种各带几枚，总量上限由胸挂决定，部署时按选择覆盖库存。
 func _build_throwable_section(parent: VBoxContainer) -> void:
 	parent.add_child(_section_label("投掷物"))
+	# 暗区式网格：拖进合法格子＝携带；下面的 ± 行仍保留作逐件微调。
+	_build_grid_board(parent)
 	var cap := GameState.max_throwables()
 	var total := _throwable_total()
 	parent.add_child(_small_label("已带 %d / %d" % [total, cap]))
@@ -2575,6 +2832,8 @@ func _on_toggle_carried_optic(aid: String) -> void:
 ## 和投掷物一样只改 GameState.deployed_medical，部署时才覆盖库存。
 func _build_medical_section(parent: VBoxContainer) -> void:
 	parent.add_child(_section_label("医疗物资"))
+	# 暗区式网格：和投掷物共用同一盘（枪位卡也在），这里拖出去＝这一件不携带。
+	_build_grid_board(parent)
 	parent.add_child(_small_label("携带 %d / %d" % [
 		GameState.medical_carry_used(), GameState.max_medical_carry()]))
 	for id: String in GameState.MEDICAL_IDS:
@@ -4284,6 +4543,7 @@ func _refresh() -> void:
 	GameState.sync_armor_from_legacy()
 	_clamp_magazines_to_rig()
 	_clamp_throwables()
+	_refresh_grid_board()
 	_update_credits()
 
 
@@ -4597,6 +4857,16 @@ func _deploy() -> bool:
 	# 否则"没出动却动了背包"。
 	var inventory_before := GameState.inventory.duplicate(true)
 	GameState.sync_carried_gear()
+	# 先把本趟要带的投掷物 / 医疗按部署字典写进库存副本：validate_deploy 校验的是
+	# 整份库存能不能全装进当前胸挂，没写的旧库存会让它误判（或漏判）放不下的物资。
+	for raw_id in GameState.THROWABLE_IDS:
+		var tid := String(raw_id)
+		var want_t := int(GameState.deployed_throwables.get(tid, 0))
+		GameState.set_item_count(tid, want_t if GameState.throwable_available(tid) else 0)
+	for raw_id in GameState.MEDICAL_IDS:
+		var mid := String(raw_id)
+		var want_m := int(GameState.deployed_medical.get(mid, 0))
+		GameState.set_item_count(mid, want_m if GameState.medical_available(mid) else 0)
 	# 暗区式配装校验：库存里仍然放不进当前胸挂格子的物资（越界 / 抢不到位）不能带上场，
 	# 直接拦下并回滚库存，提示玩家整理或收回物资库。
 	_deploy_error = ""
@@ -4609,6 +4879,27 @@ func _deploy() -> bool:
 				reason = "背包放不下：有物资装不进当前胸挂"
 			GameState.inventory = inventory_before
 			_deploy_error = reason + "，请打开背包整理或收回物资库"
+			_update_credits()
+			return false
+	# 部署台自己的网格视图里还有「未摆下」的卡（胸挂摆不下的投掷物 / 医疗 / 枪位）：
+	# 和背包同一口径，拦截并回滚库存，不带着没摆下的东西出战。
+	if _grid_view != null and is_instance_valid(_grid_view):
+		var grid_unfit: Array = _grid_view.unfit_keys()
+		if not grid_unfit.is_empty():
+			var unfit_names: Array = []
+			for raw_key in grid_unfit:
+				var key := String(raw_key)
+				var nm := String(_grid_card_names.get(key, ""))
+				if nm == "" and _grid_view.card_for(key) != null:
+					nm = String(_grid_view.card_for(key).get("name", ""))
+				if nm == "" and Items.consumable(key) != null:
+					nm = String(Items.consumable(key).get("name", key))
+				if nm == "":
+					nm = key
+				if not unfit_names.has(nm):
+					unfit_names.append(nm)
+			GameState.inventory = inventory_before
+			_deploy_error = ("背包放不下：%s" % "、".join(unfit_names)) + "，请打开背包整理或收回物资库"
 			_update_credits()
 			return false
 	# 生涯局要连押金一起付得起才算过：押金出击时实扣，成功退回。
