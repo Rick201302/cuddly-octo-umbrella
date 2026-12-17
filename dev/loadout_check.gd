@@ -335,7 +335,7 @@ func _check_rig_switch() -> void:
 	_expect("换重型后 deploy_check 仍通过", bool(m.deploy_check().get("ok", false)))
 	var bp: Dictionary = m.piece("bloodbag")
 	var bp_cell: Vector2i = bp.get("cell", Vector2i(-1, -1))
-	_expect("重型胸挂血袋落入医疗快速槽 (5..7,0..1)", bp_cell.y <= 1 and bp_cell.x >= 5 and bp_cell.x <= 7, str(bp))
+	_expect("重型胸挂血袋落入医疗快速槽 (4..6,0..1)", bp_cell.y <= 1 and bp_cell.x >= 4 and bp_cell.x <= 5, str(bp))
 	var same: Dictionary = m.set_rig("rig_heavy")
 	_expect("切换到同一胸挂不报 changed", bool(same.get("ok", false)) and not bool(same.get("changed", true)), str(same))
 	var down: Dictionary = m.set_rig("rig_none")
@@ -361,8 +361,21 @@ func _check_rig_switch() -> void:
 	for raw in az:
 		if String((raw as Dictionary).get("id", "")) == "quick_throw":
 			throw_zone = raw
-	_expect("突击胸挂有 2×2 投掷槽", not throw_zone.is_empty() and int(throw_zone.get("w", 0)) == 2 and int(throw_zone.get("h", 0)) == 2, str(throw_zone))
-	_expect("突击胸挂弹匣槽 4×2 与医疗槽 3×2 分区", int((az[0] as Dictionary).get("w", 0)) == 4 and int((az[1] as Dictionary).get("w", 0)) == 3, str(az))
+	_expect("突击胸挂有 3×2 投掷槽", not throw_zone.is_empty() and int(throw_zone.get("w", 0)) == 3 and int(throw_zone.get("h", 0)) == 2, str(throw_zone))
+	_expect("突击胸挂弹匣槽 3×2 与医疗槽 3×2 分区", int((az[0] as Dictionary).get("w", 0)) == 3 and int((az[1] as Dictionary).get("w", 0)) == 3, str(az))
+	# 胸挂四档的携行上限必须随档递增（弹匣/投掷/医疗/支援标记），不能只涨弹匣。
+	var _rig_save := GameState.rig_id
+	for rid in ["rig_none", "rig_light", "rig_assault", "rig_heavy"]:
+		GameState.rig_id = rid
+		var mm := GameState.max_magazines()
+		var mt := GameState.max_throwables()
+		var md := GameState.max_medical_carry()
+		var ms := GameState.support_carry_limit()
+		_expect("胸挂 %s 上限递增 mag=%d throw=%d med=%d support=%d" % [rid, mm, mt, md, ms], mm > 0 and mt > 0 and md > 0 and ms > 0, "%d/%d/%d/%d" % [mm, mt, md, ms])
+	GameState.rig_id = "rig_assault"
+	_expect("突击胸挂支援标记上限 6（不再回退 1）", GameState.support_carry_limit() == 6, str(GameState.support_carry_limit()))
+	_expect("突击胸挂投掷上限 6", GameState.max_throwables() == 6, str(GameState.max_throwables()))
+	GameState.rig_id = _rig_save
 
 
 # ---------------------------------------------------------------- 5. 背包 UI 与拖拽

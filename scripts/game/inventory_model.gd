@@ -480,18 +480,18 @@ const RIG_TEMPLATES := {
 	"rig_assault": {
 		"name": "突击胸挂", "cols": 9, "rows": 6,
 		"zones": [
-			{"id": "quick_mag", "name": "弹匣槽", "x": 0, "y": 0, "w": 4, "h": 2, "quick": true, "accept": ["mag", "ammo"]},
-			{"id": "quick_med", "name": "医疗槽", "x": 4, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
-			{"id": "quick_throw", "name": "投掷槽", "x": 7, "y": 0, "w": 2, "h": 2, "quick": true, "accept": ["shell", "deployable", "throwable"]},
+			{"id": "quick_mag", "name": "弹匣槽", "x": 0, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["mag", "ammo"]},
+			{"id": "quick_med", "name": "医疗槽", "x": 3, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
+			{"id": "quick_throw", "name": "投掷槽", "x": 6, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["shell", "deployable", "throwable"]},
 			{"id": "backpack", "name": "背包", "x": 0, "y": 2, "w": 9, "h": 4, "quick": false, "accept": ["*"]},
 		],
 	},
 	"rig_heavy": {
 		"name": "重型胸挂", "cols": 10, "rows": 7,
 		"zones": [
-			{"id": "quick_mag", "name": "弹匣槽", "x": 0, "y": 0, "w": 5, "h": 2, "quick": true, "accept": ["mag", "ammo"]},
-			{"id": "quick_med", "name": "医疗槽", "x": 5, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
-			{"id": "quick_throw", "name": "投掷槽", "x": 8, "y": 0, "w": 2, "h": 2, "quick": true, "accept": ["shell", "deployable", "throwable"]},
+			{"id": "quick_mag", "name": "弹匣槽", "x": 0, "y": 0, "w": 4, "h": 2, "quick": true, "accept": ["mag", "ammo"]},
+			{"id": "quick_med", "name": "医疗槽", "x": 4, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
+			{"id": "quick_throw", "name": "投掷槽", "x": 7, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["shell", "deployable", "throwable"]},
 			{"id": "backpack", "name": "背包", "x": 0, "y": 2, "w": 10, "h": 5, "quick": false, "accept": ["*"]},
 		],
 	},
