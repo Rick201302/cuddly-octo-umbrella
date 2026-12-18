@@ -1397,7 +1397,7 @@ func _build_grid_board(parent: VBoxContainer) -> Control:
 
 func _current_rig_id() -> String:
 	var rig := String(GameState.rig_id)
-	if not ["rig_none", "rig_light", "rig_assault", "rig_heavy"].has(rig):
+	if Items.rig(rig).is_empty():
 		rig = "rig_none"
 	return rig
 

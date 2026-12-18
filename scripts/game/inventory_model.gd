@@ -456,7 +456,7 @@ func replace_tiers(raw: Dictionary) -> void:
 # 放不进当前网格的物资仍留在库存计数里，但不算「已携带」，部署校验会拦下它；
 # 被玩家主动拖回物资库的进 _stash（故意不带，不拦部署）。
 
-const RIG_ORDER := ["rig_none", "rig_light", "rig_assault", "rig_heavy"]
+const RIG_ORDER := ["rig_none", "rig_recon", "rig_light", "rig_assault", "rig_breacher", "rig_medic", "rig_heavy"]
 
 const RIG_TEMPLATES := {
 	"rig_none": {
@@ -467,6 +467,14 @@ const RIG_TEMPLATES := {
 			{"id": "quick_mag", "name": "弹匣槽", "x": 0, "y": 0, "w": 3, "h": 1, "quick": true, "accept": ["mag", "ammo"]},
 			{"id": "quick_med", "name": "医疗槽", "x": 3, "y": 0, "w": 3, "h": 1, "quick": true, "accept": ["medical", "consumable"]},
 			{"id": "backpack", "name": "背包", "x": 0, "y": 1, "w": 6, "h": 4, "quick": false, "accept": ["*"]},
+		],
+	},
+	"rig_recon": {
+		"name": "侦察腰封", "cols": 6, "rows": 7,
+		"zones": [
+			{"id": "quick_mag", "name": "弹匣槽", "x": 0, "y": 0, "w": 4, "h": 2, "quick": true, "accept": ["mag", "ammo"]},
+			{"id": "quick_med", "name": "医疗槽", "x": 4, "y": 0, "w": 2, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
+			{"id": "backpack", "name": "主仓", "x": 0, "y": 2, "w": 6, "h": 5, "quick": false, "accept": ["*"]},
 		],
 	},
 	"rig_light": {
@@ -484,6 +492,24 @@ const RIG_TEMPLATES := {
 			{"id": "quick_med", "name": "医疗槽", "x": 3, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
 			{"id": "quick_throw", "name": "投掷槽", "x": 6, "y": 0, "w": 3, "h": 2, "quick": true, "accept": ["shell", "deployable", "throwable"]},
 			{"id": "backpack", "name": "背包", "x": 0, "y": 2, "w": 9, "h": 4, "quick": false, "accept": ["*"]},
+		],
+	},
+	"rig_breacher": {
+		"name": "破门胸挂", "cols": 8, "rows": 6,
+		"zones": [
+			{"id": "quick_throw", "name": "投掷槽", "x": 0, "y": 0, "w": 4, "h": 2, "quick": true, "accept": ["shell", "deployable", "throwable"]},
+			{"id": "quick_mag", "name": "弹匣槽", "x": 4, "y": 0, "w": 2, "h": 2, "quick": true, "accept": ["mag", "ammo"]},
+			{"id": "quick_med", "name": "医疗槽", "x": 6, "y": 0, "w": 2, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
+			{"id": "backpack", "name": "主仓", "x": 0, "y": 2, "w": 8, "h": 4, "quick": false, "accept": ["*"]},
+		],
+	},
+	"rig_medic": {
+		"name": "战地救护胸挂", "cols": 8, "rows": 7,
+		"zones": [
+			{"id": "quick_med", "name": "医疗槽", "x": 0, "y": 0, "w": 4, "h": 2, "quick": true, "accept": ["medical", "consumable"]},
+			{"id": "quick_mag", "name": "弹匣槽", "x": 4, "y": 0, "w": 2, "h": 2, "quick": true, "accept": ["mag", "ammo"]},
+			{"id": "quick_throw", "name": "投掷槽", "x": 6, "y": 0, "w": 2, "h": 2, "quick": true, "accept": ["shell", "deployable", "throwable"]},
+			{"id": "backpack", "name": "主仓", "x": 0, "y": 2, "w": 8, "h": 5, "quick": false, "accept": ["*"]},
 		],
 	},
 	"rig_heavy": {

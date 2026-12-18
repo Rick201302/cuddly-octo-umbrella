@@ -124,13 +124,13 @@ func _ready() -> void:
 # ---------------------------------------------------------------- 1. 模板与尺码
 func _check_templates() -> void:
 	var m = InventoryModelScript.new()
-	_expect("弹挂模板共 4 种", m.rig_ids() == ["rig_none", "rig_light", "rig_assault", "rig_heavy"], str(m.rig_ids()))
+	_expect("弹挂模板共 7 种", m.rig_ids() == ["rig_none", "rig_recon", "rig_light", "rig_assault", "rig_breacher", "rig_medic", "rig_heavy"], str(m.rig_ids()))
 	var expect_sizes := {
-		"rig_none": Vector2i(6, 5), "rig_light": Vector2i(7, 6),
-		"rig_assault": Vector2i(9, 6), "rig_heavy": Vector2i(10, 7),
+		"rig_none": Vector2i(6, 5), "rig_recon": Vector2i(6, 7), "rig_light": Vector2i(7, 6),
+		"rig_assault": Vector2i(9, 6), "rig_breacher": Vector2i(8, 6), "rig_medic": Vector2i(8, 7), "rig_heavy": Vector2i(10, 7),
 	}
-	var expect_names := {"rig_none": "无胸挂", "rig_light": "轻型胸挂", "rig_assault": "突击胸挂", "rig_heavy": "重型胸挂"}
-	var expect_quicks := {"rig_none": 2, "rig_light": 2, "rig_assault": 3, "rig_heavy": 3}
+	var expect_names := {"rig_none": "无胸挂", "rig_recon": "侦察腰封", "rig_light": "轻型胸挂", "rig_assault": "突击胸挂", "rig_breacher": "破门胸挂", "rig_medic": "战地救护胸挂", "rig_heavy": "重型胸挂"}
+	var expect_quicks := {"rig_none": 2, "rig_recon": 2, "rig_light": 2, "rig_assault": 3, "rig_breacher": 3, "rig_medic": 3, "rig_heavy": 3}
 	for rid in expect_sizes.keys():
 		var tpl: Dictionary = m.rig_template(String(rid))
 		_expect("模板 %s 名称" % rid, String(tpl.get("name", "")) == expect_names[rid], tpl.get("name", ""))
@@ -363,7 +363,7 @@ func _check_rig_switch() -> void:
 			throw_zone = raw
 	_expect("突击胸挂有 3×2 投掷槽", not throw_zone.is_empty() and int(throw_zone.get("w", 0)) == 3 and int(throw_zone.get("h", 0)) == 2, str(throw_zone))
 	_expect("突击胸挂弹匣槽 3×2 与医疗槽 3×2 分区", int((az[0] as Dictionary).get("w", 0)) == 3 and int((az[1] as Dictionary).get("w", 0)) == 3, str(az))
-	# 胸挂四档的携行上限必须随档递增（弹匣/投掷/医疗/支援标记），不能只涨弹匣。
+	# 基础四档的携行上限仍随档递增；新增三款是不同取舍的侧向选择，单独断言配额。
 	var _rig_save := GameState.rig_id
 	for rid in ["rig_none", "rig_light", "rig_assault", "rig_heavy"]:
 		GameState.rig_id = rid
@@ -372,6 +372,9 @@ func _check_rig_switch() -> void:
 		var md := GameState.max_medical_carry()
 		var ms := GameState.support_carry_limit()
 		_expect("胸挂 %s 上限递增 mag=%d throw=%d med=%d support=%d" % [rid, mm, mt, md, ms], mm > 0 and mt > 0 and md > 0 and ms > 0, "%d/%d/%d/%d" % [mm, mt, md, ms])
+	for spec in [["rig_recon", 4, 3, 30, 3], ["rig_breacher", 4, 10, 34, 8], ["rig_medic", 4, 4, 64, 4]]:
+		GameState.rig_id = String(spec[0])
+		_expect("胸挂 %s 四项配额" % spec[0], GameState.max_magazines() == spec[1] and GameState.max_throwables() == spec[2] and GameState.max_medical_carry() == spec[3] and GameState.support_carry_limit() == spec[4], "%d/%d/%d/%d" % [GameState.max_magazines(), GameState.max_throwables(), GameState.max_medical_carry(), GameState.support_carry_limit()])
 	GameState.rig_id = "rig_assault"
 	_expect("突击胸挂支援标记上限 6（不再回退 1）", GameState.support_carry_limit() == 6, str(GameState.support_carry_limit()))
 	_expect("突击胸挂投掷上限 6", GameState.max_throwables() == 6, str(GameState.max_throwables()))

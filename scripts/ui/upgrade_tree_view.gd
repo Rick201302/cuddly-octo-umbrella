@@ -364,6 +364,7 @@ func _refresh_tree_graph() -> void:
 		if n.is_empty():
 			continue
 		var node_name := String(n.get("name", key))
+		var desc := String(n.get("desc", ""))
 		# 代价按美金显示：树里已经没有技能点这一层货币了。
 		var cost := profile.node_price(key)
 		var gate := ""
@@ -373,6 +374,7 @@ func _refresh_tree_graph() -> void:
 			gate = "任务"
 		if profile.has(key):
 			btn.text = "✓ " + node_name
+			btn.tooltip_text = desc
 			btn.disabled = true
 			var done := _tree_node_style(COLOR_SELECTED, COLOR_ACCENT)
 			for state in ["normal", "hover", "pressed", "disabled"]:
@@ -386,10 +388,12 @@ func _refresh_tree_graph() -> void:
 			text += " " + gate
 		btn.text = text
 		if profile.can_unlock(key):
+			btn.tooltip_text = desc
 			btn.disabled = false
 			_bind_hover(btn, _tree_node_style(COLOR_SURFACE_CARD, COLOR_BORDER))
 			_set_font_colors(btn, COLOR_TEXT, COLOR_TEXT)
 		else:
+			btn.tooltip_text = "%s\n缺少：%s" % [desc, profile.unlock_requirement_text(key)]
 			btn.disabled = true
 			var locked := _tree_node_style(COLOR_SURFACE_HI, COLOR_LINE)
 			for state in ["normal", "hover", "pressed", "disabled"]:
