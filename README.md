@@ -12,6 +12,7 @@
 - `project.godot` 声明的引擎特性为 Godot 4.7、Forward Plus；本机实际用 4.8 引擎运行，不擅自改工程特性版本。
 - 2026-12-17 一轮：按家族重写全部 38 把武器（AK/AR/国产/SMG/DMR/霰弹/legacy/手枪），程序化音乐升级逐小节和声与律动（109 项断言）；生涯 Boss 按幕周期 4 场带入場运镜；配装改暗区式网格背包 + 弹挂隔断 + 商店买断门禁 + 升级树恢复；终端超市恢复；死亡布娃娃飞天/飞远已钳制；新增特殊武器 AA12（20 发圆盘弹鼓、330 发/分、全息瞄具、22kg 极重，武器负重上限 22.5kg 使其自然排除第二把枪，获取方式待定）。共享士兵 13 骨蒙皮与两臂 IK 保留（风格化程序化人物，非商业 AAA，换装接口未接实际装备）。当时 headless 回归 17 套（含 AA12 专项 37 断言）、离线取证和地图警告边界见总览。最新一轮（2026-12-18）：训练场钢靶全部换为穿真实护甲的人形试炼靶，展示台改为可直接射击试甲的 StaticBody3D 并加护甲等级牌；大厅移除战役/每日任务入口卡，新增「DLC 行动模式」页，每日任务唯一入口改为生涯终端 GIG；终端新增 TREE 升级树应用（大厅树页复用同一视图）并恢复基地军火库购买页；配件/瞄具改为背包实体物品，支持拖拽装机、丢弃与换镜耗时通道，新增 8 配件+2 瞄具+4 弹种+mag_pmag40，超市更名「军需处」七分区货架，保险新增装备返还险；本轮专项断言与验证边界见总览 2.2。
 - 历史真实引擎生涯代表集 4/4（第 2、6、10、60 张，seed=7727）已通过，不代表全量 60 张；历史批次的 GLB 结构校验 77/77、临街构件审查 14/14、程序化音乐 109 项断言通过；DLC 离线校验器与 40 项自测通过。以上为 headless/离线验证，不是图形实机试玩或真人操作手感验收，人物仍是风格化程序化模型、非商业 AAA；统一回归默认 23 套于 2026-12-18 round12 全过（pass=23 fail=0 timeout=0 total=320.79s，23 份日志零 ERROR/WARNING；`career_check` 复跑通过、`career_live` 代表集 4/4），详见总览 2.2。
+- 2026-12-19 配装增强（`054e7b1`）：新增侦察腰封、破门胸挂、战地救护胸挂，与旧四款并列；升级树锁定/可解锁节点悬停显示说明或缺少条件；部署台改读 `Items.rig()`。专项实测通过 `rig_templates_check` 562 断言、`loadout_check` 263 断言、`lint` 165 脚本 0 失败（三套零 ERROR/WARNING，日志 `%TEMP%\ts_regression_lead_r10\20261219-014854`），未宣称全量重跑。
 
 ## 运行与校验
 
@@ -20,7 +21,7 @@
 在项目根执行：
 
 ```powershell
-# 默认真实引擎回归 23 套：lint、dlc_check、ai_behavior_check、ai_tactics_check、ai_command_check、building_kit_check、facade_layout_check、music_check、character_rig_check、loadout_check、career_tree_check、medical_menu_check、weapon_grid_check、shop_check、deploy_grid_check、aa12_check、training_check、tree_graph_check、upgrade_tree_check、tarkov_loadout_check、insurance_gear_check、career_check、career_live
+# 默认真实引擎回归 25 套：lint、dlc_check、ai_behavior_check、ai_tactics_check、ai_command_check、building_kit_check、facade_layout_check、music_check、character_rig_check、loadout_check、rig_templates_check、career_tree_check、medical_menu_check、weapon_grid_check、shop_check、deploy_grid_check、aa12_check、training_check、tree_graph_check、upgrade_tree_check、tarkov_loadout_check、insurance_gear_check、product_fixes_check、career_check、career_live
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1
 # 单独跑完整冒烟等（日志写到 TEMP，超限自动终止子进程；-Suite all 跑全部）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1 -Suite smoke
