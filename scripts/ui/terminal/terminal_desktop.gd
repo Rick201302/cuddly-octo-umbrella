@@ -6,7 +6,6 @@ extends CanvasLayer
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const MailAppScript := preload("res://scripts/ui/terminal/apps/mail_app.gd")
-const PermitAppScript := preload("res://scripts/ui/terminal/apps/permit_app.gd")
 const SupplyAppScript := preload("res://scripts/ui/terminal/apps/supply_app.gd")
 const ArchiveAppScript := preload("res://scripts/ui/terminal/apps/archive_app.gd")
 # 已停用：战利品改为撤离后自动出售，不再提供寄卖软件。代码保留，以后要用直接加回 APPS。
@@ -19,7 +18,6 @@ const InsuranceAppScript := preload("res://scripts/ui/terminal/apps/insurance_ap
 ## App 表：加软件只加一行。label_zh 是中文显示名；没有就回退到 name。
 const APPS := [
 	{"id": "mail", "name": "MAIL", "label_zh": "邮件", "script": MailAppScript},
-	{"id": "permit", "name": "PERMIT", "label_zh": "许可", "script": PermitAppScript},
 	# 升级树：与大厅生涯页共用 UpgradeTreeView；点节点扣美金解锁武器/配件的购买权。
 	{"id": "upgrade", "name": "TREE", "label_zh": "升级树", "script": UpgradeAppScript},
 	# 军需处：武器 / 物品 / 手雷 / 支援标记物统一在这一个入口买；旧军械库已并入军需处，

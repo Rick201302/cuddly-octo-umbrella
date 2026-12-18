@@ -132,7 +132,7 @@ func _run() -> void:
 	for sid in ["carrier_light", "plate_composite_1", "helmet_steel"]:
 		var se := _entry_by_id(sid)
 		_ok(not se.is_empty() and bool(se.get("owned", false)) and String(se.get("status", "")) == "已拥有" \
-			and String(se.get("action", "")) == "补购", "开局配发装具 %s 显示已拥有且可补购" % sid, se)
+			and String(se.get("action", "")) == "再购一件", "开局配发装具 %s 显示已拥有且可再购一件" % sid, se)
 
 	# ---------- 二级筛选 ----------
 	_app.call("_set_category", "gear")
@@ -176,7 +176,7 @@ func _run() -> void:
 	if not locked_entry.is_empty():
 		var before_c := GameState.credits
 		var ok_locked := bool(_app.call("purchase", "gear", String(locked_entry.get("id", ""))))
-		_ok(not ok_locked and GameState.credits == before_c, "未解锁装具不能买断且不扣款", locked_entry.get("id", ""))
+		_ok(not ok_locked and GameState.credits == before_c, "未解锁装具不能购买且不扣款", locked_entry.get("id", ""))
 
 	# ---------- 买断 ----------
 	var pick := {}
@@ -203,18 +203,23 @@ func _run() -> void:
 		var pid := String((pick as Dictionary).get("id", ""))
 		var pprice := int((pick as Dictionary).get("price", 0))
 		var before := GameState.credits
+		var copies_before := GameState.gear_copies(pid)
 		var bought := bool(_app.call("purchase", "gear", pid))
-		_ok(bought, "买断装具 %s 成功" % pid)
-		_ok(GameState.credits == before - pprice, "买断扣款等于标价", "before=%d after=%d price=%d" % [before, GameState.credits, pprice])
-		_ok(GameState.gear_owned(pid), "买断后 gear_owned 为真", pid)
-		_ok(GameState.gear_copies(pid) >= 1, "买断后持有实物份数", pid)
+		_ok(bought, "购买装具 %s 成功" % pid)
+		_ok(GameState.credits == before - pprice, "购买扣款等于标价", "before=%d after=%d price=%d" % [before, GameState.credits, pprice])
+		_ok(GameState.gear_owned(pid), "购买后 gear_owned 为真", pid)
+		_ok(GameState.gear_copies(pid) == copies_before + 1, "购买后持有实物份数恰好加一", "%d→%d" % [copies_before, GameState.gear_copies(pid)])
 		await get_tree().process_frame
 		var after_e := _entry_by_id(pid)
-		_ok(String(after_e.get("status", "")) == "已拥有" and String(after_e.get("action", "")) == "补购", "买断后货格变为已拥有且可补购", after_e)
+		_ok(String(after_e.get("status", "")) == "已拥有" and String(after_e.get("action", "")) == "再购一件", "购买后货格变为已拥有且可再购一件", after_e)
 		var lp: Dictionary = _app.get("_last_purchase")
 		_ok(String(lp.get("id", "")) == pid and String(lp.get("cat", "")) == "gear", "_last_purchase 记录装具购买", lp)
 		var feed: Variant = _app.get("_feed")
 		_ok(feed is Label and (feed as Label).text.find("已购入") >= 0, "购买反馈显示已购入", (feed as Label).text if feed is Label else feed)
+		var credits_again := GameState.credits
+		var copies_again := GameState.gear_copies(pid)
+		var bought_again := bool(_app.call("purchase", "gear", pid))
+		_ok(bought_again and GameState.gear_copies(pid) == copies_again + 1 and GameState.credits == credits_again - pprice, "再购一件新增第二份实物并再扣一份标价", "copies=%d credits=%d→%d" % [GameState.gear_copies(pid), credits_again, GameState.credits])
 
 
 func _on_watchdog_timeout() -> void:

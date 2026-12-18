@@ -1,8 +1,8 @@
 extends "res://scripts/ui/terminal/terminal_app.gd"
 
 ## 军需处（QUARTERMASTER）：暗区网格货架。
-## 七个分区：武器买断 / 医疗物资进背包 / 手雷买断并占携带位 / 支援标记物占携带位 /
-## 配件买断进库存 / 瞄具买断进库存 / 弹药按盒进库存。
+## 八个分区：武器与装具按份购买实物 / 医疗物资进背包 / 手雷买断并占携带位 /
+## 支援标记物占携带位 / 配件与瞄具首购解锁库存 / 弹药按盒进库存。
 ## 扣款与拥有状态全部走 GameState 现成入口，这里只管展示与交互：
 ## 点击商品格，或把商品格拖进右侧「结算背包」都能购买。
 
@@ -526,13 +526,13 @@ func _entries(category: String) -> Array[Dictionary]:
 				var gate: Dictionary = GameState.tree_gate("weapon", wid)
 				var wprice := GameState.weapon_price_of(wid)
 				var can_buy := unlocked and wprice > 0 and not GameState.armory_active()
-				var action := "买断"
+				var action := "购买"
 				var status := "在售"
-				var tip := ""
+				var tip := "每次购买得到一把实物；阵亡只失去带进场的那一把，战备库里的备用枪保留。"
 				if owned:
-					action = "补购"
+					action = "再购一把"
 					status = "已拥有"
-					tip = "实物库存：再买一把备用，阵亡只掉带进场的那一份。"
+					tip = "再购一把会新增一份实物库存；阵亡只失去带进场的那一把。"
 				if not unlocked:
 					can_buy = false
 					action = "未解锁"
@@ -679,7 +679,7 @@ func _tab_count(id: String) -> int:
 	return total
 
 
-## 装具货格：头盔 / 面罩 / 耳机 / 防弹衣 / 插板 / 胸挂，全部买断制（走 GameState.buy_gear）。
+## 装具货格：头盔 / 面罩 / 耳机 / 防弹衣 / 插板 / 胸挂，每次购买新增一件实物（走 GameState.buy_gear）。
 ## 价格、挡弹率、重量直接取 Items 真源，和部署台/升级树同一口径。
 func _gear_entries() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
@@ -751,18 +751,18 @@ func _gear_entries() -> Array[Dictionary]:
 
 func _gear_card(id: String, name: String, code: String, sub: String, price: int) -> Dictionary:
 	var gate: Dictionary = GameState.tree_gate(GameState.gear_kind(id), GameState.gear_unlock_target(id))
-	# gear_unlocked() 额外放行开局三件与 0 价默认件，买断/补购门禁以它为准。
+	# gear_unlocked() 额外放行开局三件与 0 价默认件；每次购买新增一件实物库存。
 	var unlocked := GameState.gear_unlocked(id)
 	var copies := GameState.gear_copies(id)
 	var owned := copies > 0
 	var can_buy := unlocked and price > 0 and not GameState.armory_active()
-	var action := "买断"
+	var action := "购买"
 	var status := "在售"
-	var tip := "买断后可在部署台配装上阵。"
+	var tip := "每次购买得到一件实物，可在部署台配装上阵。"
 	if owned:
-		action = "补购" if unlocked else "已拥有"
+		action = "再购一件" if unlocked else "已拥有"
 		status = "已拥有"
-		tip = "实物库存：再买一件备用，阵亡只掉穿进场的这一件。"
+		tip = "再购一件会新增一份实物库存；阵亡只失去穿进场的这一件，战备库里的备件保留。"
 	if not unlocked:
 		can_buy = false
 		action = "未解锁"

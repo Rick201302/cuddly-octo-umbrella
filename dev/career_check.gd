@@ -1085,9 +1085,9 @@ func _check_base_room() -> void:
 			_expect("军火库没有任务页", mission_btn != null and not mission_btn.visible)
 			var weapons_btn: Button = tabs.get("weapons")
 			_expect("军火库保留武器页", weapons_btn != null and weapons_btn.visible)
-			# 生涯升级树解锁后的配件/装具要在军火库里买断，购买页必须可见（军火库只隐藏任务页）。
+			# 军火库只负责已拥有装备的配装，购买统一回 RAVEN 终端的军需处。
 			var purchase_btn: Button = tabs.get("purchase")
-			_expect("军火库保留购买页", purchase_btn != null and purchase_btn.visible)
+			_expect("军火库隐藏购买页，不提供基地内购买", purchase_btn != null and not purchase_btn.visible)
 			var deploy_btn: Button = screen.get("_deploy_button")
 			_expect("军火库底部按钮是完成", deploy_btn != null and deploy_btn.text == "完成", str(deploy_btn))
 		armory.call("close")
@@ -2423,9 +2423,18 @@ func _check_raven_desktop() -> void:
 	_expect("MAIL 有内容", body != null and body.get_child_count() > 0, body)
 	desktop.close_app()
 	_expect("关窗后清空", body != null and body.get_child_count() == 0, body.get_child_count() if body else -1)
+	var permit_in_apps := false
+	for app in desktop.APPS:
+		if String(app.get("id", "")) == "permit":
+			permit_in_apps = true
+	_expect("终端桌面不再列出重复的 PERMIT / 许可入口", not permit_in_apps)
 	desktop.open_app("permit")
-	_expect("PERMIT 打开", bool(window.get("visible")), str(window))
-	_expect("PERMIT 有内容", body.get_child_count() > 0, body.get_child_count())
+	_expect("旧 PERMIT 入口已下架，不能打开许可应用", not bool(window.get("visible")), str(window))
+	desktop.close_app()
+	desktop.open_app("upgrade")
+	_expect("删除重复入口后 TREE 升级树仍可打开", bool(window.get("visible")), str(window))
+	_expect("TREE 升级树有内容", body.get_child_count() > 0, body.get_child_count())
+	desktop.close_app()
 	# 超市（supply）恢复为终端唯一购买入口；armory 为其兼容壳，默认落武器分区。
 	desktop.open_app("supply")
 	_expect("SUPPLY 超市打开", bool(window.get("visible")), str(window))

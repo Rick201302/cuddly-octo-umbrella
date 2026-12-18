@@ -185,7 +185,7 @@ func _ready() -> void:
 	_expect("解锁后 配件门禁放行", bool(ag1["ok"]), str(ag1))
 	_expect("解锁后 未买断配件仍不可用", not GameState.owned_attachment("extended"), str(GameState.equipped_attachments))
 
-	# ================================================================ C. 生涯基地军火库（部署台军火库模式）
+	# ================================================================ C. 生涯基地军火库只能查看配装，不能购买
 	var screen = DeployScreenScript.new()
 	add_child(screen)
 	await get_tree().process_frame
@@ -193,85 +193,62 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var tabs: Dictionary = screen.get("_tab_buttons")
 	var purchase_btn: Button = tabs.get("purchase")
-	_expect("军火库显示「购买」页", purchase_btn != null and purchase_btn.visible, str(purchase_btn))
+	_expect("军火库隐藏「购买」页", purchase_btn != null and not purchase_btn.visible, str(purchase_btn))
 	var mission_btn: Button = tabs.get("mission")
 	_expect("军火库仍隐藏「任务」页", mission_btn != null and not mission_btn.visible, str(mission_btn))
 	var weapons_btn: Button = tabs.get("weapons")
 	_expect("军火库仍保留「武器」页", weapons_btn != null and weapons_btn.visible, str(weapons_btn))
 	var deploy_btn: Button = screen.get("_deploy_button")
 	_expect("军火库底部按钮仍为「完成」", deploy_btn != null and deploy_btn.text == "完成", str(deploy_btn))
-
 	screen.call("_set_tab", "purchase")
 	screen.call("_set_subtab", "attachments")
 	await get_tree().process_frame
 	var content: Node = screen.get("_content")
-	# 未解锁的消音器：行内按钮「需解锁」禁用 + tooltip 说明
-	var suppressor_name := "SureFire SOCOM 消音器"
-	var locked_btn := _row_button_for_label(content, suppressor_name)
-	_expect("配件购买页列出未解锁消音器", locked_btn != null, str(locked_btn))
-	if locked_btn != null:
-		_expect("未解锁消音器按钮=需解锁且禁用", locked_btn.text == "需解锁" and locked_btn.disabled, "%s disabled=%s" % [locked_btn.text, str(locked_btn.disabled)])
-		_expect("未解锁消音器 tooltip 指明升级树", locked_btn.tooltip_text.contains("升级树"), locked_btn.tooltip_text)
-	# 已解锁未买断的扩容弹匣：按钮「购买」可点
-	var ext_product_name := "SureFire 扩容弹匣"
-	var ext_buy_btn := _row_button_for_label(content, ext_product_name)
-	_expect("已解锁扩容弹匣行按钮可购买", ext_buy_btn != null and ext_buy_btn.text == "购买" and not ext_buy_btn.disabled, "%s disabled=%s" % [ext_buy_btn.text if ext_buy_btn != null else "null", str(ext_buy_btn.disabled) if ext_buy_btn != null else ""])
-
-	# 未解锁配件：即使直接调购买回调也不弹确认、不扣款
+	_expect("强切购买页会回落到可用页签", String(screen.get("_tab")) != "purchase", String(screen.get("_tab")))
+	_expect("军火库不生成商品购买行", _find_button(content, "确认购买") == null and _row_button_for_label(content, "SureFire 扩容弹匣") == null, "不应出现纯附件商品列表")
+	_expect("军火库不生成任务确认购买按钮", _find_button(content, "确认购买") == null)
+	# 已解锁配件：军火库内直接调用购买回调也不能弹确认或扣款
+	var ext_price: int = int(Items.attachment("extended").get("price", 0))
+	_expect("扩容弹匣单价=520", ext_price == 520, ext_price)
 	var credits_before_blocked: int = int(GameState.credits)
-	screen.call("_purchase_attachment", "suppressor")
-	await get_tree().process_frame
-	var confirm_layer_after_block: Variant = screen.get("_confirm_layer")
-	_expect("未解锁配件不弹确认层", confirm_layer_after_block == null, str(confirm_layer_after_block))
-	_expect("未解锁配件提示指向升级树", String(screen.get("_purchase_hint")).contains("升级树"), String(screen.get("_purchase_hint")))
-	_expect("未解锁配件不扣款", not GameState.owned_attachment("suppressor") and int(GameState.credits) == credits_before_blocked, "%d→%d owned=%s" % [credits_before_blocked, GameState.credits, str(GameState.owned_attachment("suppressor"))])
-
-	# 已解锁配件：军火库确认购买 → 真实买断并装备
-	var credits_before_ext_buy: int = int(GameState.credits)
-	var ext_item_price: int = int(Items.attachment("extended").get("price", 0))
-	_expect("扩容弹匣单价=520", ext_item_price == 520, ext_item_price)
 	screen.call("_purchase_attachment", "extended")
 	await get_tree().process_frame
-	var confirm_layer: Node = screen.get("_confirm_layer")
-	_expect("已解锁配件弹出确认层", confirm_layer != null and is_instance_valid(confirm_layer), str(confirm_layer))
-	if confirm_layer != null and is_instance_valid(confirm_layer):
-		var confirm_btn := _find_button(confirm_layer, "确认购买")
-		_expect("确认层有「确认购买」按钮", confirm_btn != null, str(confirm_btn))
-		if confirm_btn != null:
-			confirm_btn.pressed.emit()
-		await get_tree().process_frame
-	_expect("军火库确认买断扣款=520", int(GameState.credits) == credits_before_ext_buy - ext_item_price, "%d→%d" % [credits_before_ext_buy, GameState.credits])
-	_expect("军火库买断后配件已拥有", GameState.owned_attachment("extended"), str(GameState.equipped_attachments))
-	_expect("军火库买断后配件进入配装", GameState.equipped_attachments.has("extended"), str(GameState.equipped_attachments))
-	_expect("军火库买断后背包有实物", GameState.item_count("extended") >= 1, GameState.item_count("extended"))
-
-	# ---- 装具：军火库点选未解锁装具应提示；解锁后再点选直接买断可用（原 _armory_mode 拦截已去除）
+	_expect("军火库强买已解锁配件不弹确认层", screen.get("_confirm_layer") == null, str(screen.get("_confirm_layer")))
+	_expect("军火库强买已解锁配件不扣款不入库", not GameState.owned_attachment("extended") and GameState.item_count("extended") == 0 and int(GameState.credits) == credits_before_blocked, "hint=%s credits=%d→%d" % [String(screen.get("_purchase_hint")), credits_before_blocked, GameState.credits])
+	# 装具：解锁后在军火库点选也只能用于已拥有的件，不能现场购买
 	var rig_id := "rig_light"
 	var rig_node := "gear_rig_light"
-	_expect("解锁前 轻型胸挂 gate 拦截", not bool(GameState.tree_gate("rig", rig_id)["ok"]) and not GameState.gear_unlocked(rig_id), str(GameState.tree_gate("rig", rig_id)))
-	var credits_before_rig_blocked: int = int(GameState.credits)
-	screen.call("_on_gear_pick", "rig", rig_id)
-	await get_tree().process_frame
-	_expect("未解锁装具点选不买断", not GameState.gear_owned(rig_id) and int(GameState.credits) == credits_before_rig_blocked, "hint=%s" % String(screen.get("_gear_hint")))
-	_expect("未解锁装具点选给提示", String(screen.get("_gear_hint")).contains("需要解锁"), String(screen.get("_gear_hint")))
-	var credits_before_rig_node: int = int(GameState.credits)
 	var rig_unlocked: bool = bool(view.unlock_node(rig_node))
-	_expect("共享视图解锁 轻型胸挂 节点", rig_unlocked and profile.has(rig_node) and int(GameState.credits) == credits_before_rig_node - int(profile.node_price(rig_node)), "%s credits=%d" % [str(rig_unlocked), GameState.credits])
-	_expect("解锁后 轻型胸挂 gate 放行", bool(GameState.tree_gate("rig", rig_id)["ok"]) and GameState.gear_unlocked(rig_id), str(GameState.tree_gate("rig", rig_id)))
-	var credits_before_rig_buy: int = int(GameState.credits)
-	var rig_price: int = int(GameState.gear_price(rig_id))
+	_expect("共享视图解锁 轻型胸挂 节点", rig_unlocked and profile.has(rig_node) and GameState.gear_unlocked(rig_id), "%s unlocked=%s" % [str(rig_unlocked), str(GameState.gear_unlocked(rig_id))])
+	var credits_before_rig: int = int(GameState.credits)
 	screen.call("_on_gear_pick", "rig", rig_id)
 	await get_tree().process_frame
-	_expect("解锁后 军火库点选直接买断并拥有", GameState.gear_owned(rig_id) and GameState.gear_available(rig_id), "owned=%s avail=%s" % [str(GameState.gear_owned(rig_id)), str(GameState.gear_available(rig_id))])
-	_expect("装具买断扣价", int(GameState.credits) == credits_before_rig_buy - rig_price, "%d→%d price=%d hint=%s" % [credits_before_rig_buy, GameState.credits, rig_price, String(screen.get("_gear_hint"))])
-	_expect("装具买断提示已购买", String(screen.get("_gear_hint")).contains("已购买"), String(screen.get("_gear_hint")))
-
+	_expect("军火库点选未拥有胸挂不购买不扣款", not GameState.gear_owned(rig_id) and int(GameState.credits) == credits_before_rig, "owned=%s credits=%d hint=%s" % [str(GameState.gear_owned(rig_id)), GameState.credits, String(screen.get("_gear_hint"))])
+	_expect("军火库给出去军需处购买的提示", String(screen.get("_gear_hint")).contains("军需处"), String(screen.get("_gear_hint")))
 	screen.call("close_armory")
 	await get_tree().process_frame
 	_expect("关闭军火库恢复暂停状态", not bool(get_tree().paused), str(get_tree().paused))
-
-	desktop.close_app()
 	screen.queue_free()
+	await get_tree().process_frame
+
+	# ================================================================ D. 真实购买回到终端军需处，升级树门禁仍放行
+	desktop.open_app("supply")
+	await get_tree().process_frame
+	_expect("终端军需处打开", bool(window.get("visible")), str(window))
+	var shop_window: Node = desktop.get("_window")
+	var shop_body: Node = desktop.get("_window_body")
+	var shop_app: Node = shop_body.get_child(0) if shop_body != null and shop_body.get_child_count() > 0 else null
+	_expect("军需处窗口独立于基地军火库", shop_window != null and shop_app != null and shop_app.has_method("purchase"), str(shop_app))
+	var credits_before_ext: int = int(GameState.credits)
+	var bought_ext: bool = bool(shop_app.call("purchase", "attachment", "extended")) if shop_app != null else false
+	_expect("终端军需处可购买升级树已解锁的扩容弹匣", bought_ext and GameState.owned_attachment("extended") and GameState.item_count("extended") >= 1, "bought=%s owned=%s items=%d" % [str(bought_ext), str(GameState.owned_attachment("extended")), GameState.item_count("extended")])
+	_expect("终端配件购买扣标价", int(GameState.credits) == credits_before_ext - ext_price, "%d→%d price=%d" % [credits_before_ext, GameState.credits, ext_price])
+	var credits_before_rig_buy: int = int(GameState.credits)
+	var rig_price: int = int(GameState.gear_price(rig_id))
+	var bought_rig: bool = bool(shop_app.call("purchase", "gear", rig_id)) if shop_app != null else false
+	_expect("终端军需处可购买已解锁胸挂", bought_rig and GameState.gear_owned(rig_id) and GameState.gear_available(rig_id), "bought=%s owned=%s avail=%s" % [str(bought_rig), str(GameState.gear_owned(rig_id)), str(GameState.gear_available(rig_id))])
+	_expect("终端军需处装具购买扣标价", int(GameState.credits) == credits_before_rig_buy - rig_price, "%d→%d price=%d" % [credits_before_rig_buy, GameState.credits, rig_price])
+	desktop.close_app()
 	desktop.queue_free()
 	view.queue_free()
 	await get_tree().process_frame

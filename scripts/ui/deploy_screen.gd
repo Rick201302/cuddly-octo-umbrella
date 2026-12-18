@@ -13,6 +13,7 @@ const MatchPresetsScript := preload("res://scripts/game/match_presets.gd")
 const ShopLedgerScript := preload("res://scripts/game/shop_ledger.gd")
 const MissionDefsScript := preload("res://scripts/game/mission_defs.gd")
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
+const RecoilModelScript := preload("res://scripts/weapons/recoil_model.gd")
 const LobbyBackdropScript := preload("res://scripts/ui/lobby_backdrop.gd")
 const InsuranceScript := preload("res://scripts/game/insurance.gd")
 const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
@@ -30,6 +31,9 @@ const PART_LABELS := {
 
 ## 弹匣数量选项。只显示不超过胸挂上限的部分（上限见 Items.RIGS）。
 const MAG_COUNT_CHOICES := [1, 2, 3, 4, 5, 6, 7, 8]
+
+## 军火库只负责装配：任何购买入口（页签 / 直接调用购买回调）都落到这句提示，不扣款。
+const ARMORY_NO_PURCHASE_HINT := "军火库不提供购买，请到基地终端「军需处」购买"
 
 ## 配置台分页：一个页面只放一类东西，避免所有区块竖着堆成一条长列表。
 ## step 字段是主流程序号：玩家按 1→2→3→4 走一遍就配完了；
@@ -494,10 +498,10 @@ func _build() -> void:
 		button.add_theme_font_size_override("font_size", 15)
 		button.pressed.connect(_set_tab.bind(tab_id))
 		# 死亡竞赛不选枪/甲/物资，只保留任务页。
-		# 军火库不部署（不显示任务页），但「购买」页照常可用：升级树解锁后的配件/装具要在这里买断。
-		# 装备/物资旧页签已并入武器页网格，入口一律隐藏。
+		# 军火库只做装配：不部署、不售卖；购买统一走基地终端「军需处」。
+		# 普通部署台（非军火库）仍保留「购买」页。装备/物资旧页签已并入武器页网格，入口一律隐藏。
 		button.visible = (not (_is_deathmatch() and tab_id != "mission")
-			and not (_armory_mode and tab_id == "mission")
+			and not (_armory_mode and (tab_id == "mission" or tab_id == "purchase"))
 			and not HIDDEN_TABS.has(tab_id))
 		tab_row.add_child(button)
 		_tab_buttons[tab_id] = button
@@ -593,6 +597,9 @@ func _build() -> void:
 
 ## 切换分页。每个分页只重建自己的区块，滚动位置回到顶部。
 func _set_tab(tab_id: String) -> void:
+	# 军火库不提供购买：无论从按钮还是脚本切到 purchase，都落回武器页。
+	if _armory_mode and tab_id == "purchase":
+		tab_id = "weapons"
 	if _tab == tab_id:
 		return
 	_close_confirm()
@@ -626,6 +633,12 @@ func _current_subtab() -> String:
 
 ## 切换二级菜单。只重建内容区，一级分页条保持不动。
 func _set_subtab(subtab_id: String) -> void:
+	# 军火库若被外部把 _tab 强设成 purchase，直接回武器页，不渲染任何购买子页。
+	if _armory_mode and _tab == "purchase":
+		_tab = "weapons"
+		_rebuild_subtabs()
+		_rebuild_content()
+		return
 	# 武器页把"出战位"从二级菜单搬到了顶部卡片上，这里保留同一入口：
 	# 老代码（快捷配装、测试脚本）切武器页时仍然按槽位 id 调用。
 	if _tab == "weapons":
@@ -675,6 +688,9 @@ func _update_subtab_buttons() -> void:
 func _rebuild_content() -> void:
 	if _content == null:
 		return
+	# 兜底：军火库任何路径下都不渲染购买页（即使有人直接改 _tab = "purchase"）。
+	if _armory_mode and _tab == "purchase":
+		_tab = "weapons"
 	var prev_scroll: int = _scroll.scroll_vertical if _scroll != null else 0
 	var prev_ratio: float = _scroll_ratio(_scroll)
 
@@ -1302,6 +1318,15 @@ var _stash_view = null
 var _stash_info_label: Label = null
 var _weapon_page_scroll: ScrollContainer = null
 var _slot_row_host: VBoxContainer = null
+## 右列独立滚动详情：检视目标 / 槽位 / 配件变化时只重画 _weapon_detail_host，不重建双盘。
+var _weapon_detail_host: VBoxContainer = null
+var _weapon_detail_col: PanelContainer = null
+var _weapon_bench_hint: Label = null
+## 配件操作提示（装上失败 / 还原结果），按 槽位|武器 记忆，切枪不会串提示。
+var _attach_notice := ""
+var _attach_notice_for := ""
+## 最近一次渲染的检视目标签名，用来判断悬停/选中变化是否需要重画详情。
+var _bench_sig := ""
 
 
 ## 整页重建。左右两栏各自的滚动位置要保住：挑完一把枪回来，
@@ -1310,6 +1335,7 @@ func _build_weapon_page() -> void:
 	if _weapon_page == null:
 		return
 	var keep_scroll: int = _weapon_page_scroll.scroll_vertical if _weapon_page_scroll != null else 0
+	var keep_detail_scroll: int = _weapon_detail_scroll.scroll_vertical if _weapon_detail_scroll != null else 0
 	for child in _weapon_page.get_children():
 		_weapon_page.remove_child(child)
 		child.queue_free()
@@ -1329,18 +1355,31 @@ func _build_weapon_page() -> void:
 	_inspect_desc = null
 	_inspect_hovered = ""
 	_inspect_hovered_gear_id = ""
+	_weapon_detail_host = null
+	_weapon_detail_col = null
+	_weapon_bench_hint = null
+	_bench_sig = ""
 	if not SLOT_KEYS.has(_weapon_slot):
 		_weapon_slot = "large1"
 
+	# 一屏主区：左边「出战位 + 仓库盘/出战盘」独立滚动，右边「检视 + 属性/配件/3D 预览」独立滚动。
+	# 双盘上下排而不是并排：1600 宽下右列还有约 490px 放详情，两盘各自最宽 408/504 都放得下。
+	var bench := HBoxContainer.new()
+	bench.name = "WeaponBench"
+	bench.add_theme_constant_override("separation", 12)
+	bench.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bench.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_weapon_page.add_child(bench)
+
 	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_weapon_page.add_child(scroll)
+	bench.add_child(scroll)
 	_weapon_page_scroll = scroll
 
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", 8)
 	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(column)
 
@@ -1349,20 +1388,30 @@ func _build_weapon_page() -> void:
 	column.add_child(_slot_row_host)
 	_slot_row_host.add_child(_weapon_slot_row())
 
-	# 塔科夫式双盘：左仓库实物网格，右出战物品栏网格；拖拽跨盘装备。
-	var board := HBoxContainer.new()
-	board.add_theme_constant_override("separation", 12)
+	var bench_hint_text := "点枪卡检视（只预览，不改配装） · 双击装备 · 拖入/拖出出战盘 · 点配件槽改装"
+	if _armory_mode:
+		bench_hint_text += " · 购买请到基地终端「军需处」"
+	_weapon_bench_hint = _card_label(bench_hint_text, 12, TacticalUIScript.TEXT_DIM)
+	_weapon_bench_hint.name = "WeaponBenchHint"
+	_weapon_bench_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_weapon_bench_hint)
+
+	# 塔科夫式双盘保留：仓库实物网格 + 出战物品栏网格（拖拽跨盘装备）。
+	var board := VBoxContainer.new()
+	board.name = "LoadoutBoard"
+	board.add_theme_constant_override("separation", 8)
 	board.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	column.add_child(board)
 	board.add_child(_stash_panel())
 	board.add_child(_loadout_panel())
-	column.add_child(_item_inspector())
 
-	var detail_w := maxf(_page_width() - 24.0, 640.0)
-	column.add_child(_weapon_detail_panel(detail_w))
+	var detail_w := clampf(_page_width() * 0.42, 420.0, 560.0)
+	bench.add_child(_weapon_detail_panel(detail_w))
 	_refresh_all_grids()
 	if keep_scroll > 0:
 		_restore_scroll(scroll, keep_scroll, 0.0)
+	if keep_detail_scroll > 0 and _weapon_detail_scroll != null:
+		_restore_scroll(_weapon_detail_scroll, keep_detail_scroll, 0.0)
 
 
 ## ================================================================ 配装台双盘（仓库 → 出战）
@@ -2037,6 +2086,7 @@ func _equip_weapon_from_stash(wid: String, target_cell: Vector2i) -> bool:
 		_rebuild_content()
 	else:
 		_weapon_slot = slot
+		_refresh_slot_row()
 		_refresh_all_grids()
 	if target_cell.x >= 0 and _grid_view != null and is_instance_valid(_grid_view):
 		var gkey := "gun:%s:%s" % [slot, wid]
@@ -2416,10 +2466,10 @@ func _on_grid_feedback(text: String) -> void:
 func _item_inspector() -> Control:
 	var panel := PanelContainer.new()
 	panel.name = "ItemInspector"
-	TacticalUIScript.style_card(panel, 14, 8)
+	TacticalUIScript.style_card(panel, 12, 6)
 	panel.clip_contents = true
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 3)
+	box.add_theme_constant_override("separation", 2)
 	panel.add_child(box)
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 8)
@@ -2430,18 +2480,18 @@ func _item_inspector() -> Control:
 	_inspect_kind.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(_inspect_kind)
 	_inspect_name = Label.new()
-	_inspect_name.add_theme_font_size_override("font_size", 15)
+	_inspect_name.add_theme_font_size_override("font_size", 14)
 	_inspect_name.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	_inspect_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_inspect_name.clip_text = true
 	head.add_child(_inspect_name)
 	_inspect_meta = Label.new()
-	_inspect_meta.add_theme_font_size_override("font_size", 12)
+	_inspect_meta.add_theme_font_size_override("font_size", 11)
 	_inspect_meta.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	_inspect_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_inspect_meta)
 	_inspect_desc = Label.new()
-	_inspect_desc.add_theme_font_size_override("font_size", 12)
+	_inspect_desc.add_theme_font_size_override("font_size", 11)
 	_inspect_desc.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	_inspect_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_inspect_desc)
@@ -2469,9 +2519,7 @@ func _inspect_item(entry: Dictionary) -> Dictionary:
 			return {}
 		var rate := 60.0 / maxf(def.fire_interval, 0.001)
 		return {"title": def.display_name, "kind": "武器 · %s" % _style_name(def.model_style),
-			"meta": "口径 %s　伤害 %.0f　射速 %d 发/分
-弹匣 %d 发　换弹 %.2f 秒　重量 %.2f kg
-未改装配件时的基础参数" % [String(def.caliber).replace("x", "×"), def.damage, int(round(rate)), def.mag_size, def.reload_time, def.weight], "desc": ""}
+			"meta": "口径 %s　伤害 %.0f　射速 %d 发/分\n弹匣 %d 发　换弹 %.2f 秒　重量 %.2f kg（未改装基础值）" % [String(def.caliber).replace("x", "×"), def.damage, int(round(rate)), def.mag_size, def.reload_time, def.weight], "desc": ""}
 	if gkind != "":
 		return _inspect_gear(id, gkind)
 	if card_kind == "throwable" or card_kind == "consumable" or card_kind == "medical":
@@ -2557,6 +2605,9 @@ func _refresh_item_inspector() -> void:
 	if info.is_empty() and not hover_card.is_empty():
 		info = _inspect_item(hover_card)
 	var selected_card := _inspect_card(_inspect_selected)
+	# 被拖出/卸载的物品卡已经不在视图里：清掉陈旧选中，详情回落到当前装备或空态。
+	if _inspect_selected != "" and selected_card.is_empty():
+		_inspect_selected = ""
 	if info.is_empty() and not selected_card.is_empty():
 		info = _inspect_item(selected_card)
 	if info.is_empty():
@@ -2571,17 +2622,36 @@ func _refresh_item_inspector() -> void:
 	_inspect_desc.text = String(info.get("desc", ""))
 	if _inspect_desc != null and is_instance_valid(_inspect_desc):
 		_inspect_desc.visible = _inspect_desc.text != ""
+	_sync_weapon_detail_to_inspect()
 
 
-## 出战盘内点击只选中看属性；卸下走装备槽或拖出到仓库。
+## 出战盘枪卡（gun:<slot>:<wid>）：单击(card_focused)或双击(card_activated)都把
+## 当前编辑位切到该槽位，右侧详情随之切到这把已装备枪（可改装）。
+func _sync_edit_slot_from_card_key(key: String) -> void:
+	if not key.begins_with("gun:"):
+		return
+	var slot_key := key.get_slice(":", 1)
+	if not SLOT_KEYS.has(slot_key) or slot_key == _weapon_slot:
+		return
+	_weapon_slot = slot_key
+	_weapon_filter = "all"
+	if _slot_row_host != null and is_instance_valid(_slot_row_host):
+		_refresh_slot_row()
+	else:
+		_rebuild_content()
+
+
+## 出战盘内点击只选中看属性/同步编辑槽；卸下走装备槽或拖出到仓库。
 func _on_grid_card_activated(key: String) -> void:
 	_inspect_selected = key
+	_sync_edit_slot_from_card_key(key)
 	_refresh_item_inspector()
 
 
 func _on_grid_card_focused(key: String) -> void:
 	_inspect_selected = key
 	_inspect_hovered_gear_id = ""
+	_sync_edit_slot_from_card_key(key)
 	_refresh_item_inspector()
 
 
@@ -2661,6 +2731,8 @@ func _on_grid_layout_changed() -> void:
 	_rebuild_summary()
 	_refresh_grid_board()
 	_refresh_stash_board()
+	# 枪被拖出 / 物资被收回后立刻清掉陈旧检视与详情预览（只重画详情，不重建双盘）。
+	_refresh_item_inspector()
 	if changed:
 		_refresh_slot_row()
 		_update_grid_labels()
@@ -2714,9 +2786,25 @@ func _switch_weapon_slot(slot_key: String) -> void:
 		return
 	_weapon_slot = slot_key
 	_weapon_filter = "all"
+	# 切位后以新槽位为准：清掉旧的武器悬停/选中（否则详情还停在上一把候选枪）。
+	_clear_weapon_inspect_selection()
 	if _weapon_list_scroll != null:
 		_weapon_list_scroll.scroll_vertical = 0
 	_rebuild_content()
+
+
+## 清掉武器类悬停/选中键（护具槽悬停/选中保持不动）。切槽位或移除枪时调用。
+func _clear_weapon_inspect_selection() -> void:
+	if _inspect_hovered.begins_with("stash:w:") or _inspect_hovered.begins_with("gun:"):
+		_inspect_hovered = ""
+	if _inspect_selected.begins_with("stash:w:") or _inspect_selected.begins_with("gun:"):
+		_inspect_selected = ""
+	if _stash_view != null and is_instance_valid(_stash_view):
+		_stash_view.set("_selected_key", "")
+		_stash_view.set("_hover_key", "")
+	if _grid_view != null and is_instance_valid(_grid_view):
+		_grid_view.set("_selected_key", "")
+		_grid_view.set("_hover_key", "")
 
 
 ## 武器页可用宽度。第一次建页时 _weapon_page 还没布局（size 为 0），
@@ -2745,7 +2833,13 @@ func _slot_card(slot_key: String) -> Control:
 	var def := WeaponDefs.by_id(weapon_id)
 	var selected := slot_key == _weapon_slot
 	var button := _card_button(WEAPON_CARD_H)
+	button.name = "SlotCard_%s" % slot_key
+	button.set_meta("editing", selected)
 	_style_card_state(button, selected)
+	if selected:
+		# 正在编辑的槽位加粗高亮描边，扫一眼就知道现在改的是哪把枪。
+		button.add_theme_stylebox_override("normal",
+			TacticalUIScript.make_box(Color(0.19, 0.16, 0.10, 1.0), TacticalUIScript.ACCENT, 0, 2, 10, 6))
 	button.pressed.connect(_switch_weapon_slot.bind(slot_key))
 	var box := _card_box(button, 12, 7)
 
@@ -2756,6 +2850,10 @@ func _slot_card(slot_key: String) -> Control:
 	var title := _card_label(String(SLOT_TITLES.get(slot_key, slot_key)), 12, title_color, true)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
+	if selected:
+		var tag := _card_label("● 正在编辑", 11, TacticalUIScript.ACCENT_HOVER)
+		tag.name = "EditingTag"
+		top.add_child(tag)
 	var bottom := _row()
 	box.add_child(bottom)
 	var name_text := "未携带" if def == null else def.display_name
@@ -2960,49 +3058,226 @@ func _style_name(style: String) -> String:
 
 func _weapon_detail_panel(detail_w: float) -> Control:
 	var panel := PanelContainer.new()
-	TacticalUIScript.style_card(panel, 16, 12)
+	panel.name = "WeaponDetail"
+	TacticalUIScript.style_card(panel, 12, 8)
 	panel.custom_minimum_size = Vector2(detail_w, 0)
+	panel.size_flags_horizontal = Control.SIZE_FILL
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.clip_contents = true
-	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.custom_minimum_size = Vector2(0, 320)
-	panel.add_child(scroll)
-	_weapon_detail_scroll = scroll
-
+	_weapon_detail_col = panel
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 12)
+	column.add_theme_constant_override("separation", 6)
 	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(column)
-
-	var weapon_id := String(_loadout_ids.get(_weapon_slot, ""))
-	var def := WeaponDefs.by_id(weapon_id)
-	if def == null:
-		column.add_child(_detail_empty())
-		return panel
-	column.add_child(_detail_header(def, _weapon_slot))
-	column.add_child(_stat_block(def, detail_w))
-	_ammo_block(column, _weapon_slot, def)
-	_attach_block(column, _weapon_slot, def, weapon_id)
-	column.add_child(_weapon_preview_box(weapon_id))
+	column.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.add_child(column)
+	# 物品检视卡留在详情列顶部：悬停任意物品都能看到名称/口径等真实参数。
+	column.add_child(_item_inspector())
+	var scroll := ScrollContainer.new()
+	scroll.name = "WeaponDetailScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(0, 280)
+	column.add_child(scroll)
+	_weapon_detail_scroll = scroll
+	_weapon_detail_host = VBoxContainer.new()
+	_weapon_detail_host.name = "WeaponDetailHost"
+	_weapon_detail_host.add_theme_constant_override("separation", 6)
+	_weapon_detail_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_weapon_detail_host)
+	_refresh_weapon_detail()
 	return panel
 
 
-## 枪械预览：详情列末尾一块 3D 区域。它是普通 VBox 子节点，
-## 只用详情列剩下的空间，不会盖在属性、弹药或配件上。
+## 当前检视目标：悬停武器卡 > 单击选中的武器卡 > 当前编辑位已装备枪。
+## 只读解析，不改任何配装/库存状态；候选枪（仓库未装备 / 别的出战位）只做预览。
+func _bench_target() -> Dictionary:
+	var hovered := _weapon_target_from_key(_inspect_hovered, "hover")
+	if not hovered.is_empty():
+		return hovered
+	var selected := _weapon_target_from_key(_inspect_selected, "selected")
+	if not selected.is_empty():
+		return selected
+	var wid := String(_loadout_ids.get(_weapon_slot, ""))
+	var def := WeaponDefs.by_id(wid)
+	if def != null:
+		return _decorate_bench_target({
+			"weapon_id": wid, "def": def, "origin": "equipped", "slot_key": _weapon_slot,
+			"key": "", "pick": "equipped",
+		})
+	return {}
+
+
+func _weapon_target_from_key(key: String, pick: String) -> Dictionary:
+	if key == "":
+		return {}
+	var card := _inspect_card(key)
+	if card.is_empty() or String(card.get("kind", "")) != "weapon":
+		return {}
+	var wid := String(card.get("id", ""))
+	var def := WeaponDefs.by_id(wid)
+	if def == null:
+		return {}
+	var origin := "stash"
+	var slot_key := _weapon_slot
+	if key.begins_with("gun:"):
+		origin = "loadout"
+		slot_key = key.get_slice(":", 1)
+	return _decorate_bench_target({
+		"weapon_id": wid, "def": def, "origin": origin, "slot_key": slot_key,
+		"key": key, "pick": pick,
+	})
+
+
+func _decorate_bench_target(base: Dictionary) -> Dictionary:
+	var out: Dictionary = base.duplicate()
+	var wid := String(out.get("weapon_id", ""))
+	var origin := String(out.get("origin", ""))
+	var slot_key := String(out.get("slot_key", _weapon_slot))
+	if not SLOT_KEYS.has(slot_key):
+		slot_key = _weapon_slot
+	out["slot_key"] = slot_key
+	var equipped_here := String(_loadout_ids.get(slot_key, "")) == wid
+	# 可编辑 = 真正装在当前激活出战位里、且这把枪当前可用（未解锁/未拥有的枪绝不下发改装权限）。
+	var editable := origin == "equipped" \
+		or (origin == "loadout" and slot_key == _weapon_slot and equipped_here)
+	editable = editable and GameState.weapon_available(wid)
+	out["editable"] = editable
+	if origin == "stash":
+		out["badge"] = "正在检视：仓库 · 未装备"
+		out["badge_kind"] = "candidate"
+	elif editable:
+		out["badge"] = "正在编辑：%s · 已装备" % String(SLOT_TITLES.get(_weapon_slot, _weapon_slot))
+		out["badge_kind"] = "editing"
+	elif origin == "loadout":
+		out["badge"] = "正在检视：已装备于%s" % String(SLOT_TITLES.get(slot_key, slot_key))
+		out["badge_kind"] = "candidate"
+	else:
+		out["badge"] = "正在检视：%s" % String(SLOT_TITLES.get(slot_key, slot_key))
+		out["badge_kind"] = "candidate"
+	return out
+
+
+func _notice_key(slot_key: String, weapon_id: String) -> String:
+	return "%s|%s" % [slot_key, weapon_id]
+
+
+func _attach_notice_for_target(target: Dictionary) -> String:
+	if target.is_empty():
+		return ""
+	var key := _notice_key(String(target.get("slot_key", "")), String(target.get("weapon_id", "")))
+	return _attach_notice if _attach_notice_for == key else ""
+
+
+func _bench_signature(target: Dictionary) -> String:
+	if target.is_empty():
+		return "none|%s|%s" % [_weapon_slot, String(_loadout_ids.get(_weapon_slot, ""))]
+	var slot_key := String(target.get("slot_key", ""))
+	var editable := bool(target.get("editable", false))
+	var open_slot := String(_selected_attach_slot.get(slot_key, "")) if editable else ""
+	return "%s|%s|%s|%s|%s|%s" % [
+		String(target.get("weapon_id", "")), slot_key, String(target.get("badge", "")),
+		str(editable), open_slot, _attach_notice_for_target(target),
+	]
+
+
+## 只重画右列详情；悬停/点选变化、拖出枪、配件提示都走这里（不重建双盘，不吞拖拽输入）。
+func _refresh_weapon_detail() -> void:
+	if _weapon_detail_host == null or not is_instance_valid(_weapon_detail_host):
+		return
+	var keep_scroll: int = _weapon_detail_scroll.scroll_vertical if _weapon_detail_scroll != null else 0
+	for child in _weapon_detail_host.get_children():
+		_weapon_detail_host.remove_child(child)
+		child.queue_free()
+	var target := _bench_target()
+	_bench_sig = _bench_signature(target)
+	if target.is_empty():
+		_weapon_detail_host.add_child(_detail_empty())
+	else:
+		var def: WeaponDef = target.get("def") as WeaponDef
+		if def == null:
+			_weapon_detail_host.add_child(_detail_empty())
+		else:
+			var weapon_id := String(target["weapon_id"])
+			var slot_key := String(target["slot_key"])
+			var editable := bool(target.get("editable", false))
+			var detail_w := _weapon_detail_col.size.x if _weapon_detail_col != null and _weapon_detail_col.size.x > 1.0 else 480.0
+			_weapon_detail_host.add_child(_detail_header(def, slot_key, target))
+			_weapon_detail_host.add_child(_stat_block(def, detail_w, weapon_id))
+			# 预览紧邻性能区：先看枪和真实数值，再向下看弹药与改装槽。
+			_weapon_detail_host.add_child(_weapon_preview_box(weapon_id))
+			if editable:
+				_weapon_detail_host.add_child(_factory_restore_row(slot_key, weapon_id))
+			if not editable:
+				var compare_row := _candidate_compare_row(def, weapon_id)
+				if compare_row != null:
+					_weapon_detail_host.add_child(compare_row)
+				_weapon_detail_host.add_child(_candidate_note(target))
+			else:
+				_ammo_block(_weapon_detail_host, slot_key, def)
+			_attach_block(_weapon_detail_host, slot_key, def, weapon_id, editable)
+	if _weapon_detail_scroll != null:
+		_weapon_detail_scroll.set_deferred("scroll_vertical", keep_scroll)
+
+
+func _sync_weapon_detail_to_inspect() -> void:
+	if _weapon_detail_host == null or not is_instance_valid(_weapon_detail_host):
+		return
+	if _bench_signature(_bench_target()) != _bench_sig:
+		_refresh_weapon_detail()
+
+
+## 候选枪对比行：只和当前编辑位已装备枪比真实数值，绝不改配装。
+func _candidate_compare_row(def: WeaponDef, weapon_id: String) -> Control:
+	var cur_id := String(_loadout_ids.get(_weapon_slot, ""))
+	if cur_id == "" or cur_id == weapon_id:
+		return null
+	var cur_def := WeaponDefs.by_id(cur_id)
+	if cur_def == null:
+		return null
+	var this_stats := _weapon_effective_stats(weapon_id, def)
+	var cur_stats := _weapon_effective_stats(cur_id, cur_def)
+	var dmg := int(round(float(this_stats["damage"]) - float(cur_stats["damage"])))
+	var rpm := int(round(60.0 / maxf(def.fire_interval, 0.001) - 60.0 / maxf(cur_def.fire_interval, 0.001)))
+	var mag := int(this_stats["mag_capacity"]) - int(cur_stats["mag_capacity"])
+	var text := "对比%s（%s）：伤害 %+d · 射速 %+d 发/分 · 弹匣 %+d 发" % [
+		String(SLOT_TITLES.get(_weapon_slot, _weapon_slot)), cur_def.display_name, dmg, rpm, mag]
+	return _card_label(text, 11, TacticalUIScript.TEXT_MUTED)
+
+
+func _candidate_note(target: Dictionary) -> Control:
+	var origin := String(target.get("origin", ""))
+	var slot_key := String(target.get("slot_key", _weapon_slot))
+	var line := "未拥有 / 未解锁：仅展示参数，不能装备或改装。"
+	if origin == "stash":
+		line = "正在检视仓库候选：双击或拖入出战盘装备到当前 %s 后可改装与调整弹药。" % String(SLOT_TITLES.get(_weapon_slot, _weapon_slot))
+	elif origin == "loadout":
+		line = "已装备于%s：点这张枪卡切到该槽位后可调整弹药与配件。" % String(SLOT_TITLES.get(slot_key, slot_key))
+	var label := _card_label(line, 12, TacticalUIScript.TEXT_DIM)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return label
+
+
+## 枪械预览：紧随性能区的 3D 区域，打开详情即可看到当前模型。
 func _weapon_preview_box(weapon_id: String) -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
-	box.add_child(_detail_heading("外观"))
-	# 固定 150 高：预览只占一条窄带，配件栏不会被挤出详情列。
+	box.add_child(_detail_heading("外观预览"))
 	var preview := WeaponPreview.new()
 	preview.name = "WeaponPreview"
-	preview.custom_minimum_size = Vector2(0, 150)
+	preview.custom_minimum_size = Vector2(0, 140)
 	preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	preview.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	box.add_child(preview)
 	preview.show_weapon(weapon_id)
+	var note := ""
+	if WeaponGlb.available(weapon_id):
+		note = "可拖动旋转 · 滚轮缩放 · 预览含瞄具与已装枪口/握把/弹匣/枪托"
+	else:
+		note = "可拖动旋转 · 滚轮缩放 · 此枪为程序化枪身：预览只随瞄具变化，其余配件不改外观"
+	var note_label := _card_label(note, 11, TacticalUIScript.TEXT_DIM)
+	note_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(note_label)
 	return box
 
 
@@ -3012,48 +3287,122 @@ func _detail_empty() -> Control:
 	var title := _card_label("%s 未携带" % String(SLOT_TITLES.get(_weapon_slot, "")),
 		18, TacticalUIScript.TEXT_MUTED)
 	box.add_child(title)
+	var hint := _card_label("在左侧仓库双击枪卡，或把枪卡拖进「出战物品栏」，即可在这里检视属性并改装。", 12, TacticalUIScript.TEXT_DIM)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(hint)
 	return box
 
 
-## 详情页头：枪名 + 整备费 + "移除"；第二行是口径 / 类型 / 弹匣容量。
-func _detail_header(def: WeaponDef, slot_key: String) -> Control:
+## 详情页头：检视状态徽标 + 枪名 + 整备信息 + 「移除」（仅当前槽位已装备时出现）。
+func _detail_header(def: WeaponDef, slot_key: String, target: Dictionary = {}) -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
+	var badge := String(target.get("badge", ""))
+	if badge != "":
+		var badge_kind := String(target.get("badge_kind", "candidate"))
+		var badge_color := TacticalUIScript.ACCENT_HOVER if badge_kind == "editing" else TacticalUIScript.ACCENT
+		var badge_label := _card_label(badge, 12, badge_color)
+		badge_label.name = "WeaponDetailBadge"
+		badge_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_child(badge_label)
 	var row := _row()
 	box.add_child(row)
 	var name_label := _card_label(def.display_name, 22, TacticalUIScript.TEXT_PRIMARY, true)
+	name_label.name = "WeaponDetailName"
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
 	var copies := GameState.weapon_copies(def.id)
 	if copies > 0 and copies < 999:
 		row.add_child(_card_label("实物 ×%d" % copies, 13, TacticalUIScript.TEXT_MUTED))
-	var remove := _chip("移除", false, _on_weapon.bind(slot_key, ""), 52)
-	remove.add_theme_font_size_override("font_size", 11)
-	row.add_child(remove)
+	# 「移除」只对真正装在这个槽位里的枪显示：看仓库候选时不能把别的枪卸掉。
+	if SLOT_KEYS.has(slot_key) and String(_loadout_ids.get(slot_key, "")) == def.id:
+		var remove := _chip("移除", false, _on_weapon.bind(slot_key, ""), 52)
+		remove.name = "WeaponDetailRemove"
+		remove.add_theme_font_size_override("font_size", 11)
+		row.add_child(remove)
 
+	var stats := _weapon_effective_stats(def.id, def)
 	var facts := "　".join(PackedStringArray([
 		def.caliber.replace("x", "×"),
 		_style_name(def.model_style),
-		"%d 发/匣" % def.mag_size,
-		"换弹 %.1f 秒" % def.reload_time,
+		"%d 发/匣" % int(stats["mag_capacity"]),
+		"换弹 %.2f 秒" % float(stats["reload_time"]),
 	]))
 	box.add_child(_card_label(facts, 12, TacticalUIScript.TEXT_MUTED))
 	return box
 
 
-## 六项属性排成两列三行：宽屏下条子不会被拉成横贯整块面板的长线，
-## 窄屏下也不至于把"伤害 70"和条子拆到两端。条长按全武器最大值归一化。
-func _stat_block(def: WeaponDef, detail_w: float) -> Control:
+## 配件乘区对齐 WeaponController，供面板预览：
+## 伤害=武器基准值×枪管倍率，并非实战单发伤害；弹种、距离衰减、枪体标定另算。
+func _bench_attachment_mult(weapon_id: String, field: String) -> float:
+	var total := 1.0
+	for slot: String in ["muzzle", "grip", "mag", "stock", "light", "barrel"]:
+		var aid := GameState.get_attachment(weapon_id, slot)
+		if aid == "":
+			continue
+		for attach: Dictionary in Items.attachments_for_slot(slot):
+			if String(attach.get("id", "")) == aid:
+				if attach.has(field):
+					total *= float(attach[field])
+				break
+	return total
+
+
+func _bench_attachment_ergo_mult(weapon_id: String) -> float:
+	var loss := 0.0
+	for slot: String in ["muzzle", "optic", "grip", "mag", "stock", "light", "barrel"]:
+		var aid := GameState.get_attachment(weapon_id, slot)
+		if aid == "":
+			continue
+		for attach: Dictionary in Items.attachments_for_slot(slot):
+			if String(attach.get("id", "")) == aid:
+				loss += float(attach.get("ergo_penalty", 0.0))
+				break
+	return clampf(1.0 - loss, 0.55, 1.0)
+
+
+func _weapon_effective_stats(weapon_id: String, def: WeaponDef) -> Dictionary:
+	if def == null:
+		return {}
+	var damage: float = def.damage * _bench_attachment_mult(weapon_id, "damage_mult")
+	var spread: float = def.spread_ads * _bench_attachment_mult(weapon_id, "spread_mult")
+	var capacity: int = maxi(1, def.mag_size)
+	if not def.shell_reload:
+		var mag_id := GameState.get_attachment(weapon_id, "mag")
+		if mag_id != "" and Items.attachment_allowed(mag_id, weapon_id, "mag"):
+			capacity = Items.mag_capacity(mag_id, def.caliber_id, def.mag_size)
+	var reload: float = def.reload_time * _bench_attachment_mult(weapon_id, "reload_mult")
+	if not def.shell_reload:
+		reload *= 0.85 + clampf(float(capacity), 5.0, 120.0) / 150.0
+	return {
+		"damage": damage,
+		"rpm": 60.0 / maxf(def.fire_interval, 0.001),
+		"spread_ads": spread,
+		"accuracy": 1.0 / maxf(spread, 0.0001),
+		"moa": spread * 3400.0,
+		"max_range": def.max_range,
+		"mag_capacity": capacity,
+		"reload_time": reload,
+		"recoil_ads_deg": RecoilModelScript.pitch_deg(def, 1.0) * RecoilModelScript.ADS_GAIN * _bench_attachment_mult(weapon_id, "recoil_mult"),
+		"ads_control": _bench_attachment_mult(weapon_id, "ads_speed_mult") * _bench_attachment_ergo_mult(weapon_id),
+	}
+
+
+## 五项主属性排成双列紧凑条，另附换弹、抬枪、开镜三项易读数值。
+## 条长按全武器基础最大值归一化；文字随枪上配件重算，口径与边界见 _weapon_effective_stats。
+func _stat_block(def: WeaponDef, detail_w: float, weapon_id: String = "") -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
 	box.add_child(_detail_heading("性能"))
+	var stats := _weapon_effective_stats(weapon_id if weapon_id != "" else def.id, def)
+	if stats.is_empty():
+		return box
 	var grid := HBoxContainer.new()
-	grid.add_theme_constant_override("separation", 52)
+	grid.add_theme_constant_override("separation", 14)
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_child(grid)
-	# 两列宽度直接按面板宽度算死：交给 HBox 的 EXPAND 分配会被长数值标签带偏，
-	# 结果两列宽度不等、数值越界压到隔壁列上。
-	var cell_w := maxf((detail_w - 32.0 - 52.0) * 0.5, 180.0)
+	var avail := maxf(detail_w - 28.0, 220.0)
+	var cell_w := maxf((avail - 14.0) * 0.5, 150.0)
 	var left_col := VBoxContainer.new()
 	left_col.add_theme_constant_override("separation", 3)
 	left_col.custom_minimum_size = Vector2(cell_w, 0)
@@ -3064,28 +3413,32 @@ func _stat_block(def: WeaponDef, detail_w: float) -> Control:
 	right_col.custom_minimum_size = Vector2(cell_w, 0)
 	right_col.size_flags_horizontal = Control.SIZE_FILL
 	grid.add_child(right_col)
-	var rpm := 60.0 / maxf(def.fire_interval, 0.001)
-	var accuracy := 1.0 / maxf(def.spread_ads, 0.0001)
 	var rows := [
-		["伤害", def.damage, "%.0f" % def.damage],
-		["射速", rpm, "%d 发/分" % int(round(rpm))],
-		["精度", accuracy, "%.1f MOA" % (def.spread_ads * 3400.0)],
-		["射程", def.max_range, "%d 米" % int(def.max_range)],
-		["弹匣", float(def.mag_size), "%d 发" % def.mag_size],
+		["伤害", float(stats["damage"]), "%.1f" % float(stats["damage"])],
+		["射速", float(stats["rpm"]), "%d 发/分" % int(round(float(stats["rpm"])))],
+		["精度", float(stats["accuracy"]), "%.1f MOA" % float(stats["moa"])],
+		["射程", float(stats["max_range"]), "%d 米" % int(float(stats["max_range"]))],
+		["弹匣", float(stats["mag_capacity"]), "%d 发" % int(stats["mag_capacity"])],
 	]
 	for i in rows.size():
 		var row: Array = rows[i]
-		var cell := _stat_bar_row(String(row[0]), float(row[1]), String(row[2]))
+		var cell := _stat_bar_row(String(row[0]), float(row[1]), String(row[2]), true)
 		(left_col if i < 3 else right_col).add_child(cell)
+	var secondary := _card_label("换弹 %.2f 秒 · 举镜抬枪 %.2f° · 开镜 ×%.2f" % [
+		float(stats["reload_time"]), float(stats["recoil_ads_deg"]), float(stats["ads_control"])], 11, TacticalUIScript.TEXT_DIM)
+	secondary.name = "WeaponSecondaryStats"
+	secondary.tooltip_text = "按当前实装配件计算：换弹用时、举镜单发抬枪角、开镜速度系数（相对原厂枪身）。不含弹种、连发累积、伤势、负重与任务修正。"
+	secondary.mouse_filter = Control.MOUSE_FILTER_PASS
+	box.add_child(secondary)
 	return box
 
 
-## 单根属性条：名称 + 进度条 + 数值。条长按全表最大值归一化（手枪和步枪才可比）。
-func _stat_bar_row(label_text: String, value: float, value_text: String) -> Control:
+## 单根属性条：名称 + 进度条 + 数值。compact 用于右列紧凑宽度（缩短标签/数值/最小条宽）。
+func _stat_bar_row(label_text: String, value: float, value_text: String, compact: bool = false) -> Control:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", 6 if compact else 8)
 	var label := _card_label(label_text, 12, TacticalUIScript.TEXT_MUTED)
-	label.custom_minimum_size = Vector2(40, 0)
+	label.custom_minimum_size = Vector2(34 if compact else 40, 0)
 	row.add_child(label)
 
 	var bar := ProgressBar.new()
@@ -3093,14 +3446,14 @@ func _stat_bar_row(label_text: String, value: float, value_text: String) -> Cont
 	bar.max_value = 1.0
 	bar.step = 0.0
 	bar.show_percentage = false
-	bar.custom_minimum_size = Vector2(120, 6)
+	bar.custom_minimum_size = Vector2(36 if compact else 120, 6)
 	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bar.value = clampf(value / _stat_max(label_text), 0.02, 1.0)
 	row.add_child(bar)
 
 	var value_label := _card_label(value_text, 12, TacticalUIScript.TEXT_PRIMARY)
-	value_label.custom_minimum_size = Vector2(84, 0)
+	value_label.custom_minimum_size = Vector2(76 if compact else 84, 0)
 	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(value_label)
 	return row
@@ -3131,8 +3484,7 @@ func _stat_max(label_text: String) -> float:
 
 ## ---------------- 弹药 ----------------
 
-## 弹种 / 弹匣数 / 散装三行，左标签右选项对齐成一张表。
-## 之前三行是"标题一行、按钮一行"交错堆着，读起来像四条互不相干的碎片。
+## 弹种 / 弹匣数 / 散装三行，左标签右选项对齐成一张表。仅编辑位已装备枪可点。
 func _ammo_block(parent: VBoxContainer, slot_key: String, def: WeaponDef) -> void:
 	parent.add_child(_detail_heading("弹药"))
 	var grid := GridContainer.new()
@@ -3187,70 +3539,232 @@ func _ammo_block(parent: VBoxContainer, slot_key: String, def: WeaponDef) -> voi
 
 ## ---------------- 配件 ----------------
 
-## 八个槽位横排（会自动折行），点中哪个槽，就在下面列出这个槽能装的件。
-## 槽位按钮上直接写"当前装的是什么"，不点开也知道这把枪还缺什么。
+## 配件区：editable=true（当前编辑位已装备枪）可点槽换件、还原原厂；
+## editable=false（仓库候选 / 别的出战位）只读展示该枪当前配件，不写任何状态。
 func _attach_block(parent: VBoxContainer, slot_key: String, def: WeaponDef,
-		weapon_id: String) -> void:
-	# 特殊武器配件锁死在数据里，不展示配件栏。
-	if WeaponDefs.is_special(weapon_id):
-		return
+		weapon_id: String, editable: bool = true) -> void:
 	parent.add_child(_detail_heading("配件"))
-	var open_slot := String(_selected_attach_slot.get(slot_key, ""))
+	if WeaponDefs.is_special(weapon_id):
+		parent.add_child(_card_label("特殊武器：固定原厂配置，不可改装。", 12, TacticalUIScript.TEXT_DIM))
+		return
+	var open_slot := String(_selected_attach_slot.get(slot_key, "")) if editable else ""
+	if open_slot == "mag" and def.shell_reload:
+		open_slot = ""
 	var slot_flow := _flow()
 	parent.add_child(slot_flow)
 	for slot: String in Items.SLOTS:
 		# 管式装填的霰弹枪没有可拆弹匣，这一槽整格不出。
 		if slot == "mag" and def.shell_reload:
 			continue
-		var short := _attachment_short_name(slot_key, weapon_id, slot)
+		var short := _attachment_short_name(slot_key, weapon_id, slot, def)
 		var text := "%s %s" % [String(Items.SLOT_NAME.get(slot, slot)), short]
-		slot_flow.add_child(_chip(text, slot == open_slot,
-			_on_select_attach_slot.bind(slot_key, slot), 132))
+		if editable:
+			var chip := _chip(text, slot == open_slot, _on_select_attach_slot.bind(slot_key, slot), 132)
+			chip.name = "AttachSlot_%s" % slot
+			slot_flow.add_child(chip)
+		else:
+			var chip := _chip(text, false, _on_locked_attach_press, 132)
+			chip.name = "AttachSlot_%s" % slot
+			chip.disabled = true
+			chip.tooltip_text = "正在检视候选枪：装备到当前出战位后可改装配件"
+			slot_flow.add_child(chip)
 
-	if open_slot == "":
-		return
-	parent.add_child(_card_label(String(Items.SLOT_NAME.get(open_slot, open_slot)),
-		12, TacticalUIScript.TEXT_MUTED))
-	var option_flow := _flow()
-	parent.add_child(option_flow)
-	var current: String = GameState.get_attachment(weapon_id, open_slot)
-	var default_id: String = Items.default_attachment(open_slot)
-	var shown := 0
-	for attach: Dictionary in Items.attachments_for_slot(open_slot):
-		var aid := String(attach.get("id", ""))
-		# 装不上的配件直接不出：列出来只会让人点一下没反应。
-		if not Items.attachment_allowed(aid, weapon_id, open_slot):
-			continue
-		shown += 1
-		var active: bool = current == aid or (current == "" and aid == default_id)
-		var button := _chip(String(attach.get("name", aid)), active,
-			_on_equip_attachment.bind(weapon_id, slot_key, open_slot, aid), 0)
-		var tip := String(attach.get("desc", ""))
-		if open_slot == "mag":
-			tip += "\n容量 %d 发" % Items.mag_capacity(aid, def.caliber_id, def.mag_size)
-		button.tooltip_text = tip
-		if not GameState.owned_attachment(aid):
-			var gate := GameState.tree_gate("attachment", aid)
-			if not bool(gate["ok"]):
-				button.text += "　需解锁"
-			else:
-				# 付款统一走「购买」页：这里只标出没买断，不提供成交入口。
-				button.text += "　$%s" % _money(int(attach.get("price", 0)))
-			button.disabled = true
-		option_flow.add_child(button)
-	if shown == 0:
-		option_flow.add_child(_card_label("这个槽没有适配的件", 12, TacticalUIScript.TEXT_DIM))
+	var current: String = GameState.get_attachment(weapon_id, open_slot) if open_slot != "" else ""
+	if editable and open_slot != "":
+		parent.add_child(_card_label(String(Items.SLOT_NAME.get(open_slot, open_slot)), 12, TacticalUIScript.TEXT_MUTED))
+		var option_flow := _flow()
+		parent.add_child(option_flow)
+		var default_id: String = Items.default_attachment(open_slot)
+		var active_id := _effective_attachment_id(weapon_id, open_slot, def)
+		var shown := 0
+		for attach: Dictionary in Items.attachments_for_slot(open_slot):
+			var aid := String(attach.get("id", ""))
+			# 装不上的配件直接不出：列出来只会让人点一下没反应。
+			if not Items.attachment_allowed(aid, weapon_id, open_slot):
+				continue
+			shown += 1
+			var active: bool = aid == active_id or (current == "" and aid == default_id)
+			var button := _chip(String(attach.get("name", aid)), active,
+				_on_equip_attachment.bind(weapon_id, slot_key, open_slot, aid), 0)
+			button.name = "AttachOption_%s_%s" % [open_slot, aid]
+			var tip := String(attach.get("desc", ""))
+			if open_slot == "mag":
+				tip += "\n容量 %d 发" % Items.mag_capacity(aid, def.caliber_id, def.mag_size)
+			button.tooltip_text = tip
+			if not GameState.owned_attachment(aid):
+				var gate := GameState.tree_gate("attachment", aid)
+				if not bool(gate["ok"]):
+					button.text += "　需解锁"
+				else:
+					# 付款统一走「购买」页（军火库则去终端军需处）：这里只标出没买断，不提供成交入口。
+					button.text += "　$%s" % _money(int(attach.get("price", 0)))
+				button.disabled = true
+			option_flow.add_child(button)
+		if shown == 0:
+			option_flow.add_child(_card_label("这个槽没有适配的件", 12, TacticalUIScript.TEXT_DIM))
+		# 当前件说明：真实 desc + 弹匣真实容量（打开槽位直接可读，不只靠悬停 tooltip）。
+		var active_attach := Items.attachment_in_slot(open_slot, active_id)
+		if active_attach.is_empty():
+			active_attach = Items.attachment_in_slot(open_slot, default_id)
+		if not active_attach.is_empty():
+			var desc_text := String(active_attach.get("desc", ""))
+			if open_slot == "mag":
+				desc_text += "　容量 %d 发" % Items.mag_capacity(active_id, def.caliber_id, def.mag_size)
+			var desc_label := _card_label(desc_text, 12, TacticalUIScript.TEXT_DIM)
+			desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			parent.add_child(desc_label)
+
+	# 候选枪没有还原按钮，避免误改别的槽位。
+	if not editable:
+		var note := _card_label("正在检视候选枪：双击装备或拖入当前出战位后可改装。", 12, TacticalUIScript.TEXT_DIM)
+		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		parent.add_child(note)
 
 
-## 槽位按钮上的短名。弹匣槽直接读配件系统（未配置时 GameState 返回 standard）。
-func _attachment_short_name(_loadout_key: String, weapon_id: String, slot: String) -> String:
-	var aid: String = GameState.get_attachment(weapon_id, slot)
-	if aid == "":
-		aid = Items.default_attachment(slot)
+## 还原与操作回执固定在性能/预览之后，免去滚到配件区底部找按钮。
+func _factory_restore_row(slot_key: String, weapon_id: String) -> Control:
+	var foot := HBoxContainer.new()
+	foot.name = "RestoreFactoryRow"
+	foot.add_theme_constant_override("separation", 8)
+	var restore_btn := _chip("还原原厂", false, _on_restore_factory.bind(slot_key, weapon_id), 88)
+	restore_btn.name = "RestoreFactoryButton"
+	restore_btn.tooltip_text = "卸下这把枪的全部加装件，恢复原厂配置；拆下的付费加装件会回到库存"
+	foot.add_child(restore_btn)
+	var notice := _attach_notice_for_target({"slot_key": slot_key, "weapon_id": weapon_id})
+	if notice != "":
+		var notice_label := _card_label(notice, 12, TacticalUIScript.ACCENT)
+		notice_label.name = "AttachNotice"
+		notice_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		notice_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		foot.add_child(notice_label)
+	return foot
+
+
+
+## 槽位当前生效的配件 id：没配过时按该槽原厂默认；瞄具回退该枪出厂镜。
+func _effective_attachment_id(weapon_id: String, slot: String, def: WeaponDef = null) -> String:
+	var cur := GameState.get_attachment(weapon_id, slot)
+	if cur != "":
+		return cur
+	if slot == "optic":
+		if def == null:
+			def = WeaponDefs.by_id(weapon_id)
+		if def != null:
+			return _factory_optic_id(weapon_id, def)
+		return GameState.effective_optic(weapon_id)
+	return Items.default_attachment(slot)
+
+
+## 槽位按钮上的短名。没配过时按原厂默认件显示（瞄具回退到该枪出厂镜，不再显示「—」）。
+func _attachment_short_name(_loadout_key: String, weapon_id: String, slot: String, def: WeaponDef = null) -> String:
+	var aid := _effective_attachment_id(weapon_id, slot, def)
 	var short_name := String(ATTACH_SHORT.get(aid, ""))
 	if short_name != "":
 		return short_name
-	return String(Items.attachment(aid).get("name", "—"))
+	return String(Items.attachment_in_slot(slot, aid).get("name", "—"))
+
+
+## 该枪实际支持的原厂槽位：管式霰弹枪没有可拆弹匣；特殊武器整把锁定（调用方另判）。
+func _factory_restore_slots(def: WeaponDef) -> Array[String]:
+	var out: Array[String] = []
+	for slot: String in Items.SLOTS:
+		if slot == "mag" and def.shell_reload:
+			continue
+		out.append(slot)
+	return out
+
+
+func _factory_optic_id(weapon_id: String, def: WeaponDef) -> String:
+	var optic := String(def.optic)
+	if optic == "" or GameState.owned_attachment(optic) or optic.begins_with("iron"):
+		return optic
+	# 与 GameState.ensure_weapon_optic() 的兜底一致：出厂写着付费镜但未买断，实际回到对应机瞄。
+	if weapon_id in ["pistol", "glock17", "m9", "m1911", "p320", "deagle"]:
+		return "iron_pistol"
+	if weapon_id in ["akm", "ak74", "rpk", "ak47", "ak74m", "ak12", "m4s90", "spas12"]:
+		return "iron_ak"
+	return "iron_ar"
+
+
+func _factory_slot_id(weapon_id: String, def: WeaponDef, slot: String) -> String:
+	if slot == "optic":
+		return _factory_optic_id(weapon_id, def)
+	return Items.default_attachment(slot)
+
+
+## 槽位上是否装着非原厂件。mag 没配过时 get_attachment 返回 standard，必须按原厂默认值比对。
+func _slot_is_custom(weapon_id: String, def: WeaponDef, slot: String) -> bool:
+	var cur := GameState.get_attachment(weapon_id, slot)
+	if cur == "":
+		return false
+	return cur != _factory_slot_id(weapon_id, def, slot)
+
+
+## 还原原厂配件：只处理这把枪实际支持的原厂槽位，逐槽走 GameState.equip_attachment(..., "")，
+## 付费旧件由其内部 _return_attachment_to_stock() 回库存；不改拥有权、不扣款、不白送未购买件。
+func _on_restore_factory(slot_key: String, weapon_id: String) -> void:
+	_attach_notice = ""
+	_attach_notice_for = _notice_key(slot_key, weapon_id)
+	if not SLOT_KEYS.has(slot_key) or String(_loadout_ids.get(slot_key, "")) != weapon_id:
+		_attach_notice = "还原失败：这把枪不在当前出战位"
+		_refresh_weapon_detail()
+		return
+	if not GameState.weapon_available(weapon_id):
+		_attach_notice = "还原失败：未拥有或未解锁的枪不能改装"
+		_refresh_weapon_detail()
+		return
+	var def := WeaponDefs.by_id(weapon_id)
+	if def == null:
+		_attach_notice = "还原失败：找不到枪械数据"
+		_refresh_weapon_detail()
+		return
+	if WeaponDefs.is_special(weapon_id):
+		_attach_notice = "还原失败：特殊武器配件已锁定"
+		_refresh_weapon_detail()
+		return
+	var restored := 0
+	var returned_to_stock := 0
+	var failed: Array[String] = []
+	for slot: String in _factory_restore_slots(def):
+		if not _slot_is_custom(weapon_id, def, slot):
+			continue
+		var old_id := GameState.get_attachment(weapon_id, slot)
+		var old_attach := Items.attachment(old_id)
+		var refundable := not old_attach.is_empty() and int(old_attach.get("price", 0)) > 0 \
+			and old_id != Items.default_attachment(String(old_attach.get("slot", slot)))
+		if GameState.equip_attachment(weapon_id, slot, ""):
+			restored += 1
+			if refundable:
+				returned_to_stock += 1
+		else:
+			failed.append(String(Items.SLOT_NAME.get(slot, slot)))
+	if not failed.is_empty():
+		_attach_notice = "还原失败：%s 无法卸下（已还原 %d 项）" % ["、".join(failed), restored]
+	elif restored == 0:
+		_attach_notice = "配件已是原厂配置"
+	elif returned_to_stock > 0:
+		_attach_notice = "已还原原厂配置（%d 项，%d 件付费加装件已回库存）" % [restored, returned_to_stock]
+	else:
+		_attach_notice = "已还原原厂配置（%d 项）" % restored
+	_rebuild_content()
+
+
+## 候选枪的配件槽为只读禁用态：占位回调，永不被触发。
+func _on_locked_attach_press() -> void:
+	pass
+
+
+func _equip_failure_text(weapon_id: String, slot: String, aid: String) -> String:
+	var attach := Items.attachment_in_slot(slot, aid)
+	if attach.is_empty():
+		return "装不上：没有这种配件"
+	if WeaponDefs.is_special(weapon_id):
+		return "装不上：特殊武器为固定配置，不可改装"
+	if not GameState.owned_attachment(aid):
+		return "装不上：「%s」尚未拥有，请到终端「军需处」购买" % String(attach.get("name", aid))
+	if not Items.attachment_allowed(aid, weapon_id, slot):
+		return "装不上：「%s」与这把枪不兼容" % String(attach.get("name", aid))
+	return "装不上：「%s」" % String(attach.get("name", aid))
 
 
 ## ---------------- 小部件 ----------------
@@ -3806,13 +4320,16 @@ func _gear_pick_button(entry: Dictionary, kind: String) -> Button:
 		if not unlocked:
 			state_text = "需解锁"
 		elif not owned:
-			state_text = "$%s 可购买" % _money(GameState.gear_price(id))
+			state_text = "需到军需处购买" if _armory_mode else "$%s 可购买" % _money(GameState.gear_price(id))
 		elif carried:
 			state_text = "已佩戴"
 		else:
 			state_text = ""
 	elif not unlocked or not owned:
-		state_text = "需解锁" if not unlocked else "$%s 可购买" % _money(GameState.gear_price(id))
+		if not unlocked:
+			state_text = "需解锁"
+		else:
+			state_text = "需到军需处购买" if _armory_mode else "$%s 可购买" % _money(GameState.gear_price(id))
 	elif not GameState.carried_deployables.has(id):
 		state_text = "不带"
 	else:
@@ -3844,6 +4361,11 @@ func _on_gear_pick(kind: String, id: String) -> void:
 		_rebuild_content()
 		return
 	if not GameState.gear_owned(id):
+		if _armory_mode:
+			# 军火库只做装配：未买断件不在基地里成交，避免绕过终端军需处。
+			_gear_hint = "%s 尚未拥有：%s" % [item_name, ARMORY_NO_PURCHASE_HINT]
+			_rebuild_content()
+			return
 		if not GameState.buy_gear(id):
 			_gear_hint = "资金不足：%s $%s" % [item_name, _money(GameState.gear_price(id))]
 			_rebuild_content()
@@ -4185,6 +4707,10 @@ func _ledger_changed_prices() -> Array:
 ## 购买页按二级菜单分组：一次只列出「光学设备 / 支援标记弹 / 武器配件」其中一类，
 ## 三类商品的价格与已拥有状态各自独立，混在一页会让玩家重复滚动。
 func _build_purchase_tab(parent: VBoxContainer, group := "devices") -> void:
+	# 军火库零购买：即使被脚本直接调用，也不生成任何购买行 / 确认入口。
+	if _armory_mode:
+		parent.add_child(_small_label(ARMORY_NO_PURCHASE_HINT))
+		return
 	if _purchase_hint != "":
 		parent.add_child(_small_label(_purchase_hint))
 
@@ -4405,6 +4931,10 @@ func _purchase_gear(id: String) -> void:
 
 ## 确认弹窗：整层拦截点击，取消/确认都可以退出；资金不足时直接给提示，不弹窗。
 func _ask_purchase(category: String, id: String, item_name: String, price: int) -> void:
+	# 军火库零购买硬闸：不弹确认层、不扣款、不写任何购买状态。
+	if _armory_mode:
+		_purchase_hint = ARMORY_NO_PURCHASE_HINT
+		return
 	_purchase_hint = ""
 	# 配件同样受升级树门禁约束：没点亮对应节点，连确认弹窗都不弹。
 	if category == "attachment":
@@ -4473,6 +5003,11 @@ func _ask_purchase(category: String, id: String, item_name: String, price: int) 
 
 
 func _confirm_purchase(category: String, id: String, item_name: String, price: int) -> void:
+	# 军火库零购买硬闸：即使直接调用确认回调也不成交（普通部署台不受影响）。
+	if _armory_mode:
+		_close_confirm()
+		_purchase_hint = ARMORY_NO_PURCHASE_HINT
+		return
 	_close_confirm()
 	var ok := false
 	match category:
@@ -5197,9 +5732,15 @@ func _small_label(text: String) -> Label:
 
 ## 只记录选择：部署前不重建武器，避免在配置台里听到换枪音效、看到枪模闪一下。
 func _on_weapon(loadout_key: String, weapon_id: String) -> void:
+	if not SLOT_KEYS.has(loadout_key):
+		return
+	if weapon_id != "" and not GameState.weapon_available(weapon_id):
+		return
 	_loadout_ids[loadout_key] = weapon_id
 	# 换枪后清掉展开的配件槽，避免把上一把枪的槽位状态带过去。
 	_selected_attach_slot[loadout_key] = ""
+	# 移除/更换后清掉武器检视键，否则详情可能停在已卸下的那把候选枪上。
+	_clear_weapon_inspect_selection()
 	_sync_deployed_weapons()
 	_rebuild_content()
 
@@ -5467,10 +6008,25 @@ func _on_select_attach_slot(loadout_key: String, slot: String) -> void:
 
 func _on_equip_attachment(
 		weapon_id: String, _loadout_key: String, slot: String, aid: String) -> void:
+	_attach_notice = ""
+	_attach_notice_for = _notice_key(_loadout_key, weapon_id)
+	if not SLOT_KEYS.has(_loadout_key) or String(_loadout_ids.get(_loadout_key, "")) != weapon_id:
+		_attach_notice = "装不上：这把枪不在当前出战位"
+		_refresh_weapon_detail()
+		return
+	if not GameState.weapon_available(weapon_id):
+		_attach_notice = "装不上：未拥有或未解锁的枪不能改装"
+		_refresh_weapon_detail()
+		return
 	if GameState.equip_attachment(weapon_id, slot, aid):
+		_attach_notice = ""
+		_attach_notice_for = ""
 		if slot == "optic":
 			GameState.uncarry_optic(aid)
 		_rebuild_content()
+	else:
+		_attach_notice = _equip_failure_text(weapon_id, slot, aid)
+		_refresh_weapon_detail()
 
 
 ## 防弹衣 / 插板 / 头盔 / 胸挂都是部署配置的一部分，费用由部署时

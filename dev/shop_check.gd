@@ -1,7 +1,7 @@
 extends Node
 
 ## 军需处（RAVEN 终端 supply App）自检：
-## 入口命名、四分区暗区网格渲染、点击/拖拽购买、扣 credits、买断与携带上限。
+## 入口命名、四分区暗区网格渲染、点击/拖拽购买、扣 credits、实物库存与携带上限。
 ## 运行：godot --headless --path <repo> res://dev/shop_check.tscn
 
 const SupplyAppScript := preload("res://scripts/ui/terminal/apps/supply_app.gd")
@@ -266,7 +266,7 @@ func _test_supermarket() -> void:
 	var tabs: Dictionary = _app.get("_tabs")
 	_ok(tabs.has("weapon") and tabs.has("item") and tabs.has("throwable") and tabs.has("support") and tabs.has("attachment") and tabs.has("optic") and tabs.has("ammo"), "军需处 7 个分区标签齐全", str(tabs.keys()))
 
-	# ---------- 武器：点击买断 ----------
+	# ---------- 武器：点击购买实物 ----------
 	_check_grid_style("weapon", "武器")
 	var price_ak := GameState.weapon_price_of("ak74")
 	_ok(price_ak > 0 and GameState.weapon_unlocked("ak74") and not GameState.weapon_owned("ak74"), "ak74 已解锁、未拥有、有标价", price_ak)
@@ -274,22 +274,30 @@ func _test_supermarket() -> void:
 	_ok(slot_ak != null, "武器分区有 ak74 货格")
 	if slot_ak != null:
 		var buy := _buy_button(slot_ak)
-		_ok(buy != null and not buy.disabled and buy.text == "买断", "ak74 货格显示可点的「买断」", buy.text if buy != null else "")
+		_ok(buy != null and not buy.disabled and buy.text == "购买", "ak74 货格显示可点的「购买」", buy.text if buy != null else "")
 		if buy != null:
 			var before := GameState.credits
 			buy.emit_signal("pressed")
 			await get_tree().process_frame
-			_ok(GameState.weapon_owned("ak74") and GameState.owned_weapons.has("ak74"), "点击买断后 ak74 进入已拥有武器", GameState.owned_weapons)
-			_ok(GameState.credits == before - price_ak, "买断 ak74 扣 credits %d" % price_ak, before - GameState.credits)
+			_ok(GameState.weapon_owned("ak74") and GameState.owned_weapons.has("ak74"), "点击购买后 ak74 进入已拥有武器", GameState.owned_weapons)
+			_ok(GameState.credits == before - price_ak, "购买 ak74 扣 credits %d" % price_ak, before - GameState.credits)
 			var lp: Dictionary = _app.get("_last_purchase")
-			_ok(String(lp.get("cat", "")) == "weapon" and int(lp.get("price", -1)) == price_ak and int(lp.get("spent", -1)) == price_ak, "_last_purchase 记录 ak74 买断扣款", lp)
+			_ok(String(lp.get("cat", "")) == "weapon" and int(lp.get("price", -1)) == price_ak and int(lp.get("spent", -1)) == price_ak, "_last_purchase 记录 ak74 购买扣款", lp)
 			var slot_after := _find_slot(_app, "weapon", "ak74")
-			_ok(slot_after != null and slot_after != slot_ak and slot_after.is_queued_for_deletion() == false, "买断后货架刷新出新货格")
+			_ok(slot_after != null and slot_after != slot_ak and slot_after.is_queued_for_deletion() == false, "购买后货架刷新出新货格")
 			if slot_after != null:
 				var buy_after := _buy_button(slot_after)
 				var st_after := _find_named(slot_after, "StatusLabel") as Label
-				_ok(buy_after != null and not buy_after.disabled and buy_after.text == "补购", "已买断 ak74 按钮变为可再买的「补购」", buy_after.text if buy_after != null else "")
-				_ok(st_after != null and st_after.text == "已拥有", "已买断 ak74 货格状态为「已拥有」", st_after.text if st_after != null else "")
+				_ok(buy_after != null and not buy_after.disabled and buy_after.text == "再购一把", "已拥有 ak74 按钮变为可添加备用的「再购一把」", buy_after.text if buy_after != null else "")
+				_ok(st_after != null and st_after.text == "已拥有", "已拥有 ak74 货格状态为「已拥有」", st_after.text if st_after != null else "")
+				if buy_after != null:
+					var c_repeat := GameState.credits
+					var n_before := GameState.weapon_copies("ak74")
+					buy_after.emit_signal("pressed")
+					await get_tree().process_frame
+					_ok(GameState.weapon_copies("ak74") == n_before + 1 and GameState.owned_weapons.count("ak74") == 2 and GameState.credits == c_repeat - price_ak, "再次购买新增一份实物、再扣一份标价", "copies=%d credits=%d→%d" % [GameState.weapon_copies("ak74"), c_repeat, GameState.credits])
+					var slot_repeat := _find_slot(_app, "weapon", "ak74")
+					_ok(slot_repeat != null and _buy_button(slot_repeat) != null and not _buy_button(slot_repeat).disabled and _buy_button(slot_repeat).text == "再购一把", "新增实物后可继续购买，不变成永久免费", _buy_button(slot_repeat).text if slot_repeat != null and _buy_button(slot_repeat) != null else "")
 	# 未解锁武器：按钮禁用，强行调用 purchase 不扣款
 	var locked_entry := {}
 	for e in _app.call("_entries", "weapon"):

@@ -3172,6 +3172,9 @@ func _save_armory() -> void:
 	cfg.set_value("armory", "medical", PackedStringArray(owned_medical))
 	cfg.set_value("armory", "throwables", PackedStringArray(owned_throwables))
 	cfg.set_value("armory", "gear", PackedStringArray(owned_gear))
+	# v2 起 starter 也可额外买断，列表里的 starter 条目是真实购买件，必须保留；
+	# 旧档没有这个标记，读档时仍按旧规则滤一次，避免复活旧版自动写入的 starter 条目。
+	cfg.set_value("armory", "starter_copies_v2", true)
 	cfg.set_value("armory", "unlock_all", unlock_all)
 	cfg.set_value("armory", "career_kills", career_kills)
 	cfg.set_value("armory", "career_kills_taliban", career_kills_taliban)
@@ -3226,11 +3229,14 @@ func _load_armory() -> void:
 	if special_kill_progress.is_empty():
 		special_kill_progress = {"taliban": 0, "blackfox": 0}
 	special_drop_pending = bool(cfg.get_value("armory", "special_drop_pending", false))
+	# v2 存档由本版本写出：starter 条目 = 玩家额外买断的实物，照单全收。
+	# 无标记的旧档曾由旧版自动把 STARTER_WEAPONS 写进 owned_weapons（以及 NG+/调试写入
+	# STARTER_GEAR），与现在隐式 +1 的自带份数会叠加成双份，因此旧档仍滤一次 starter。
+	var keep_starter_copies := bool(cfg.get_value("armory", "starter_copies_v2", false))
 	for raw in cfg.get_value("armory", "weapons", PackedStringArray()):
 		var wid := String(raw)
-		# 实物列表允许重复 id（多把同款）；旧档里混进的 starter 条目读档时滤掉，
-		# 否则会和隐式自带那份叠加成两把。
-		if WEAPON_IDS.has(wid) and not STARTER_WEAPONS.has(wid):
+		# 实物列表允许重复 id（多把同款）；starter 的隐式自带那份由 weapon_copies() 另加 1。
+		if WEAPON_IDS.has(wid) and (keep_starter_copies or not STARTER_WEAPONS.has(wid)):
 			owned_weapons.append(wid)
 	for raw in cfg.get_value("armory", "medical", PackedStringArray()):
 		var mid := String(raw)
@@ -3242,7 +3248,7 @@ func _load_armory() -> void:
 			owned_throwables.append(tid)
 	for raw in cfg.get_value("armory", "gear", PackedStringArray()):
 		var gid := String(raw)
-		if gear_kind(gid) != "" and not STARTER_GEAR.has(gid):
+		if gear_kind(gid) != "" and (keep_starter_copies or not STARTER_GEAR.has(gid)):
 			owned_gear.append(gid)
 	unlock_all = bool(cfg.get_value("armory", "unlock_all", false))
 
@@ -4477,13 +4483,16 @@ func _sell_run_weapons() -> int:
 	return total
 
 
-## 阵亡/中止时的实物掉落：带进场的非开局武器与所穿非开局装具各扣一份。
+## 阵亡/任务失败结算时的实物掉落：带进场的武器与所穿装具各扣一份买来的实物。
+## 注意：career_abort（中途退出）不走这里，只清战利品/缴获枪，不扣装具。
+## 开局配发件是隐式份数、不写进 owned_* 列表，所以 find 找不到、天然不掉；
+## 但玩家额外买断的同款 starter 实物在列表里，穿了/带了就照常扣一份。
 ## 返回被扣掉的 id 列表（结算面板/自检读）。
 func _lose_run_equipment() -> Array[String]:
 	var lost: Array[String] = []
 	for raw in deployed_weapon_ids:
 		var wid := String(raw)
-		if wid == "" or STARTER_WEAPONS.has(wid):
+		if wid == "":
 			continue
 		var wi := owned_weapons.find(wid)
 		if wi >= 0:
@@ -4496,7 +4505,7 @@ func _lose_run_equipment() -> Array[String]:
 		wear.append(plate_gear_id(lo.plate_material, lo.plate_level))
 	for raw in wear:
 		var gid := String(raw)
-		if gid == "" or STARTER_GEAR.has(gid) or gear_kind(gid) == "":
+		if gid == "" or gear_kind(gid) == "":
 			continue
 		var gi := owned_gear.find(gid)
 		if gi >= 0:
