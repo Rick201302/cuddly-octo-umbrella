@@ -300,12 +300,6 @@ func _build_header() -> void:
 	title.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
 	titles.add_child(title)
 
-	var sub := Label.new()
-	sub.text = "军需处 · 点击货格或拖进右侧背包购买"
-	sub.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
-	sub.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
-	titles.add_child(sub)
-
 	var wallet := VBoxContainer.new()
 	wallet.add_theme_constant_override("separation", 0)
 	wallet.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -415,16 +409,9 @@ func _build_body() -> void:
 		tray_grid.add_child(cell)
 	tray_col.add_child(tray_grid)
 
-	var drop_hint := Label.new()
-	drop_hint.text = "点击货格购买，或把货格拖到这里结算。"
-	drop_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	drop_hint.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
-	drop_hint.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
-	tray_col.add_child(drop_hint)
-
 	_feed = Label.new()
 	_feed.name = "FeedLabel"
-	_feed.text = "等待选购。"
+	_feed.text = ""
 	_feed.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_feed.custom_minimum_size = Vector2(0, 36)
 	_feed.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
@@ -438,13 +425,6 @@ func _build_body() -> void:
 	_limits.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
 	_limits.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
 	col.add_child(_limits)
-
-	var foot := Label.new()
-	foot.text = "武器：买断后可在部署台装配。\n物品：付款后直接进入背包。\n手雷 / 支援标记物：占本局携带位，达到上限即停售。\n配件 / 瞄具：买断制，购入后进背包网格，可拖到枪卡上安装。\n弹药：按盒（30 发）购入，口径须与枪械匹配。"
-	foot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	foot.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
-	foot.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
-	col.add_child(foot)
 
 
 func _set_category(id: String) -> void:

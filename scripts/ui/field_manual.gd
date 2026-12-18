@@ -351,11 +351,6 @@ func _show_detail(index: int) -> void:
 		_detail_box.remove_child(child)
 		child.queue_free()
 	if index < 0 or index >= _filtered.size():
-		var tip := Label.new()
-		tip.text = "选一条查看详情"
-		tip.add_theme_font_size_override("font_size", 14)
-		tip.add_theme_color_override("font_color", TacticalUI.TEXT_DIM)
-		_detail_box.add_child(tip)
 		return
 
 	var item := _filtered[index]

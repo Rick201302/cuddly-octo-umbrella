@@ -1299,9 +1299,6 @@ func _build_weapon_page() -> void:
 	column.add_child(_weapon_slot_row())
 	var mode_row := HBoxContainer.new()
 	mode_row.add_theme_constant_override("separation", 8)
-	var mode_hint := _small_label("网格摆放：把三个枪位和已携带的投掷物、医疗摆进当前胸挂的格子；拖出网格＝收回不携带。")
-	mode_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mode_row.add_child(mode_hint)
 	var mode_btn := Button.new()
 	mode_btn.set_meta("not_a_choice", true)
 	mode_btn.text = "返回列表" if _weapon_grid_open else "网格摆放"
@@ -1502,7 +1499,7 @@ func _update_grid_labels() -> void:
 			var nm := String(_grid_card_names.get(String(raw), String(raw)))
 			if not parts.has(nm):
 				parts.append(nm)
-		_grid_hint_label.text = "未摆下：%s（拖回网格，或拖出网格收回）" % "、".join(parts)
+		_grid_hint_label.text = "未摆下：%s" % "、".join(parts)
 		_grid_hint_label.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
 	elif _grid_notice != "":
 		_grid_hint_label.text = _grid_notice

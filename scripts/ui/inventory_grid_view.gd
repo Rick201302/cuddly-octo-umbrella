@@ -375,7 +375,7 @@ func _draw_grid() -> void:
 				TacticalUIScript.ACCENT_DIM if bool(zone.get("quick", false)) else TacticalUIScript.TEXT_FAINT)
 	if _tray_shown and font != null:
 		_grid.draw_string(font, Vector2(0.0, float(_rows) * CELL + TRAY_TOP + 14.0),
-			"未摆下（拖回网格，或拖出网格收回不携带）", HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
+			"未摆下", HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
 			Color(0.85, 0.45, 0.35, 1.0))
 	if not _dragging:
 		return

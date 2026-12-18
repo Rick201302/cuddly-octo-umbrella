@@ -30,12 +30,6 @@ func _build() -> void:
 	title.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
 	titles.add_child(title)
 
-	var sub := Label.new()
-	sub.name = "UpgradeHint"
-	sub.text = "点节点花美金解锁购买权；解锁后到军火库「购买」页买断（武器在军需处买），再到军火库装备。"
-	sub.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
-	sub.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
-	titles.add_child(sub)
 	add_child(TacticalUIScript.hline())
 
 	tree_view = UpgradeTreeViewScript.new()
