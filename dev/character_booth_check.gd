@@ -66,5 +66,49 @@ func _ready() -> void:
 	bare.close()
 	_expect(not bare.is_open(), "空人偶也能开关")
 
+
+	# ---- 射击命中断言：展示台现在是可打靶的 StaticBody 碰撞体 ----
+	var shoot_stand: Node3D = CharacterStandScript.new()
+	shoot_stand.name = "ShootStand"
+	add_child(shoot_stand)
+	shoot_stand.setup(CharacterStandScript.default_showcase_cfg())
+	# 碰撞体要等一个物理帧才进物理空间，射线查询前必须等 physics_frame。
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_expect(shoot_stand is StaticBody3D, "展示台是 StaticBody3D")
+	_expect(int(shoot_stand.collision_layer) == 4, "碰撞层=4（敌人层）")
+	_expect(shoot_stand.has_method("take_hit") and shoot_stand.has_method("take_damage_at") \
+		and shoot_stand.has_method("get_loadout"), "受击/护甲接口齐全")
+	var slo = shoot_stand.get_loadout()
+	_expect(slo.covers("chest") and slo.covers("head"), "默认 vest+helmet 覆盖胸/头")
+	_expect(not slo.covers("legs"), "默认不护腿")
+
+	# 真实射线必须打到展示台本体。
+	var space: PhysicsDirectSpaceState3D = shoot_stand.get_world_3d().direct_space_state
+	var from := shoot_stand.global_position + Vector3(0.0, 1.2, 6.0)
+	var to := shoot_stand.global_position + Vector3(0.0, 1.2, 0.0)
+	var ray := PhysicsRayQueryParameters3D.create(from, to, 1 | 4)
+	var rhit: Dictionary = space.intersect_ray(ray)
+	_expect(not rhit.is_empty() and rhit.get("collider") == shoot_stand, "射线命中展示台")
+
+	# 命中即倒、1.6 秒复位；护甲挡下(amount=0)不倒。
+	var hinge: Node3D = shoot_stand.get_node("Hinge")
+	var hits := [0]
+	shoot_stand.hit.connect(func(_head: bool) -> void: hits[0] += 1)
+	shoot_stand.take_hit(0.0, "torso")
+	await get_tree().create_timer(0.2).timeout
+	_expect(absf(hinge.rotation.x) < 0.05 and hits[0] == 0, "挡下不倒不发信号")
+	shoot_stand.take_damage_at(10.0, shoot_stand.global_position + Vector3(0.0, 1.6, 0.0))
+	await get_tree().create_timer(0.3).timeout
+	_expect(absf(hinge.rotation.x) > 1.0 and hits[0] == 1, "头部命中即倒")
+	await get_tree().create_timer(1.9).timeout
+	_expect(absf(hinge.rotation.x) < 0.05, "1.6 秒后复位")
+
+	# _rebuild 不得删碰撞体：换装/切模式后碰撞与受击接口仍在。
+	shoot_stand.apply_cfg(CharacterStandScript.default_showcase_cfg())
+	_expect(shoot_stand.get_node_or_null("Hinge") != null, "换装后铰链仍在")
+	var shapes := shoot_stand.find_children("*", "CollisionShape3D", true, false)
+	_expect(not shapes.is_empty(), "换装后碰撞形状仍在")
+	_expect(shoot_stand.has_method("take_hit"), "换装后受击接口仍在")
 	print("BOOTH: 完成，异常=%d" % _fail)
 	get_tree().quit(0 if _fail == 0 else 1)

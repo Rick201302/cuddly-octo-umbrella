@@ -1,6 +1,7 @@
 extends Node
 
-## 训练场回归：确认训练场地图能建起来、钢靶可被打倒并自动复位。
+## 训练场回归：确认训练场地图能建起来、真人形试炼靶可被打倒并自动复位，
+## 且护甲减伤/部位判定与敌人同源（Loadout 旧字段路径）。
 ## 用法: godot --headless --path . res://dev/training_check.tscn
 ## 退出码 0 表示通过；任何断言失败以 1 退出。
 
@@ -53,6 +54,63 @@ func _ready() -> void:
 	print("RANGE: down=%s up=%s" % [str(down), str(up)])
 	if not (ray_ok and down and up):
 		print("RANGE: FAIL target reset")
+		get_tree().quit(1)
+		return
+
+	# ---- 试炼靶护甲/部位/复位断言（与敌人同源的 Loadout 旧字段路径）----
+	var armor_ok := true
+	var lo = target.get_loadout()
+	# 默认配装：突击背心 + 复合板(1级) + FAST 高切盔。
+	armor_ok = armor_ok and lo.covers("chest") and lo.covers("abdomen") \
+		and lo.covers("back") and lo.covers("head")
+	armor_ok = armor_ok and not lo.covers("legs") and not lo.covers("arms")
+	# 粗部位 torso 走新插板路径：默认 plate_material="ceramic"/plate_level=3，
+	# 挡率 = Items.plate_block("ceramic",3) - m855穿甲0.15，必须 >0 且 <=0.95。
+	var chest_info: Dictionary = lo.level_for("torso")
+	var chance := Loadout.block_chance(chest_info, "ammo_556_m855")
+	var expect_chance := clampf(Items.plate_block("ceramic", 3) - 0.15, 0.0, 1.0)
+	armor_ok = armor_ok and String(chest_info.get("kind", "")) == "plate" \
+		and absf(chance - expect_chance) < 0.001 and chance > 0.0
+	# 未覆盖部位（腿）挡率为 0。
+	armor_ok = armor_ok and Loadout.block_chance(lo.level_for("legs"), "ammo_556_m855") <= 0.0
+	# 头部走头盔路径：FAST block=0.45，减穿甲后仍 >0。
+	var head_chance := Loadout.block_chance(lo.level_for("head"), "ammo_556_m855")
+	armor_ok = armor_ok and head_chance > 0.0
+	print("RANGE: armor covers/chance=%.3f ok=%s" % [chance, str(armor_ok)])
+	if not armor_ok:
+		print("RANGE: FAIL armor pipeline")
+		get_tree().quit(1)
+		return
+
+	# 部位倍率镜像 enemy.gd：head 2.5 / legs 0.65 / arms 0.75 / torso 1.0。
+	# 用 hit 信号是否发出来验证「amount<=0 不倒、>0 即倒」，再等复位。
+	var head_hits := [0]
+	var body_hits := [0]
+	target.hit.connect(func(head: bool) -> void:
+		if head:
+			head_hits[0] += 1
+		else:
+			body_hits[0] += 1)
+	# 护甲挡下（amount=0）不许倒、不发 hit。
+	target.take_hit(0.0, "torso")
+	await get_tree().create_timer(0.2).timeout
+	var block_no_down: bool = absf(hinge.rotation.x) < 0.05 and body_hits[0] == 0
+	# 头部命中：take_damage_at 按高度判头（>=1.47）。
+	target.take_damage_at(10.0, target.global_position + Vector3(0.0, 1.6, 0.0))
+	await get_tree().create_timer(0.3).timeout
+	var head_down: bool = absf(hinge.rotation.x) > 1.0 and head_hits[0] == 1
+	await get_tree().create_timer(1.9).timeout
+	var head_up := absf(hinge.rotation.x) < 0.05
+	# 躯干命中：take_hit 粗部位。
+	target.take_hit(10.0, "torso")
+	await get_tree().create_timer(0.3).timeout
+	var torso_down: bool = absf(hinge.rotation.x) > 1.0 and body_hits[0] == 1
+	await get_tree().create_timer(1.9).timeout
+	var torso_up := absf(hinge.rotation.x) < 0.05
+	print("RANGE: block_no_down=%s head=%s/%s torso=%s/%s" % [
+		str(block_no_down), str(head_down), str(head_up), str(torso_down), str(torso_up)])
+	if not (block_no_down and head_down and head_up and torso_down and torso_up):
+		print("RANGE: FAIL part/reset")
 		get_tree().quit(1)
 		return
 

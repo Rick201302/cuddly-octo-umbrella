@@ -1,6 +1,6 @@
 extends LevelBuilder
 
-## 训练场：一块封闭的平坦射击区，按 25/50/75/100/150 米摆钢靶。
+## 训练场：一块封闭的平坦射击区，按 25/50/75/100/150 米摆真人形试炼靶（穿真实护甲）。
 ## 不生成敌人、不参与经济结算；main 在 GameState.training_range 时用这个 builder。
 ## 靶子挂在敌人层（4），玩家射线 mask 是 1|4，能打到且不会被导航烘焙进去。
 
@@ -28,6 +28,7 @@ const STAND_POS := Vector3(19.0, 0.0, 76.0)
 const STAND_SHOW_DIST := 3.4
 const CharacterStandScript := preload("res://scripts/game/character_stand.gd")
 const PlayerVisualScript := preload("res://scripts/player/player_visual.gd")
+const ItemsScript := preload("res://scripts/game/items.gd")
 
 ## 生涯训练合同（1–4）：同一块靶场按合同号换靶位与撤离点，不再另建围栏。
 ## 玩家站在射击线后 6 米出发，走到线前才开始打，第一张顺带练走位。
@@ -76,7 +77,7 @@ const POPUP_SPOTS := [
 	[Vector3(16.0, 0.0, -50.0), Vector2(0.7, 0.85)],
 ]
 
-const TrainingTargetScript := preload("res://scripts/game/training_target.gd")
+const TrialDummyScript := preload("res://scripts/game/trial_dummy.gd")
 
 ## 与 RuinedCityBuilder 同名：main / BoundaryGuard 按基类字段名读取。
 var play_bounds := Rect2(-RANGE_HALF_W, -RANGE_HALF_D,
@@ -106,6 +107,7 @@ var _timer: Label3D
 var _console_tip: Label3D
 var _stand: Node3D
 var _stand_tip: Label3D
+var _stand_armor_label: Label3D
 var _stand_near := false
 ## 面板打开期间不再抛出请求，也不再让 F 落到挑战台逻辑上。
 var _stand_open := false
@@ -245,7 +247,7 @@ func _add_career_targets() -> void:
 
 
 func _make_target(pos: Vector3, size: Vector2, move: Vector2, popup: bool) -> Node3D:
-	var target := TrainingTargetScript.new()
+	var target := TrialDummyScript.new()
 	target.name = "Target"
 	target.position = pos
 	target.add_to_group("training_targets")
@@ -381,6 +383,9 @@ func _add_character_booth() -> void:
 	# 朝向射击线后方：玩家从 z=78 走过来看到的是正面。
 	_stand.rotation.y = PI
 	_stand.setup(CharacterStandScript.default_showcase_cfg())
+	# 展示台也能打：命中计入练习精度（不进生涯合同与每日任务），倒下 1.6 秒自动立回。
+	if not _stand.hit.is_connected(_on_stand_hit):
+		_stand.hit.connect(_on_stand_hit)
 	_stand_tip = Label3D.new()
 	_stand_tip.font_size = 40
 	_stand_tip.pixel_size = 0.0055
@@ -388,10 +393,47 @@ func _add_character_booth() -> void:
 	_stand_tip.outline_size = 12
 	_stand_tip.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 	_stand_tip.position = STAND_POS + Vector3(0.0, 2.06, 0.0)
-	_stand_tip.text = "[F] 人物展示台"
+	_stand_tip.text = "[F] 人物展示台 · 可直接射击试甲"
 	_stand_tip.visible = false
 	add_child(_stand_tip)
+	# 护甲等级牌：写明当前插板/头盔档位，面板换装后由 main 调 refresh_stand_armor_label。
+	_stand_armor_label = Label3D.new()
+	_stand_armor_label.font_size = 34
+	_stand_armor_label.pixel_size = 0.005
+	_stand_armor_label.modulate = Color(0.80, 0.86, 0.78)
+	_stand_armor_label.outline_size = 10
+	_stand_armor_label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	_stand_armor_label.position = STAND_POS + Vector3(0.0, 2.34, 0.0)
+	add_child(_stand_armor_label)
+	refresh_stand_armor_label()
 
+
+## 展示台命中：只计练习精度，不发 career_target_hit、不记每日任务。
+func _on_stand_hit(_head: bool) -> void:
+	_hits += 1
+	_mag_hits += 1
+	_shot_hit = true
+	_update_score()
+
+
+## main 用：面板换装后刷新护甲等级牌。
+func refresh_stand_armor_label() -> void:
+	if _stand_armor_label == null or _stand == null:
+		return
+	var cfg: Dictionary = _stand.current_cfg()
+	var armor_level := int(cfg.get("armor_level", 0))
+	var helmet_level := int(cfg.get("helmet_level", 0))
+	var plate_id := ItemsScript.plate_from_legacy_level(armor_level)
+	var plate_name := String(ItemsScript.plate(plate_id).get("name", "无插板"))
+	var helmet_parts: Array = cfg.get("helmet_parts", [])
+	var helmet_name := "无盔"
+	if helmet_level > 0 and not helmet_parts.is_empty():
+		for h: Dictionary in ItemsScript.HELMETS:
+			if (h.get("parts", []) as Array) == helmet_parts:
+				helmet_name = String(h.get("name", "头盔"))
+				break
+	_stand_armor_label.text = "护甲 %d 级（%s） · 头盔 %d 级（%s）" % [
+		armor_level, plate_name, helmet_level, helmet_name]
 
 ## main 用：人偶实例，用来 setup 面板和重绑。
 func character_stand() -> Node3D:
@@ -404,6 +446,8 @@ func set_stand_open(on: bool) -> void:
 	_stand_near = false
 	if _stand_tip != null:
 		_stand_tip.visible = false
+	# 面板换装可能改了护甲档位：关闭时刷新等级牌，保证射击前看到的是当前配置。
+	refresh_stand_armor_label()
 
 
 func _update_stand_prompt() -> void:
