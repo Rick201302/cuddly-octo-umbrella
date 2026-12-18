@@ -22,8 +22,8 @@ func _shot_lobby() -> void:
 	lobby._show_page(lobby.PAGE_SOLO)
 	await get_tree().create_timer(0.25).timeout
 	await _capture("res://dev/campaign_solo.png")
-	var card := lobby.find_child("ModeCard_campaign", true, false) as Button
-	print("CAMPAIGNSHOT: 战役槽位=%s disabled=%s" % [
+	var card := lobby.find_child("ModeCard_dlc_action", true, false) as Button
+	print("CAMPAIGNSHOT: DLC行动模式槽位=%s disabled=%s" % [
 		str(card != null), str(card.disabled if card != null else true)])
 	if card != null:
 		card.pressed.emit()
@@ -32,20 +32,15 @@ func _shot_lobby() -> void:
 	await get_tree().create_timer(0.35).timeout
 	await _capture("res://dev/campaign_lobby.png")
 
-	# 每日任务现在和战役同排，一级菜单不再单列。
+	# 每日任务卡已撤：玩法只留终端 GIG 入口，这里取证大厅确实没有每日入口。
 	lobby._show_page(lobby.PAGE_SOLO)
 	await get_tree().process_frame
 	print("CAMPAIGNSHOT: 一级菜单每日任务=%s" % str(
 		lobby.find_child("Entry_daily", true, false) != null))
 	var daily_card := lobby.find_child("ModeCard_daily", true, false) as Button
-	print("CAMPAIGNSHOT: 每日任务槽位=%s disabled=%s" % [
-		str(daily_card != null), str(daily_card.disabled if daily_card != null else true)])
-	if daily_card != null:
-		daily_card.pressed.emit()
-		await get_tree().process_frame
-		print("CAMPAIGNSHOT: 每日任务页=%s" % String(lobby._current_page))
+	print("CAMPAIGNSHOT: 每日任务卡存在=%s（应为 False）" % str(daily_card != null))
 	await get_tree().create_timer(0.25).timeout
-	await _capture("res://dev/daily_lobby.png")
+	await _capture("res://dev/solo_no_daily.png")
 	lobby.queue_free()
 	await get_tree().process_frame
 

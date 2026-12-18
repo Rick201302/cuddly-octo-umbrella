@@ -86,9 +86,9 @@ const PAGE_MODS := "mods"
 ## 对局规则页：空投数量/价值、禁用增援开关。只在开局前能改。
 const PAGE_MATCH := "match"
 const PAGE_ROOM := "room"
-const PAGE_DAILY := "daily"
+## DLC 行动模式：按 DLC 包分组的战役列表（原战役页的替代入口）。
+const PAGE_DLC_ACTION := "dlc_action"
 const PAGE_TREE := "tree"
-const PAGE_CAMPAIGN := "campaign"
 const PAGE_CAREER := "career"
 const PAGE_SAVES := "saves"
 
@@ -317,7 +317,7 @@ func _build_menu_column() -> VBoxContainer:
 	column.add_child(_page_holder)
 
 	_add_page(PAGE_HOME, _build_home_page())
-	_add_page(PAGE_CAMPAIGN, _build_campaign_page())
+	_add_page(PAGE_DLC_ACTION, _build_dlc_action_page())
 	_add_page(PAGE_STORY, _build_story_page())
 	_add_page(PAGE_SOLO, _build_solo_page())
 	_add_page(PAGE_MULTI, _build_multi_page())
@@ -325,7 +325,6 @@ func _build_menu_column() -> VBoxContainer:
 	_add_page(PAGE_KEYS, _build_keys_page())
 	_add_page(PAGE_MATCH, _build_match_page())
 	_add_page(PAGE_ROOM, _build_room_page())
-	_add_page(PAGE_DAILY, _build_daily_page())
 	_add_page(PAGE_CAREER, _build_career_page())
 	_add_page(PAGE_SAVES, _build_saves_page())
 	# 升级树不塞进左栏：它要整屏宽度，单独盖在大厅最上层。
@@ -386,9 +385,10 @@ func _show_page(page_id: String) -> void:
 		Preloader.warm_lighting()
 	if not _pages.has(page_id):
 		return
-	# 升级树记下来源页：从生涯页进就退回生涯页，从每日任务进就退回每日任务。
+	# 升级树记下来源页：从生涯页进就退回生涯页；其余来源一律兜底回生涯页。
+	# 每日任务页已撤（玩法归终端 GIG），不能再把返回目标指向不可达页面。
 	if page_id == PAGE_TREE and _current_page != PAGE_TREE:
-		var origin := PAGE_CAREER if _current_page == PAGE_CAREER else PAGE_DAILY
+		var origin := PAGE_CAREER
 		(_pages[PAGE_TREE] as Control).set_meta("back_to", origin)
 	_current_page = page_id
 	for key in _pages:
@@ -396,8 +396,8 @@ func _show_page(page_id: String) -> void:
 	# 技能点在做任务时会变，进升级树时按实时值重刷一次状态。
 	if page_id == PAGE_TREE:
 		_refresh_tree_graph()
-	if page_id == PAGE_DAILY:
-		_refresh_daily_header()
+	if page_id == PAGE_CAREER:
+		_refresh_career_header()
 	# 部署页一显示就要有队伍内容，不能等到下一次计时器跳。
 	if page_id == PAGE_ROOM:
 		_refresh_room()
@@ -627,7 +627,8 @@ func _build_solo_page() -> VBoxContainer:
 	return shell
 
 
-## 单人页「行动模式」：自由清剿、战役、每日任务、训练场、单人死斗都是入口卡。
+## 单人页「行动模式」：自由清剿、DLC 行动模式、训练场、单人死斗都是入口卡。
+## 每日任务玩法只保留终端 GIG 入口，大厅不再摆每日卡。
 func _build_action_modes() -> VBoxContainer:
 	var group := VBoxContainer.new()
 	group.add_theme_constant_override("separation", 10)
@@ -637,9 +638,7 @@ func _build_action_modes() -> VBoxContainer:
 	row.add_theme_constant_override("separation", 10)
 	group.add_child(row)
 	row.add_child(_make_mode_card("clear", "自由清剿", "", _on_single))
-	row.add_child(_make_mode_card("campaign", "战役", PAGE_CAMPAIGN))
-	# 每日任务入口恢复：升级树挂在该页内，主菜单从这里进任务与升级。
-	row.add_child(_make_mode_card("daily", "每日任务", PAGE_DAILY))
+	row.add_child(_make_mode_card("dlc_action", "DLC 行动模式", PAGE_DLC_ACTION))
 	row.add_child(_make_mode_card("training", "训练场", "", _on_training))
 	row.add_child(_make_mode_card("deathmatch", "单人死斗", "", _on_solo_deathmatch))
 	return group
@@ -662,6 +661,18 @@ func _build_career_page() -> VBoxContainer:
 	var parts := _build_page_shell(PAGE_CAREER, "生涯", "", PAGE_SOLO)
 	var shell: VBoxContainer = parts[0]
 	var content: VBoxContainer = parts[1]
+
+	# 进度头部：等级 / 经验 / 美金。原先挂在每日任务页，每日入口撤掉后迁来生涯页。
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 18)
+	content.add_child(head)
+	_career_level_label = _stat_label("等级 %d" % int(GameState.profile.level))
+	head.add_child(_career_level_label)
+	_career_xp_label = _stat_label("经验 %d / %d" % [
+		int(GameState.profile.xp), int(GameState.profile.xp_to_next())])
+	head.add_child(_career_xp_label)
+	_career_credits_label = _stat_label("$%d" % int(GameState.credits))
+	head.add_child(_career_credits_label)
 
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 8)
@@ -725,6 +736,17 @@ func _set_career_tab(tab_id: String) -> void:
 
 
 ## 合同板：灰隼的下一张活。左侧是这一单，下面是进度与账目。
+## 生涯页头部的等级 / 经验 / 美金按实时存档刷新（升级扣费后返回这一页不会停在旧数字）。
+func _refresh_career_header() -> void:
+	if _career_level_label != null:
+		_career_level_label.text = "等级 %d" % int(GameState.profile.level)
+	if _career_xp_label != null:
+		_career_xp_label.text = "经验 %d / %d" % [
+			int(GameState.profile.xp), int(GameState.profile.xp_to_next())]
+	if _career_credits_label != null:
+		_career_credits_label.text = "$%d" % int(GameState.credits)
+
+
 ## 接单会把地图/时段写进 GameState 并跳主场景，真正扣钱在部署完成那一刻。
 func _fill_career_contract() -> void:
 	var state: Object = GameState.career
@@ -1097,9 +1119,10 @@ func _career_row(title_text: String, value_text: String) -> HBoxContainer:
 	return row
 
 
-## 战役页：4 章顺序解锁，已通关可重玩（重玩无奖励）。
-func _build_campaign_page() -> VBoxContainer:
-	var parts := _build_page_shell(PAGE_CAMPAIGN, "战役", "", PAGE_SOLO)
+## DLC 行动模式页：按 DLC 包分组的战役列表，章节卡与剧情页共用一套构造器。
+## 原版四章在 dlc/core_campaign 数据包里；返回目标是单人页（从行动模式卡进来）。
+func _build_dlc_action_page() -> VBoxContainer:
+	var parts := _build_page_shell(PAGE_DLC_ACTION, "DLC 行动模式", "", PAGE_SOLO)
 	var shell: VBoxContainer = parts[0]
 	var content: VBoxContainer = parts[1]
 
@@ -1116,13 +1139,34 @@ func _build_campaign_page() -> VBoxContainer:
 		cursor += 1
 	content.add_child(_section("进度", "%d / %d" % [done, total]))
 
-	var index := 0
-	while true:
-		var ch: Dictionary = GameState.campaign.chapter_at(index)
-		if ch.is_empty():
-			break
-		content.add_child(_make_campaign_card(ch))
-		index += 1
+	# 与剧情页同一套包循环：只列启用的包，按包分组摆章节卡。
+	var shown := 0
+	for pack: Dictionary in DlcManagerScript.all_packs():
+		if not bool(pack.get("enabled", false)):
+			continue
+		var chapters: Array = pack.get("chapters", [])
+		if chapters.is_empty():
+			continue
+		shown += 1
+		var version := String(pack.get("version", ""))
+		content.add_child(_section(String(pack.get("name", pack.get("id", ""))), version))
+		var desc := String(pack.get("description", ""))
+		if desc != "":
+			var note := Label.new()
+			note.text = desc
+			note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			note.add_theme_font_size_override("font_size", 13)
+			note.add_theme_color_override("font_color", COLOR_TEXT_DESC)
+			content.add_child(note)
+		for raw: Variant in chapters:
+			if raw is Dictionary:
+				content.add_child(_make_campaign_card(raw as Dictionary))
+	if shown == 0:
+		var empty := Label.new()
+		empty.text = "没有已启用的剧情 DLC"
+		empty.add_theme_font_size_override("font_size", 14)
+		empty.add_theme_color_override("font_color", COLOR_TEXT_OFF)
+		content.add_child(empty)
 	return shell
 
 
@@ -1900,47 +1944,6 @@ func _slider_setting(label_text: String, min_value: float, max_value: float,
 	return row
 
 
-func _build_daily_page() -> VBoxContainer:
-	var parts := _build_page_shell(PAGE_DAILY, "每日任务", "", PAGE_SOLO)
-	var content: VBoxContainer = parts[1]
-
-	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 18)
-	content.add_child(head)
-	_daily_level_label = _stat_label("等级 %d" % int(GameState.profile.level))
-	head.add_child(_daily_level_label)
-	_daily_xp_label = _stat_label("经验 %d / %d" % [
-		int(GameState.profile.xp), int(GameState.profile.xp_to_next())])
-	head.add_child(_daily_xp_label)
-	# 货币统一成美金：信用点旧名不再出现在界面上。
-	_daily_credits_label = _stat_label("$%d" % int(GameState.credits))
-	head.add_child(_daily_credits_label)
-
-	var tree_btn := _make_button("升级树")
-	tree_btn.name = "UpgradeTreeButton"
-	tree_btn.custom_minimum_size = Vector2(0, 48)
-	_style_primary(tree_btn)
-	tree_btn.pressed.connect(_show_page.bind(PAGE_TREE))
-	content.add_child(tree_btn)
-
-	content.add_child(_section("今日"))
-	for task: Dictionary in GameState.daily.tasks:
-		content.add_child(_task_row(task))
-
-	return parts[0]
-
-
-## 每日任务页头部的等级 / 经验 / 美金按实时存档刷新（升级扣费后返回这一页不会停在旧数字）。
-func _refresh_daily_header() -> void:
-	if _daily_level_label != null:
-		_daily_level_label.text = "等级 %d" % int(GameState.profile.level)
-	if _daily_xp_label != null:
-		_daily_xp_label.text = "经验 %d / %d" % [
-			int(GameState.profile.xp), int(GameState.profile.xp_to_next())]
-	if _daily_credits_label != null:
-		_daily_credits_label.text = "$%d" % int(GameState.credits)
-
-
 func _stat_label(text: String) -> Label:
 	var label := Label.new()
 	label.text = text
@@ -1949,100 +1952,22 @@ func _stat_label(text: String) -> Label:
 	return label
 
 
-## 一条任务：名字 + 进度条 + 奖励。完成的整行转亮，扫一眼就知道哪条结了。
-func _task_row(task: Dictionary) -> Control:
-	var done := bool(task["done"])
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	row.mouse_filter = Control.MOUSE_FILTER_STOP
+# ---------------------------------------------------------------- 升级树（共享视图）
 
-	var title := Label.new()
-	title.text = String(task["name"])
-	title.custom_minimum_size = Vector2(150, 0)
-	title.add_theme_font_size_override("font_size", 15)
-	title.add_theme_color_override("font_color", COLOR_TEXT if done else COLOR_TEXT_SUB)
-	row.add_child(title)
+## 树本体在 scripts/ui/upgrade_tree_view.gd：大厅整屏页与 RAVEN 终端「升级树」App 共用。
+## 这里只留整屏外壳；_tree_canvas/_tree_points/_tree_nodes/_tree_links 是指向视图内部
+## 同一对象的别名，旧自检（dev/tree_graph_check.gd）照旧可读。
+const UpgradeTreeViewScript := preload("res://scripts/ui/upgrade_tree_view.gd")
 
-	var bar := ProgressBar.new()
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar.max_value = float(task["target"])
-	bar.value = float(task["progress"])
-	bar.show_percentage = false
-	bar.custom_minimum_size = Vector2(0, 6)
-	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	bar.add_theme_stylebox_override("background", _make_style(COLOR_SURFACE_HI, COLOR_BORDER, 0, 1))
-	bar.add_theme_stylebox_override("fill", _make_style(COLOR_ACCENT, COLOR_ACCENT, 0, 0))
-	row.add_child(bar)
-
-	var count := Label.new()
-	count.text = "%d/%d %s" % [int(task["progress"]), int(task["target"]), String(task["unit"])]
-	count.custom_minimum_size = Vector2(112, 0)
-	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	count.add_theme_font_size_override("font_size", 13)
-	count.add_theme_color_override("font_color", COLOR_TEXT if done else COLOR_TEXT_SUB)
-	row.add_child(count)
-
-	var reward := Label.new()
-	var text := "$%d · %d 经验" % [
-		int(GameState.daily.reward_credits(task)), int(GameState.daily.reward_xp(task))]
-	var mod := String(task["modifier_name"])
-	if mod != "":
-		text = mod + "  " + text
-	reward.text = text
-	reward.custom_minimum_size = Vector2(180, 0)
-	reward.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	reward.add_theme_font_size_override("font_size", 13)
-	reward.add_theme_color_override("font_color", COLOR_TEXT if done else COLOR_TEXT_DESC)
-	row.add_child(reward)
-	return row
-
-
-# ---------------------------------------------------------------- 升级树（思维导图）
-
-## 思维导图布局：根在左、前置链往右长，每条支线各占一条横向带。
-## 位置全部按 needs 现算，不写死坐标——以后加节点、改前置，图自己会重新排。
-const TREE_ROOT_W := 172.0
-const TREE_ROOT_H := 104.0
-const TREE_ROOT_X := 8.0
-const TREE_CAT_X := 200.0
-const TREE_CAT_W := 112.0
-const TREE_CAT_H := 34.0
-const TREE_ITEM_X := 328.0
-const TREE_NODE_W := 158.0
-const TREE_NODE_H := 42.0
-const TREE_COL_STEP := 180.0
-const TREE_ROW_STEP := 56.0
-const TREE_BAND_GAP := 24.0
-
-## 支线顺序与显示名。kind 对应 Progression.NODES 里的 kind。
-const TREE_BRANCHES := [
-	["weapon", "武器"],
-	["attachment", "瞄具与配件"],
-	["consumable", "医疗与消耗品"],
-	["carrier", "护甲载体"],
-	["plate", "插板"],
-	["helmet", "头盔"],
-	["mask", "面罩"],
-	["headset", "战术耳机"],
-	["rig", "胸挂"],
-	["device", "夜视与光学设备"],
-	["support", "支援标记弹"],
-	["equipment", "手持道具"],
-	["deployable", "部署物"],
-]
-
+var _tree_view: VBoxContainer = null
 var _tree_canvas: Control = null
-var _daily_level_label: Label = null
-var _daily_xp_label: Label = null
-var _daily_credits_label: Label = null
+## 生涯页头部三标签（等级 / 经验 / 美金），从原每日任务页迁来。
+var _career_level_label: Label = null
+var _career_xp_label: Label = null
+var _career_credits_label: Label = null
 var _tree_points: Label = null
-var _tree_root_points: Label = null
 var _tree_nodes: Dictionary = {}
 var _tree_links: Array = []
-var _tree_width := 0.0
-## 每条支线的分类标签中心 y：用来画主干母线（根 → 母线 → 各条支线）。
-var _tree_branch_centers: Array = []
 
 
 ## 升级树自己占满整屏：思维导图横向要长，挤在左栏里只能左右拖着看。
@@ -2063,342 +1988,40 @@ func _build_tree_page() -> Control:
 	margin.add_theme_constant_override("margin_top", 32)
 	margin.add_theme_constant_override("margin_bottom", 32)
 	page.add_child(margin)
-	var parts := _build_page_shell(PAGE_TREE, "升级树", "", PAGE_DAILY)
+	var parts := _build_page_shell(PAGE_TREE, "升级树", "", PAGE_CAREER)
 	# 返回目标记在外层整屏页上（_go_back 读的是 _pages[PAGE_TREE] 的元数据）。
-	page.set_meta("back_to", PAGE_DAILY)
+	page.set_meta("back_to", PAGE_CAREER)
 	margin.add_child(parts[0])
 	var content: VBoxContainer = parts[1]
 
-	# 顶栏只放技能点与等级。
-	var bar := HBoxContainer.new()
-	bar.add_theme_constant_override("separation", 18)
-	content.add_child(bar)
-	_tree_points = Label.new()
-	_tree_points.name = "TreePoints"
-	_tree_points.add_theme_font_size_override("font_size", 14)
-	_tree_points.add_theme_color_override("font_color", COLOR_TEXT)
-	bar.add_child(_tree_points)
-
-	var scroll := ScrollContainer.new()
-	scroll.name = "TreeScroll"
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	content.add_child(scroll)
-
-	var canvas := Control.new()
-	canvas.name = "TreeCanvas"
-	canvas.custom_minimum_size = Vector2(1200.0, 900.0)
-	canvas.draw.connect(_draw_tree_links.bind(canvas))
-	scroll.add_child(canvas)
-	_tree_canvas = canvas
-
-	_build_tree_graph()
-	_refresh_tree_graph()
+	# 树本体交给共享视图；先 ensure_built 再取别名，保证自检随时可读。
+	var view := UpgradeTreeViewScript.new()
+	view.name = "UpgradeTreeView"
+	view.ensure_built()
+	view.node_unlocked.connect(_on_tree_node_unlocked)
+	content.add_child(view)
+	_tree_view = view
+	_tree_canvas = view._tree_canvas
+	_tree_points = view._tree_points
+	_tree_nodes = view._tree_nodes
+	_tree_links = view._tree_links
 	return page
 
 
-## 一次性把根、每条支线、所有节点摆好，并把连线端点记下来。
-func _build_tree_graph() -> void:
-	_tree_nodes.clear()
-	_tree_links.clear()
-	_tree_branch_centers.clear()
-	_tree_width = 0.0
-	for child in _tree_canvas.get_children():
-		child.free()
-
-	var y := 18.0
-	for branch in TREE_BRANCHES:
-		y = _build_tree_branch(String(branch[0]), String(branch[1]), y)
-	var total_h := maxf(y + 18.0, 420.0)
-
-	# 根节点竖向居中在整张图的左缘。
-	var root_y := total_h * 0.5 - TREE_ROOT_H * 0.5
-	_build_tree_root(Vector2(TREE_ROOT_X, root_y))
-	_build_tree_spine(root_y + TREE_ROOT_H * 0.5)
-
-	_tree_canvas.custom_minimum_size = Vector2(maxf(_tree_width + 40.0, 980.0), total_h)
-
-
-## 主干母线：根 → 一条竖线 → 各条支线的分类标签。
-## 每条支线各自画一条从根出发的曲线会叠成一团，母线只有一条竖线，读起来是一棵树。
-func _build_tree_spine(root_cy: float) -> void:
-	if _tree_branch_centers.is_empty():
-		return
-	var min_y := root_cy
-	var max_y := root_cy
-	for cy in _tree_branch_centers:
-		min_y = minf(min_y, float(cy))
-		max_y = maxf(max_y, float(cy))
-	var bus_x := TREE_CAT_X - 28.0
-	_tree_links.append({
-		"from": Vector2(TREE_ROOT_X + TREE_ROOT_W, root_cy),
-		"to": Vector2(bus_x, root_cy),
-		"child": "",
-	})
-	_tree_links.append({
-		"from": Vector2(bus_x, min_y),
-		"to": Vector2(bus_x, max_y),
-		"child": "",
-	})
-	for cy in _tree_branch_centers:
-		_tree_links.append({
-			"from": Vector2(bus_x, float(cy)),
-			"to": Vector2(TREE_CAT_X, float(cy)),
-			"child": "",
-		})
-
-
-## 摆一条支线：按 chain_depth 分列（层数 = 列），同列的节点往下排。
-## 返回这条支线下方可用的 y，下一条支线接着往下走。
-func _build_tree_branch(kind: String, title_text: String, top: float) -> float:
-	var by_depth: Dictionary = {}
-	var order: Dictionary = {}
-	var index := 0
-	for n: Dictionary in GameState.profile.NODES:
-		if String(n.get("kind", "")) != kind:
-			continue
-		var d: int = int(GameState.profile.chain_depth(String(n["id"])))
-		if not by_depth.has(d):
-			by_depth[d] = []
-		(by_depth[d] as Array).append(n)
-		order[String(n["id"])] = index
-		index += 1
-
-	# 行号：同一列里按"父节点落在第几行"排，父在上子也在上。
-	# 这样每个分支基本是一条横线，不会两条链的连线来回交叉。
-	var row_of: Dictionary = {}
-	var depth_keys: Array = by_depth.keys()
-	depth_keys.sort()
-	for d in depth_keys:
-		var items: Array = by_depth[d]
-		items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-			var ra := int(row_of.get(String(a.get("needs", "")), -1))
-			var rb := int(row_of.get(String(b.get("needs", "")), -1))
-			if ra != rb:
-				return ra < rb
-			return int(order[String(a["id"])]) < int(order[String(b["id"])]))
-		for i in items.size():
-			row_of[String((items[i] as Dictionary)["id"])] = i
-
-	var max_rows := 1
-	for d in depth_keys:
-		max_rows = maxi(max_rows, (by_depth[d] as Array).size())
-	var band_h := maxf(float(max_rows) * TREE_ROW_STEP, TREE_CAT_H + 12.0)
-	var cat_y := top + band_h * 0.5 - TREE_CAT_H * 0.5
-
-	var cat := _make_tree_category("cat_" + kind, title_text)
-	cat.position = Vector2(TREE_CAT_X, cat_y)
-	cat.size = Vector2(TREE_CAT_W, TREE_CAT_H)
-	_tree_canvas.add_child(cat)
-	_tree_nodes["cat_" + kind] = cat
-	_tree_branch_centers.append(cat_y + TREE_CAT_H * 0.5)
-
-	for d in depth_keys:
-		var items: Array = by_depth[d]
-		for n: Dictionary in items:
-			var node_id := String(n["id"])
-			var btn := _make_tree_node(n)
-			var x: float = TREE_ITEM_X + float(d) * TREE_COL_STEP
-			var py: float = top + float(row_of[node_id]) * TREE_ROW_STEP
-			btn.position = Vector2(x, py)
-			btn.size = Vector2(TREE_NODE_W, TREE_NODE_H)
-			_tree_canvas.add_child(btn)
-			_tree_nodes[node_id] = btn
-			_tree_width = maxf(_tree_width, x + TREE_NODE_W)
-
-			# 连线：有前置就连前置，没前置就连到本支线的分类节点。
-			var need := String(n.get("needs", ""))
-			var from_pos := Vector2(TREE_CAT_X + TREE_CAT_W, cat_y + TREE_CAT_H * 0.5)
-			if need != "" and _tree_nodes.has(need):
-				var parent: Control = _tree_nodes[need]
-				from_pos = Vector2(parent.position.x + parent.size.x,
-						parent.position.y + parent.size.y * 0.5)
-			_tree_links.append({
-				"from": from_pos,
-				"to": Vector2(x, py + TREE_NODE_H * 0.5),
-				"child": node_id,
-			})
-	return top + band_h + TREE_BAND_GAP
-
-
-func _build_tree_root(pos: Vector2) -> void:
-	var panel := PanelContainer.new()
-	panel.name = "TreeRoot"
-	panel.position = pos
-	panel.size = Vector2(TREE_ROOT_W, TREE_ROOT_H)
-	panel.custom_minimum_size = Vector2(TREE_ROOT_W, TREE_ROOT_H)
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_theme_stylebox_override("panel", _make_style(COLOR_SURFACE_CARD, COLOR_BORDER, 0, 1))
-	_tree_canvas.add_child(panel)
-
-	var pad := MarginContainer.new()
-	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pad.add_theme_constant_override("margin_left", 16)
-	pad.add_theme_constant_override("margin_right", 14)
-	pad.add_theme_constant_override("margin_top", 12)
-	pad.add_theme_constant_override("margin_bottom", 12)
-	panel.add_child(pad)
-
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 6)
-	pad.add_child(box)
-
-	var title := Label.new()
-	title.text = "升级树"
-	title.add_theme_font_size_override("font_size", 18)
-	title.add_theme_color_override("font_color", COLOR_TEXT)
-	box.add_child(title)
-
-	_tree_root_points = Label.new()
-	_tree_root_points.add_theme_font_size_override("font_size", 13)
-	_tree_root_points.add_theme_color_override("font_color", COLOR_TEXT_SUB)
-	_tree_root_points.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(_tree_root_points)
-
-
-func _make_tree_category(cat_name: String, title_text: String) -> Control:
-	var box := HBoxContainer.new()
-	box.name = cat_name
-	box.add_theme_constant_override("separation", 8)
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var bar := ColorRect.new()
-	bar.color = COLOR_RULE
-	bar.custom_minimum_size = Vector2(2, 0)
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(bar)
-	var label := Label.new()
-	label.text = title_text
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.add_theme_font_size_override("font_size", 14)
-	label.add_theme_color_override("font_color", COLOR_TEXT_SUB)
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(label)
-	return box
-
-
-func _make_tree_node(n: Dictionary) -> Button:
-	var btn := Button.new()
-	btn.name = "Node_" + String(n["id"])
-	btn.focus_mode = Control.FOCUS_NONE
-	btn.clip_text = true
-	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	btn.add_theme_font_size_override("font_size", 13)
-	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.set_meta("node_id", String(n["id"]))
-	btn.pressed.connect(_on_unlock_node.bind(btn, n))
-	return btn
-
-
-## 节点样式：思维导图里的节点比列表按钮窄，左右内边距收到 8px。
-func _tree_node_style(bg: Color, border: Color, border_width: int = 1) -> StyleBoxFlat:
-	var style := _make_style(bg, border, 0, border_width)
-	style.content_margin_left = 8
-	style.content_margin_right = 8
-	style.content_margin_top = 4
-	style.content_margin_bottom = 4
-	return style
-
-
-## 刷新所有节点的文案与三种状态（已解锁 / 可点 / 前置未满足），并重画连线。
+## 旧自检入口：刷新整张图（状态/价格/连线颜色）。
 func _refresh_tree_graph() -> void:
-	var profile = GameState.profile
-	var summary := "$%d · 等级 %d / %d" % [
-		int(GameState.credits), int(profile.level), int(profile.MAX_LEVEL)]
-	if _tree_points != null:
-		_tree_points.text = summary
-	if _tree_root_points != null:
-		_tree_root_points.text = summary
-
-	for id in _tree_nodes:
-		var key := String(id)
-		if key.begins_with("cat_"):
-			continue
-		var btn: Button = _tree_nodes[key]
-		var n: Dictionary = profile.node_def(key)
-		if n.is_empty():
-			continue
-		var node_name := String(n.get("name", key))
-		# 代价按美金显示：树里已经没有技能点这一层货币了。
-		var cost := profile.node_price(key)
-		var gate := ""
-		if int(n.get("level", 1)) > 1:
-			gate = "Lv%d" % int(n.get("level", 1))
-		elif String(n.get("quest", "")) != "":
-			gate = "任务"
-		if profile.has(key):
-			btn.text = "✓ " + node_name
-			btn.disabled = true
-			var done := _tree_node_style(COLOR_SELECTED, COLOR_ACCENT)
-			for state in ["normal", "hover", "pressed", "disabled"]:
-				btn.add_theme_stylebox_override(state, done)
-			_set_font_colors(btn, COLOR_TEXT_DARK, COLOR_TEXT_DARK)
-			btn.add_theme_color_override("font_disabled_color", COLOR_TEXT_DARK)
-			continue
-
-		var text := "%s · $%d" % [node_name, cost]
-		if gate != "":
-			text += " " + gate
-		btn.text = text
-		if profile.can_unlock(key):
-			btn.disabled = false
-			_bind_hover(btn, _tree_node_style(COLOR_SURFACE_CARD, COLOR_BORDER))
-			_set_font_colors(btn, COLOR_TEXT, COLOR_TEXT)
-		else:
-			btn.disabled = true
-			var locked := _tree_node_style(COLOR_SURFACE_HI, COLOR_LINE)
-			for state in ["normal", "hover", "pressed", "disabled"]:
-				btn.add_theme_stylebox_override(state, locked)
-			_set_font_colors(btn, COLOR_TEXT_OFF, COLOR_TEXT_OFF)
-			btn.add_theme_color_override("font_disabled_color", COLOR_TEXT_OFF)
-
-	_tree_canvas.queue_redraw()
+	if _tree_view != null:
+		_tree_view.refresh()
 
 
-## 连线画在 canvas 的 draw 信号里：三次贝塞尔，颜色跟着子节点状态走。
-func _draw_tree_links(canvas: Control) -> void:
-	var profile = GameState.profile
-	for link: Dictionary in _tree_links:
-		var from: Vector2 = link["from"]
-		var to: Vector2 = link["to"]
-		var child := String(link.get("child", ""))
-		var color := COLOR_LINE
-		if child == "":
-			# 根 → 支线的主干：比节点连线更实，一眼能顺着读完所有支线。
-			color = COLOR_TEXT_SUB
-		elif profile.has(child):
-			color = COLOR_ACCENT
-		elif profile.can_unlock(child):
-			color = COLOR_TEXT_SUB
-		var width := 2.5 if child == "" else 2.0
-		# 母线的竖段和横向短接头走直线，套贝塞尔会鼓成一个圈。
-		if absf(to.x - from.x) < 0.5 or absf(to.y - from.y) < 0.5:
-			canvas.draw_line(from, to, color, width, true)
-		else:
-			var dx := clampf((to.x - from.x) * 0.55, 10.0, 64.0)
-			var points := PackedVector2Array()
-			for i in 17:
-				var t := float(i) / 16.0
-				points.append(_curve_point(from, from + Vector2(dx, 0.0),
-						to - Vector2(dx, 0.0), to, t))
-			canvas.draw_polyline(points, color, width, true)
-		canvas.draw_circle(to, 3.0 if child == "" else 2.5, color)
-
-
-func _curve_point(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:
-	var u := 1.0 - t
-	return p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t)
-
-
+## 旧自检入口：程序化购买一个节点；成功后刷新生涯头部余额。
 func _on_unlock_node(_btn: Button, node: Dictionary) -> void:
-	if not GameState.profile.unlock(String(node["id"])):
-		return
-	# 解锁会扣美金、也会让后继节点变成可点，整张图重刷一遍最省事；
-	# 每日任务页头部的等级/经验/美金同步刷新，返回时看到的是实时余额。
-	_refresh_tree_graph()
-	_refresh_daily_header()
+	if _tree_view != null and _tree_view.unlock_node(String(node["id"])):
+		_refresh_career_header()
+
+
+func _on_tree_node_unlocked(_node_id: String) -> void:
+	_refresh_career_header()
 
 func _build_keys_page() -> VBoxContainer:
 	var parts := _build_page_shell(PAGE_KEYS, "按键映射", "", PAGE_SETTINGS)

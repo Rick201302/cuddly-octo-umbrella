@@ -12,6 +12,7 @@ const ArchiveAppScript := preload("res://scripts/ui/terminal/apps/archive_app.gd
 # 已停用：战利品改为撤离后自动出售，不再提供寄卖软件。代码保留，以后要用直接加回 APPS。
 const PawnAppScript := preload("res://scripts/ui/terminal/apps/pawn_app.gd")
 const GigAppScript := preload("res://scripts/ui/terminal/apps/gig_app.gd")
+const UpgradeAppScript := preload("res://scripts/ui/terminal/apps/upgrade_app.gd")
 const ArmoryAppScript := preload("res://scripts/ui/terminal/apps/armory_app.gd")
 const InsuranceAppScript := preload("res://scripts/ui/terminal/apps/insurance_app.gd")
 
@@ -19,9 +20,11 @@ const InsuranceAppScript := preload("res://scripts/ui/terminal/apps/insurance_ap
 const APPS := [
 	{"id": "mail", "name": "MAIL", "label_zh": "邮件", "script": MailAppScript},
 	{"id": "permit", "name": "PERMIT", "label_zh": "许可", "script": PermitAppScript},
-	# 超市：武器 / 物品 / 手雷 / 支援标记物统一在这一个入口买；旧军械库已并入超市，
-	# 不再单独占桌面图标（ArmoryAppScript 保留为超市武器分区的兼容壳）。
-	{"id": "supply", "name": "MARKET", "label_zh": "超市", "script": SupplyAppScript},
+	# 升级树：与大厅生涯页共用 UpgradeTreeView；点节点扣美金解锁武器/配件的购买权。
+	{"id": "upgrade", "name": "TREE", "label_zh": "升级树", "script": UpgradeAppScript},
+	# 军需处：武器 / 物品 / 手雷 / 支援标记物统一在这一个入口买；旧军械库已并入军需处，
+	# 不再单独占桌面图标（ArmoryAppScript 保留为军需处武器分区的兼容壳）。
+	{"id": "supply", "name": "MARKET", "label_zh": "军需处", "script": SupplyAppScript},
 	{"id": "archive", "name": "ARCHIVE", "label_zh": "图鉴", "script": ArchiveAppScript},
 	# PAWN 已停用：战利品自动出售。不要删 PawnAppScript / pawn_* 实现，以后可能恢复。
 	{"id": "gig", "name": "GIG", "label_zh": "零工", "script": GigAppScript},

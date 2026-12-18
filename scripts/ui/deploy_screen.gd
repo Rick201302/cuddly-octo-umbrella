@@ -470,9 +470,9 @@ func _build() -> void:
 		button.add_theme_font_size_override("font_size", 15)
 		button.pressed.connect(_set_tab.bind(tab_id))
 		# 死亡竞赛不选枪/甲/物资，只保留任务页。
-		# 军火库只改配装：没有「购买」页，底部也不部署。
+		# 军火库不部署（不显示任务页），但「购买」页照常可用：升级树解锁后的配件/装具要在这里买断。
 		button.visible = (not (_is_deathmatch() and tab_id != "mission")
-			and not (_armory_mode and tab_id in ["mission", "purchase"]))
+			and not (_armory_mode and tab_id == "mission"))
 		tab_row.add_child(button)
 		_tab_buttons[tab_id] = button
 	header.add_child(tab_row)
@@ -2759,10 +2759,6 @@ func _on_gear_pick(kind: String, id: String) -> void:
 		_rebuild_content()
 		return
 	if not GameState.gear_owned(id):
-		if _armory_mode:
-			_gear_hint = "未拥有：%s" % item_name
-			_rebuild_content()
-			return
 		if not GameState.buy_gear(id):
 			_gear_hint = "资金不足：%s $%s" % [item_name, _money(GameState.gear_price(id))]
 			_rebuild_content()
@@ -3184,8 +3180,10 @@ func _build_purchase_tab(parent: VBoxContainer, group := "devices") -> void:
 				grid.add_theme_constant_override("v_separation", 2)
 				for entry: Dictionary in entries:
 					var aid := String(entry["id"])
+					var agate := GameState.tree_gate("attachment", aid)
 					grid.add_child(_purchase_row(String(entry["name"]), int(entry["price"]),
-						GameState.owned_attachment(aid), _purchase_attachment.bind(aid)))
+						GameState.owned_attachment(aid), _purchase_attachment.bind(aid),
+						bool(agate["ok"]), String(agate["text"])))
 				parent.add_child(grid)
 		"extras":
 			parent.add_child(_section_label("手持道具"))
@@ -3248,6 +3246,9 @@ func _purchase_row(item_name: String, price: int, owned: bool, action: Callable,
 	buy.disabled = owned or not unlocked
 	if not owned and unlocked:
 		buy.pressed.connect(action)
+	if not owned and not unlocked and lock_text != "":
+		buy.tooltip_text = lock_text
+		name_label.tooltip_text = lock_text
 	row.add_child(buy)
 	return row
 
@@ -3322,8 +3323,13 @@ func _purchase_gear(id: String) -> void:
 ## 确认弹窗：整层拦截点击，取消/确认都可以退出；资金不足时直接给提示，不弹窗。
 func _ask_purchase(category: String, id: String, item_name: String, price: int) -> void:
 	_purchase_hint = ""
-	if _armory_mode:
-		return
+	# 配件同样受升级树门禁约束：没点亮对应节点，连确认弹窗都不弹。
+	if category == "attachment":
+		var agate := GameState.tree_gate("attachment", id)
+		if not bool(agate["ok"]):
+			_purchase_hint = String(agate["text"])
+			_rebuild_content()
+			return
 	if GameState.economy_enabled and not GameState.can_afford(price):
 		_purchase_hint = "资金不足：%s 需要 $%s，当前 $%s" % [
 			item_name, _money(price), _money(GameState.credits)]
@@ -3398,7 +3404,12 @@ func _confirm_purchase(category: String, id: String, item_name: String, price: i
 		"device":
 			ok = GameState.buy_device(id)
 		"attachment":
-			ok = GameState.buy_item(id)
+			if bool(GameState.tree_gate("attachment", id)["ok"]):
+				ok = GameState.buy_item(id)
+			else:
+				_purchase_hint = "需要先在升级树解锁：%s" % item_name
+				_rebuild_content()
+				return
 		"gear":
 			ok = GameState.buy_gear(id)
 	if ok:

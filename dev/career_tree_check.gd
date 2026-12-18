@@ -1,6 +1,6 @@
 extends Node
 
-## 生涯页入口 + 提示横幅回归检查：升级树/授权表入口、升级树返回来源页、提示不再自动弹出。
+## 生涯页入口 + 提示横幅回归检查：升级树/授权表入口、进度头部、DLC 行动模式卡、提示不再自动弹出。
 
 var _fails := 0
 var _total := 0
@@ -47,6 +47,12 @@ func _ready() -> void:
 	_check("生涯页有升级树按钮", tree_btn != null)
 	var permit_btn := _find_button(career_page, "授权表")
 	_check("生涯页有授权表按钮", permit_btn != null)
+	var level_label: Label = lobby.get("_career_level_label")
+	var xp_label: Label = lobby.get("_career_xp_label")
+	var credits_label: Label = lobby.get("_career_credits_label")
+	_check("生涯页头部有等级标签", level_label != null and String(level_label.text).begins_with("等级"), str(level_label.text if level_label != null else "null"))
+	_check("生涯页头部有经验标签", xp_label != null and String(xp_label.text).begins_with("经验"), str(xp_label.text if xp_label != null else "null"))
+	_check("生涯页头部有美金标签", credits_label != null and String(credits_label.text).begins_with("$"), str(credits_label.text if credits_label != null else "null"))
 
 	lobby.call("_show_page", "career")
 	await get_tree().create_timer(0.15).timeout
@@ -71,23 +77,30 @@ func _ready() -> void:
 			_check("从生涯进升级树，返回回生涯页", String(lobby.get("_current_page")) == "career",
 					String(lobby.get("_current_page")))
 
-	lobby.call("_show_page", "daily")
-	await get_tree().create_timer(0.15).timeout
-	var daily_page: Control = pages.get("daily") as Control
-	var daily_tree_btn := _find_button(daily_page, "升级树")
-	_check("每日任务页有升级树按钮", daily_tree_btn != null)
-	if daily_tree_btn != null:
-		daily_tree_btn.pressed.emit()
+	# 大厅入口重构：每日/战役卡已撤，每日玩法只留终端 GIG；新增 DLC 行动模式卡。
+	_check("每日任务页已撤下", not pages.has("daily"), str(pages.keys()))
+	_check("旧战役页已撤下", not pages.has("campaign"), str(pages.keys()))
+	_check("行动模式无每日任务卡", lobby.find_child("ModeCard_daily", true, false) == null)
+	_check("行动模式无旧战役卡", lobby.find_child("ModeCard_campaign", true, false) == null)
+	var dlc_card := lobby.find_child("ModeCard_dlc_action", true, false) as Button
+	_check("行动模式有 DLC 行动模式卡", dlc_card != null and not dlc_card.disabled)
+	if dlc_card != null:
+		dlc_card.pressed.emit()
 		await get_tree().create_timer(0.2).timeout
-		_check("每日任务→升级树可跳转", String(lobby.get("_current_page")) == "tree",
+		_check("点 DLC 行动模式进入 dlc_action 页", String(lobby.get("_current_page")) == "dlc_action",
 				String(lobby.get("_current_page")))
-		var tree_page2: Control = pages.get("tree") as Control
-		var back2 := _find_button(tree_page2, "返回")
-		if back2 != null:
-			back2.pressed.emit()
+		var dlc_page: Control = pages.get("dlc_action") as Control
+		_check("dlc_action 页可见且有章节卡", dlc_page != null and dlc_page.visible and dlc_page.find_child("Campaign_01", true, false) != null)
+		var dlc_back := _find_button(dlc_page, "返回")
+		if dlc_back != null:
+			dlc_back.pressed.emit()
 			await get_tree().create_timer(0.2).timeout
-			_check("从每日任务进升级树，返回回每日任务", String(lobby.get("_current_page")) == "daily",
+			_check("DLC 行动模式返回单人页", String(lobby.get("_current_page")) == "solo",
 					String(lobby.get("_current_page")))
+	# 升级树默认返回目标必须是可达的生涯页，不能指向已撤的每日页。
+	var tree_meta: Control = pages.get("tree") as Control
+	_check("升级树默认 back_to 为生涯页", tree_meta != null and String(tree_meta.get_meta("back_to", "")) == "career",
+			str(tree_meta.get_meta("back_to", "")) if tree_meta != null else "null")
 
 	# 战役提示横幅：setup 后经过提示时间点也不应自动弹。
 	var fake_hud := FakeHud.new()

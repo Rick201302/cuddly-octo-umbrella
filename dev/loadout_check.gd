@@ -566,24 +566,28 @@ func _check_lobby_tree() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var cards: Array = lobby.get("_mode_cards")
-	var daily_card: Button = null
+	var dlc_card: Button = null
 	for raw in cards:
 		var b := raw as Button
-		if b != null and String(b.name) == "ModeCard_daily":
-			daily_card = b
-	_expect("大厅行动模式含每日任务入口卡", daily_card != null, str(cards.size()))
-	if daily_card != null:
-		_expect("每日任务入口卡可用且文案正确", not daily_card.disabled and _button_label_text(daily_card) == "每日任务", "%s/%s" % [str(not daily_card.disabled), _button_label_text(daily_card)])
-		daily_card.emit_signal("pressed")
+		if b != null and String(b.name) == "ModeCard_dlc_action":
+			dlc_card = b
+	_expect("大厅行动模式含 DLC 行动模式入口卡", dlc_card != null, str(cards.size()))
+	_expect("大厅行动模式不再摆每日任务卡", lobby.find_child("ModeCard_daily", true, false) == null)
+	if dlc_card != null:
+		_expect("DLC 行动模式卡可用且文案正确", not dlc_card.disabled and _button_label_text(dlc_card) == "DLC 行动模式", "%s/%s" % [str(not dlc_card.disabled), _button_label_text(dlc_card)])
+		dlc_card.emit_signal("pressed")
 		await get_tree().process_frame
-		_expect("点每日任务进入 daily 页", String(lobby.get("_current_page")) == "daily", String(lobby.get("_current_page")))
+		_expect("点 DLC 行动模式进入 dlc_action 页", String(lobby.get("_current_page")) == "dlc_action", String(lobby.get("_current_page")))
 	var pages: Dictionary = lobby.get("_pages")
-	var daily_page := pages.get("daily") as Control
-	_expect("daily 页存在且可见", daily_page != null and daily_page.visible, str(daily_page))
+	_expect("daily 页已撤下", not pages.has("daily"), str(pages.keys()))
+	var career_page := pages.get("career") as Control
+	_expect("career 页存在", career_page != null, str(career_page))
 	var tree_btn: Button = null
-	if daily_page != null:
-		tree_btn = daily_page.find_child("UpgradeTreeButton", true, false) as Button
-	_expect("每日任务页含升级树按钮", tree_btn != null and tree_btn.text == "升级树" and tree_btn.is_visible_in_tree(), str(tree_btn))
+	if career_page != null:
+		tree_btn = career_page.find_child("CareerUpgradeTreeButton", true, false) as Button
+	_expect("生涯页含升级树按钮", tree_btn != null and tree_btn.text == "升级树", str(tree_btn))
+	lobby.call("_show_page", "career")
+	await get_tree().process_frame
 	var tree_page := pages.get("tree") as Control
 	_expect("大厅注册了升级树页面", tree_page != null, str(pages.keys()))
 	if tree_btn != null:
@@ -602,7 +606,7 @@ func _check_lobby_tree() -> void:
 		await get_tree().process_frame
 		_expect("大厅点节点真实解锁并扣款 1500", p.has("gear_rig_light") and int(GameState.credits) == 4500, "has=%s credits=%d" % [str(p.has("gear_rig_light")), int(GameState.credits)])
 		_expect("解锁后按钮置为已解锁态 ✓", btn_light.disabled and btn_light.text.begins_with("✓"), "%s/%s" % [str(btn_light.disabled), btn_light.text])
-		_expect("每日任务页头部美金实时刷新为 $4500", ui_daily_credits(lobby) == "$4500", ui_daily_credits(lobby))
+		_expect("生涯页头部美金实时刷新为 $4500", ui_career_credits(lobby) == "$4500", ui_career_credits(lobby))
 		_expect("解锁后 gear_unlocked true 但仍未买断", GameState.gear_unlocked("rig_light") and not GameState.gear_owned("rig_light") and not GameState.gear_available("rig_light"))
 		_expect("大厅解锁后 buy_gear 买断成功", GameState.buy_gear("rig_light") and GameState.gear_available("rig_light") and int(GameState.credits) == 4500 - int(GameState.gear_price("rig_light")), "credits=%d" % int(GameState.credits))
 	if btn_assault != null:
@@ -623,6 +627,6 @@ func _button_label_text(button: Button) -> String:
 	return button.text
 
 
-func ui_daily_credits(lobby: Node) -> String:
-	var label := lobby.get("_daily_credits_label") as Label
+func ui_career_credits(lobby: Node) -> String:
+	var label := lobby.get("_career_credits_label") as Label
 	return label.text if label != null else ""

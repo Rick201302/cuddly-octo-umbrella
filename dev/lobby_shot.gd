@@ -15,7 +15,7 @@ func _ready() -> void:
 	await get_tree().create_timer(1.2).timeout
 
 	# 主页 + 各子页各拍一张：确认是"点进去"的独立页面，不是原地往下展开。
-	for page_id in ["home", "solo", "multi", "settings", "keys", "match", "daily", "career", "tree", "room", "manual", "mods"]:
+	for page_id in ["home", "solo", "multi", "settings", "keys", "match", "dlc_action", "story", "career", "tree", "room", "manual", "mods"]:
 		lobby.call("_show_page", page_id)
 		await get_tree().create_timer(0.35).timeout
 		await RenderingServer.frame_post_draw
