@@ -29,25 +29,25 @@ const JOIN_TIMEOUT := 15.0
 
 # ---------------------------------------------------------------- 色板（引用共享主题）
 
-const COLOR_BG := Color(0.02, 0.03, 0.04, 1.0)
-const COLOR_ACCENT := Color(0.96, 0.71, 0.24, 1.0)
-const COLOR_ACCENT_HOVER := Color(1.0, 0.80, 0.36, 1.0)
-const COLOR_ACCENT_DIM := Color(0.55, 0.40, 0.14, 1.0)
-const COLOR_TEXT := Color(0.93, 0.95, 0.96, 1.0)
-const COLOR_TEXT_SUB := Color(0.70, 0.75, 0.79, 1.0)
-const COLOR_TEXT_DESC := Color(0.52, 0.57, 0.62, 1.0)
-const COLOR_TEXT_OFF := Color(0.44, 0.49, 0.53, 1.0)
-const COLOR_SURFACE := Color(0.055, 0.07, 0.085, 0.96)
-const COLOR_SURFACE_HI := Color(0.06, 0.075, 0.09, 1.0)
-const COLOR_SURFACE_CARD := Color(0.085, 0.105, 0.125, 1.0)
-const COLOR_SELECTED := Color(0.45, 0.33, 0.12, 1.0)
-const COLOR_BORDER := Color(0.27, 0.32, 0.37, 1.0)
-const COLOR_LINE := Color(0.17, 0.21, 0.25, 1.0)
-const COLOR_RULE := Color(0.96, 0.71, 0.24, 1.0)
-const COLOR_MASK := Color(0.02, 0.03, 0.04, 1.0)
-const COLOR_DANGER := Color(0.93, 0.38, 0.33, 1.0)
-const COLOR_SUCCESS := Color(0.42, 0.78, 0.52, 1.0)
-const COLOR_TEXT_DARK := Color(0.04, 0.05, 0.06, 1.0)
+const COLOR_BG := Color(0.016, 0.021, 0.029, 1.0)
+const COLOR_ACCENT := TacticalUIScript.ACCENT
+const COLOR_ACCENT_HOVER := TacticalUIScript.ACCENT_HOVER
+const COLOR_ACCENT_DIM := TacticalUIScript.ACCENT_DIM
+const COLOR_TEXT := TacticalUIScript.TEXT_PRIMARY
+const COLOR_TEXT_SUB := TacticalUIScript.TEXT_MUTED
+const COLOR_TEXT_DESC := TacticalUIScript.TEXT_DIM
+const COLOR_TEXT_OFF := TacticalUIScript.TEXT_DISABLED
+const COLOR_SURFACE := TacticalUIScript.SURFACE
+const COLOR_SURFACE_HI := Color(0.052, 0.066, 0.082, 1.0)
+const COLOR_SURFACE_CARD := TacticalUIScript.SURFACE_CARD
+const COLOR_SELECTED := TacticalUIScript.SURFACE_PRESSED
+const COLOR_BORDER := TacticalUIScript.BORDER
+const COLOR_LINE := TacticalUIScript.BORDER_SUBTLE
+const COLOR_RULE := TacticalUIScript.ACCENT
+const COLOR_MASK := Color(0.016, 0.021, 0.029, 1.0)
+const COLOR_DANGER := TacticalUIScript.DANGER
+const COLOR_SUCCESS := TacticalUIScript.SUCCESS
+const COLOR_TEXT_DARK := TacticalUIScript.TEXT_DARK
 
 ## 动效参数全部归零：2000 年代的菜单没有缓动，按下就是按下。
 const HOVER_LIFT := 0.0
@@ -1666,12 +1666,15 @@ func _build_match_body(parent: VBoxContainer, show_airdrop := true,
 				clampi(int(GameState.supply_value) - 1, 0, 2), _on_supply_value))
 
 	parent.add_child(_section("规则"))
+	# 联机时规则由主机定了再随 _sync_world / 广播下发；客户端只读显示主机同步来的值，
+	# 不能本地偷改（否则客户端能自己禁用增援而主机不知情）。
+	var rules_readonly := Net.online() and not multiplayer.is_server()
 	# 对抗局没有 AI，"禁用 AI 增援"摆出来是死开关；只留玩家增援（一条命制）。
 	if show_ai_rule:
 		parent.add_child(_toggle_row("禁用 AI 增援", GameState.rule_no_ai_reinforce,
-				_on_no_ai_reinforce))
+				_on_no_ai_reinforce, rules_readonly))
 	parent.add_child(_toggle_row("禁用玩家增援", GameState.rule_no_player_reinforce,
-			_on_no_player_reinforce))
+			_on_no_player_reinforce, rules_readonly))
 
 
 ## 当前房间模式：联机时以主机下发为准（客户端本地没有模式选择），否则看建房选择。
@@ -1860,7 +1863,8 @@ func _style_toggle(btn: Button) -> void:
 
 
 ## 一行开关：关 / 开。
-func _toggle_row(label_text: String, enabled: bool, on_toggle: Callable) -> HBoxContainer:
+func _toggle_row(label_text: String, enabled: bool, on_toggle: Callable,
+		readonly := false) -> HBoxContainer:
 	var row := _setting_row(label_text)
 	var group := ButtonGroup.new()
 	for i in 2:
@@ -1870,6 +1874,7 @@ func _toggle_row(label_text: String, enabled: bool, on_toggle: Callable) -> HBox
 		btn.toggle_mode = true
 		btn.button_group = group
 		btn.button_pressed = value == enabled
+		btn.disabled = readonly
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.custom_minimum_size = Vector2(0, 38)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1891,11 +1896,22 @@ func _on_supply_value(index: int) -> void:
 
 
 func _on_no_ai_reinforce(on: bool) -> void:
+	# 联机客户端只读：由主机权威决定并下发。
+	if Net.online() and not multiplayer.is_server():
+		return
 	GameState.rule_no_ai_reinforce = on
+	if Net.online():
+		Net.broadcast_reinforce_rules(GameState.rule_no_player_reinforce,
+			GameState.rule_no_ai_reinforce)
 
 
 func _on_no_player_reinforce(on: bool) -> void:
+	if Net.online() and not multiplayer.is_server():
+		return
 	GameState.rule_no_player_reinforce = on
+	if Net.online():
+		Net.broadcast_reinforce_rules(GameState.rule_no_player_reinforce,
+			GameState.rule_no_ai_reinforce)
 
 
 ## 一行设置：左边固定宽度的名字，右边留给控件。

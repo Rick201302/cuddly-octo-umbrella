@@ -6,18 +6,20 @@ extends VBoxContainer
 
 signal node_unlocked(node_id: String)
 
+## 配色跟 scripts/ui/tactical_ui.gd（TacticalUI）保持同一套口径：
+## 升级树是独立文件不强制挂主题，但色值必须和全局主题一致，避免两套观感。
 const COLOR_ACCENT := Color(0.96, 0.71, 0.24, 1.0)
-const COLOR_ACCENT_HOVER := Color(1.0, 0.80, 0.36, 1.0)
-const COLOR_TEXT := Color(0.93, 0.95, 0.96, 1.0)
-const COLOR_TEXT_SUB := Color(0.70, 0.75, 0.79, 1.0)
-const COLOR_TEXT_OFF := Color(0.44, 0.49, 0.53, 1.0)
-const COLOR_SURFACE_HI := Color(0.06, 0.075, 0.09, 1.0)
-const COLOR_SURFACE_CARD := Color(0.085, 0.105, 0.125, 1.0)
-const COLOR_SELECTED := Color(0.45, 0.33, 0.12, 1.0)
-const COLOR_BORDER := Color(0.27, 0.32, 0.37, 1.0)
-const COLOR_LINE := Color(0.17, 0.21, 0.25, 1.0)
+const COLOR_ACCENT_HOVER := Color(1.0, 0.81, 0.39, 1.0)
+const COLOR_TEXT := Color(0.94, 0.955, 0.968, 1.0)
+const COLOR_TEXT_SUB := Color(0.715, 0.758, 0.795, 1.0)
+const COLOR_TEXT_OFF := Color(0.415, 0.460, 0.505, 1.0)
+const COLOR_SURFACE_HI := Color(0.052, 0.066, 0.082, 1.0)
+const COLOR_SURFACE_CARD := Color(0.068, 0.085, 0.104, 1.0)
+const COLOR_SELECTED := Color(0.40, 0.30, 0.125, 1.0)
+const COLOR_BORDER := Color(0.250, 0.300, 0.352, 1.0)
+const COLOR_LINE := Color(0.150, 0.185, 0.222, 1.0)
 const COLOR_RULE := Color(0.96, 0.71, 0.24, 1.0)
-const COLOR_TEXT_DARK := Color(0.04, 0.05, 0.06, 1.0)
+const COLOR_TEXT_DARK := Color(0.035, 0.042, 0.052, 1.0)
 
 ## 思维导图布局：根在左、前置链往右长，每条支线各占一条横向带。
 ## 位置全部按 needs 现算，不写死坐标——以后加节点、改前置，图自己会重新排。

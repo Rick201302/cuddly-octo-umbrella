@@ -26,17 +26,18 @@ const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 ## 配色跟部署台/大厅统一：冷调深灰蓝底 + 琥珀强调 + 语义红。
 ## 以前这里是纯黑底 + 纯白字，联机玩家一进结算就看到一张"黑白配装页"，
 ## 和部署台完全是两套观感；数值与排版没变，只换了颜色和按钮态。
-const COLOR_DIM := Color(0.02, 0.03, 0.04, 0.86)
-const COLOR_SURFACE := Color(0.055, 0.07, 0.085, 0.95)
-const COLOR_PANEL := Color(0.055, 0.07, 0.085, 0.88)
-const COLOR_ACCENT := Color(0.96, 0.71, 0.24, 1.0)
-const COLOR_ACCENT_HOVER := Color(1.0, 0.80, 0.36, 1.0)
-const COLOR_TEXT := Color(0.93, 0.95, 0.96, 1.0)
-const COLOR_TEXT_SUB := Color(0.70, 0.75, 0.79, 1.0)
-const COLOR_TEXT_DESC := Color(0.52, 0.57, 0.62, 1.0)
-const COLOR_BORDER := Color(0.17, 0.21, 0.25, 1.0)
-const COLOR_BORDER_STRONG := Color(0.27, 0.32, 0.37, 1.0)
-const COLOR_LOSS := Color(0.93, 0.38, 0.33, 1.0)
+## 全部引用 TacticalUI 常量：统一主题改一次，结算面板跟着变，不再自写一套近似色。
+const COLOR_DIM := TacticalUIScript.BG_DIM
+const COLOR_SURFACE := TacticalUIScript.SURFACE
+const COLOR_PANEL := TacticalUIScript.SURFACE
+const COLOR_ACCENT := TacticalUIScript.ACCENT
+const COLOR_ACCENT_HOVER := TacticalUIScript.ACCENT_HOVER
+const COLOR_TEXT := TacticalUIScript.TEXT_PRIMARY
+const COLOR_TEXT_SUB := TacticalUIScript.TEXT_MUTED
+const COLOR_TEXT_DESC := TacticalUIScript.TEXT_DIM
+const COLOR_BORDER := TacticalUIScript.BORDER_SUBTLE
+const COLOR_BORDER_STRONG := TacticalUIScript.BORDER
+const COLOR_LOSS := TacticalUIScript.DANGER
 
 const SLOT_KEYS := ["large1", "large2", "sidearm"]
 const SLOT_TITLES := {"large1": "主武器 1", "large2": "主武器 2", "sidearm": "手枪位"}
@@ -85,10 +86,18 @@ func show_result(payload: Dictionary, local_team: String) -> void:
 
 	_series_over = bool(_payload.get("match_over", false))
 	var now_msec := _now_msec()
-	var raw_deadline = _payload.get("deadline_unix_msec", _payload.get("deadline", 0))
-	_deadline_msec = int(raw_deadline) if raw_deadline != null else 0
-	if _deadline_msec <= 0:
-		_deadline_msec = now_msec + 10000
+	# 倒计时用本机单调时钟 + 主机给的相对时长 settle_ms（新包），
+	# 不再直接用两端 Unix 时间相减：时钟偏差 >0.5s 其它端会提前关面板，>3s 倒计时只剩 0。
+	if _payload.has("settle_ms"):
+		_deadline_msec = now_msec + clampi(int(_payload.get("settle_ms", 10000)), 0, 120000)
+	else:
+		var raw_deadline = _payload.get("deadline_unix_msec", _payload.get("deadline", 0))
+		var deadline_unix := int(raw_deadline) if raw_deadline != null else 0
+		if deadline_unix > 0:
+			var now_unix := int(Time.get_unix_time_from_system() * 1000.0)
+			_deadline_msec = now_msec + clampi(deadline_unix - now_unix, 0, 120000)
+		else:
+			_deadline_msec = now_msec + 10000
 
 	_clear_ui()
 	_init_slot_weapons()
@@ -108,8 +117,9 @@ func _process(_delta: float) -> void:
 	_refresh_countdown(_now_msec())
 
 
+## 本机单调时钟（毫秒）；只用来和相对时长相加，不受系统时钟调整影响。
 func _now_msec() -> int:
-	return int(Time.get_unix_time_from_system() * 1000.0)
+	return Time.get_ticks_msec()
 
 
 ## 整场结束时以 series_winner_id 为准（最后一小局的 winner_id 未必等于系列赛胜者）。

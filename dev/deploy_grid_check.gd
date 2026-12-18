@@ -84,6 +84,14 @@ func _ready() -> void:
 	ds._loadout_ids = {"large1": "ar15", "large2": "smg", "sidearm": "pistol"}
 	ds.call("_sync_deployed_weapons")
 	ds.call("_build")
+	var tab_buttons: Dictionary = ds.get("_tab_buttons")
+	var tab_gear_btn := tab_buttons.get("gear") as Button
+	var tab_sup_btn := tab_buttons.get("supplies") as Button
+	var tab_wep_btn := tab_buttons.get("weapons") as Button
+	var tab_buy_btn := tab_buttons.get("purchase") as Button
+	var tab_pre_btn := tab_buttons.get("presets") as Button
+	_check("旧页签「装备」「物资」已隐藏", tab_gear_btn != null and not tab_gear_btn.visible and tab_sup_btn != null and not tab_sup_btn.visible)
+	_check("武器/购买/配装页签仍可见", tab_wep_btn != null and tab_wep_btn.visible and tab_buy_btn != null and tab_buy_btn.visible and tab_pre_btn != null and tab_pre_btn.visible)
 	ds.call("_set_tab", "supplies")
 	ds.call("_set_subtab", "medical")
 	var view = ds._grid_view
@@ -93,7 +101,7 @@ func _ready() -> void:
 		return
 	_check("连续切页（投掷→医疗）后组件挂在当前内容树里", view.is_inside_tree() and ds._content.is_ancestor_of(view), "parent=%s" % str(view.get_parent()))
 	_check("网格尺寸跟随重型胸挂 10×7", view.grid_cell_size() == Vector2i(10, 7), str(view.grid_cell_size()))
-	_check("武器页默认仍走列表（保留旧界面）", ds._weapon_grid_open == false)
+	_check("武器页默认走双网格配装（仓库 + 出战盘）", ds._weapon_grid_open == true)
 	var info := String(ds._grid_info_label.text)
 	_check("信息行显示胸挂与投掷上限", info.contains("重型胸挂") and info.contains("投掷 3/"), info)
 	var pk: Array = view.placed_keys()
@@ -182,13 +190,12 @@ func _ready() -> void:
 	_check("部署写入 AW50 + 手枪两把枪", _same(GameState.deployed_weapon_ids, ["m24", "pistol"]) and _same(ds._deployed_slots, ["large1", "sidearm"]) and _same(GameState.deployed_slot_keys, ["large1", "sidearm"]), "ids=%s slots=%s" % [str(GameState.deployed_weapon_ids), str(ds._deployed_slots)])
 	_check("部署发下的投掷物 / 医疗与网格一致", GameState.item_count("grenade") == 2 and GameState.item_count("smoke") == 0 and GameState.item_count("medkit") == 0 and GameState.item_count("bandage") == 2, "grenade=%d smoke=%d medkit=%d bandage=%d" % [GameState.item_count("grenade"), GameState.item_count("smoke"), GameState.item_count("medkit"), GameState.item_count("bandage")])
 
-	# 武器页「网格摆放 / 返回列表」切换，枪位卡照样在盘上
+	# 武器页固定走塔科夫式双网格：仓库盘 + 出战盘，枪位卡照样在盘上
 	ds.call("_set_tab", "weapons")
-	_check("武器页列表模式照旧（可切网格）", ds._weapon_list_scroll != null and ds._weapon_grid_open == false)
-	ds.call("_toggle_weapon_grid")
 	view = ds._grid_view
-	_check("点「网格摆放」切到枪位网格且枪位在盘", ds._weapon_grid_open == true and ds._weapon_list_scroll == null and view != null and is_instance_valid(view) and not view.piece("gun:large1:m24").is_empty() and not view.piece("gun:sidearm:pistol").is_empty() and view.piece("gun:large2:smg").is_empty(), "placed=%s" % str(view.placed_keys() if view != null else []))
-	_check("网格切换后挂在武器页内容树里（未重复挂载报错）", view != null and is_instance_valid(view) and view.is_inside_tree() and ds._weapon_page.is_ancestor_of(view), "parent=%s" % str(view.get_parent()) if view != null and is_instance_valid(view) else "invalid")
+	_check("武器页默认双网格且枪位在盘", ds._weapon_grid_open == true and ds._weapon_list_scroll == null and view != null and is_instance_valid(view) and not view.piece("gun:large1:m24").is_empty() and not view.piece("gun:sidearm:pistol").is_empty() and view.piece("gun:large2:smg").is_empty(), "placed=%s" % str(view.placed_keys() if view != null else []))
+	_check("仓库网格建出并列出实物枪", ds._stash_view != null and is_instance_valid(ds._stash_view) and ds._stash_view.is_inside_tree() and ds._stash_view.grid_cell_size() == Vector2i(8, 24) and ds._stash_view.placed_keys().size() >= 3, "stash=%s" % str(ds._stash_view.placed_keys() if ds._stash_view != null and is_instance_valid(ds._stash_view) else []))
+	_check("网格挂在武器页内容树里（未重复挂载报错）", view != null and is_instance_valid(view) and view.is_inside_tree() and ds._weapon_page.is_ancestor_of(view), "parent=%s" % str(view.get_parent()) if view != null and is_instance_valid(view) else "invalid")
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check("武器页网格跨帧仍存活且可继续拖拽", is_instance_valid(view) and view.is_inside_tree() and ds._weapon_page.is_ancestor_of(view), "valid=%s" % str(is_instance_valid(view)))
@@ -197,8 +204,7 @@ func _ready() -> void:
 		view.begin_drag("gun:sidearm:pistol")
 		var w_ok: bool = view.finish_drag_at(w_target)
 		_check("武器页网格里拖手枪照样落格", w_ok and w_target.x >= 0 and view.piece("gun:sidearm:pistol").get("cell", Vector2i(-1, -1)) == w_target, str(view.piece("gun:sidearm:pistol")))
-	ds.call("_toggle_weapon_grid")
-	_check("再点「返回列表」切回两栏", ds._weapon_grid_open == false and ds._weapon_list_scroll != null and ds._weapon_detail_scroll != null)
+	_check("武器页网格常驻（无列表切换）", ds._weapon_grid_open == true and ds._weapon_list_scroll == null and ds._grid_view == view and is_instance_valid(view) and view.is_inside_tree())
 
 	# 军火库模式共用同一套网格
 	var ads: CanvasLayer = load("res://scripts/ui/deploy_screen.gd").new()
@@ -296,7 +302,7 @@ func _ready() -> void:
 	cds.deployed.connect(_on_deployed)
 	var sig_c: int = _deploy_signals
 	cds.setup(null)
-	_check("战役部署台不建网格（固定配装界面）", cds._grid_view == null and cds._weapon_grid_open == false, "grid=%s" % str(cds._grid_view))
+	_check("战役部署台不建网格（固定配装界面）", cds._grid_view == null, "grid=%s" % str(cds._grid_view))
 	_check("战役出击发固定配装（ar15 + 手枪）", _deploy_signals == sig_c + 1 and _same(GameState.deployed_weapon_ids, ["ar15", "pistol"]) and _same(cds._deployed_slots, ["large1", "sidearm"]), "ids=%s slots=%s sig=%d" % [str(GameState.deployed_weapon_ids), str(cds._deployed_slots), _deploy_signals - sig_c])
 	_check("战役携带固定投掷物 / 医疗（烟雾弹×1、急救包×1、绷带×2）", int(GameState.deployed_throwables.get("smoke", 0)) == 1 and int(GameState.deployed_throwables.get("grenade", 9)) == 0 and int(GameState.deployed_medical.get("medkit", 0)) == 1 and int(GameState.deployed_medical.get("bandage", 0)) == 2 and GameState.item_count("smoke") == 1 and GameState.item_count("medkit") == 1 and GameState.item_count("bandage") == 2, "item smoke=%d medkit=%d bandage=%d" % [GameState.item_count("smoke"), GameState.item_count("medkit"), GameState.item_count("bandage")])
 	var res_c2: bool = cds._deploy()

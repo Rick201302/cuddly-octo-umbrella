@@ -1549,7 +1549,7 @@ func career_preview(contract: Dictionary) -> Dictionary:
 ## 没走部署台时（自检 / 命令行 / 大厅预览）的整备费：与真正扣款的 deployment_cost()
 ## 同一套算法，避免“预览一个价、出击另一个价”。
 func _estimate_setup_fee() -> int:
-	return deployment_cost()
+	return deployment_setup_fee()
 
 
 # ---- INS 保险 ----
@@ -1706,9 +1706,9 @@ func _equipment_insured_items() -> Array:
 	var seen: Dictionary = {}
 	for raw_wid in deployed_weapon_ids:
 		var wid := String(raw_wid)
-		if not seen.has(wid):
-			seen[wid] = true
-			out.append({"id": wid, "kind": "weapon"})
+		# 实物枪每一把都单独承保：两格带同款就赔两把（开局枪也照常列在清单里，
+		# 与标的估值口径一致；阵亡时开局枪不扣实物，返还时不重复入库）。
+		out.append({"id": wid, "kind": "weapon"})
 		var map: Dictionary = attachments_by_weapon.get(wid, {})
 		for slot in map:
 			var aid := String(map[slot])
@@ -1783,9 +1783,13 @@ func insurance_tick_returns() -> int:
 			if iid == "":
 				continue
 			if String(it.get("kind", "")) == "weapon":
-				# 枪不是库存堆叠物：返还 = 恢复买断权（部署台重新可选）。
-				if WEAPON_IDS.has(iid) and not owned_weapons.has(iid):
+				# 枪是实物：返还 = 补回一件（阵亡时扣掉的那份）。
+				if WEAPON_IDS.has(iid) and not STARTER_WEAPONS.has(iid):
 					owned_weapons.append(iid)
+					_save_armory()
+			elif String(it.get("kind", "")) == "gear":
+				if gear_kind(iid) != "" and not STARTER_GEAR.has(iid):
+					owned_gear.append(iid)
 					_save_armory()
 			else:
 				add_item(iid, 1)
@@ -1938,8 +1942,12 @@ func career_settle(cleared: bool, setup_fee := -1, rating := "", stats: Dictiona
 		# 活着回来：保费不退，但下一局开始享受无理赔折扣。
 		career.insurance_streak += 1
 	else:
-		# 没带回来：本局捡到的战利品与缴获的枪一并丢失，配装还原成出击那套。
+		# 没带回来：本局捡到的战利品与缴获的枪一并丢失，配装还原成出击那套；
+		# 带进场的武器与所穿装具按实物各掉一份（塔科夫式），开局配发件不掉。
 		_discard_run_loot()
+		var lost_gear := _lose_run_equipment()
+		if not lost_gear.is_empty():
+			out["lost_equipment"] = lost_gear
 		_discard_run_weapons()
 		# 训练合同零死亡，正常打不到这里；防御性处理成不罚。
 		if int(contract.get("slot", 0)) > CareerContractsScript.TRAINING_COUNT:
@@ -2176,8 +2184,6 @@ func career_new_game_plus() -> bool:
 			owned_medical.append(id)
 	owned_throwables.clear()
 	owned_gear.clear()
-	for id in STARTER_GEAR:
-		owned_gear.append(id)
 	inventory.clear()
 	_damaged_counts = {}
 	equipped_device = ""
@@ -2318,9 +2324,13 @@ func settle_mission(cleared: bool, time_bonus: float) -> Dictionary:
 	}
 
 
-## 标价 → 本次部署整备费。枪、防弹衣、插板、头盔统一按同一比例折算，
-## 部署台按钮显示的数字也走这里，保证和 deployment_cost() 一分不差。
-func gear_deploy_fee(price: int) -> int:
+## 部署费已取消：部署台按钮/界面一律按 0 显示，不再向玩家收取整备费。
+func gear_deploy_fee(_price: int) -> int:
+	return 0
+
+
+## 生涯合同计价用的整备费估价（不实扣，只作押金/佣金/保险基准）。
+func _upkeep_of(price: int) -> int:
 	return int(round(float(maxi(price, 0)) * DEPLOY_UPKEEP_RATE))
 
 
@@ -2329,44 +2339,50 @@ func weapon_deploy_fee(weapon_id: String) -> int:
 	return gear_deploy_fee(weapon_price_of(weapon_id))
 
 
-## 本次部署费 = 武器/防弹衣/插板/头盔的整备费 + 弹药 + 投掷物 + 医疗。
-## 装备类逐件取整后再相加，和部署台每个按钮显示的整备费完全对得上。
-## 内部直接走 deployment_cost_breakdown()，保证总额与分项永远是同一套算法。
+## 部署费已取消：部署不再向玩家收取整备费（分项明细固定为 0）。
 func deployment_cost() -> int:
+	return 0
+
+
+## 部署费分项明细（部署费已取消，全部为 0；保留键名供界面/测试读取）。
+func deployment_cost_breakdown() -> Dictionary:
+	return {"weapons": 0, "ammo": 0, "armor": 0, "gear": 0,
+		"throwables": 0, "medical": 0, "support": 0, "optics": 0,
+		"deployables": 0, "equipment": 0}
+
+
+## 生涯合同计价用的整备费估价：不向玩家实扣，只用于押金/佣金/保险基准。
+func deployment_setup_fee() -> int:
 	if campaign_active() or career_training_planned():
 		return 0
-	var parts := deployment_cost_breakdown()
+	var parts := _deployment_cost_breakdown_raw()
 	var total := 0
 	for raw_key in parts:
 		total += int(parts[raw_key])
 	return total
 
 
-## 部署费分项明细：键是界面上的分类，值是这一类本次要收的钱。
-## 部署台右侧总览用它逐类列出，让玩家看得见"钱花在哪"，
-## 而不是一个笼统的总数。deployment_cost() 求和的就是这份表。
-func deployment_cost_breakdown() -> Dictionary:
+## 旧版整备费分项算法（保留作生涯合同计价基准，不再用于实际扣款）。
+func _deployment_cost_breakdown_raw() -> Dictionary:
 	if campaign_active():
 		return {"weapons": 0, "ammo": 0, "armor": 0, "gear": 0,
 			"throwables": 0, "medical": 0, "support": 0, "optics": 0,
 			"deployables": 0, "equipment": 0}
 	sync_armor_from_legacy()
 	var lo := player_loadout
-	var carrier_fee := gear_deploy_fee(
+	var carrier_fee := _upkeep_of(
 		int(Items.armor_carrier(lo.carrier_id).get("price", 0)))
-	var plate_fee := gear_deploy_fee(
+	var plate_fee := _upkeep_of(
 		Items.plate_price(lo.plate_material, lo.plate_level))
-	var helmet_fee := gear_deploy_fee(
+	var helmet_fee := _upkeep_of(
 		int(Items.helmet_def(lo.helmet_id).get("price", 0)))
-	var mask_fee := gear_deploy_fee(int(Items.mask_def(lo.mask_id).get("price", 0)))
-	var headset_fee := gear_deploy_fee(
+	var mask_fee := _upkeep_of(int(Items.mask_def(lo.mask_id).get("price", 0)))
+	var headset_fee := _upkeep_of(
 		int(Items.headset_def(lo.headset_id).get("price", 0)))
-	var rig_fee := gear_deploy_fee(int(Items.rig(lo.rig_id).get("price", 0)))
-	# 枪和弹药才是花钱的大头。旧版只算护甲，全部选"无"时部署费是 0，
-	# 玩家看到的"根本不扣钱"就是这么来的。
+	var rig_fee := _upkeep_of(int(Items.rig(lo.rig_id).get("price", 0)))
 	var weapon_fee := 0
 	for wid in deployed_weapon_ids:
-		weapon_fee += weapon_deploy_fee(String(wid))
+		weapon_fee += _upkeep_of(weapon_price_of(String(wid)))
 	var ammo_price := 0
 	for slot_key in deployed_slot_keys:
 		var cfg := slot_ammo_config(String(slot_key))
@@ -2402,11 +2418,18 @@ func deployment_cost_breakdown() -> Dictionary:
 		"gear": gear_fee,
 		"throwables": throwable_price,
 		"medical": medical_price,
-		"support": support_carry_deploy_fee(),
-		"optics": carried_optic_deploy_fee(),
+		"support": support_carry_total() * SUPPORT_CARRY_DEPLOY_FEE,
+		"optics": _carried_optic_upkeep(),
 		"deployables": deployable_fee,
 		"equipment": equipment_fee,
 	}
+
+
+func _carried_optic_upkeep() -> int:
+	var fee := 0
+	for raw_id in carried_optics:
+		fee += _upkeep_of(int(Items.attachment(String(raw_id)).get("price", 0)))
+	return fee
 
 
 ## 投掷物单价。
@@ -2726,10 +2749,20 @@ func weapon_unlocked(weapon_id: String) -> bool:
 	return bool(tree_gate("weapon", weapon_id)["ok"])
 
 
-## 是否已买断。开局三把枪视为自带，其余空手就是空手。
-## 特殊武器只有缴获一条路：捡起来才写进 owned_weapons，开局不能白用。
+## 实物份数：开局三把枪各自带 1 把，其余每买一次 owned_weapons 多一份。
+## 全解锁模式（训练场 / 战役 / F1）视为无限份。
+func weapon_copies(weapon_id: String) -> int:
+	if armory_active():
+		return 999
+	var n := int(owned_weapons.count(weapon_id))
+	if STARTER_WEAPONS.has(weapon_id):
+		n += 1
+	return n
+
+
+## 是否拥有至少一份实物。特殊武器只有缴获一条路：捡起来才写进 owned_weapons，开局不能白用。
 func weapon_owned(weapon_id: String) -> bool:
-	return armory_active() or STARTER_WEAPONS.has(weapon_id) or owned_weapons.has(weapon_id)
+	return weapon_copies(weapon_id) > 0
 
 
 ## 部署台可以选它：升级树点过 + 已经买断。
@@ -2753,11 +2786,17 @@ func buy_weapon(weapon_id: String) -> bool:
 	# 缴获限定武器不进商店，只能靠拾取登记。
 	if WeaponDefs.is_special(weapon_id):
 		return false
-	if not WEAPON_IDS.has(weapon_id) or weapon_owned(weapon_id):
+	if not WEAPON_IDS.has(weapon_id):
+		return false
+	# 实物库存：已拥有也能再买一把（多份实物，阵亡掉一份不会清空全部）。
+	# 全解锁模式下商店不卖，避免把免费解锁写进实物份数。
+	if armory_active():
 		return false
 	if not weapon_unlocked(weapon_id):
 		return false
 	var price := weapon_price_of(weapon_id)
+	if price <= 0:
+		return false
 	if not spend(price):
 		return false
 	var def := WeaponDefs.by_id(weapon_id)
@@ -2928,11 +2967,21 @@ func gear_unlocked(id: String) -> bool:
 	return bool(tree_gate(kind, gear_unlock_target(id))["ok"])
 
 
-## 已买断。标价 0 的东西（无甲 / 无盔 / 无面罩 / 无耳机）视为自带。
+## 实物份数：开局三件各 1 份，标价 0 的默认件视为无限份；全解锁视为无限份。
+func gear_copies(id: String) -> int:
+	if gear_kind(id) == "":
+		return 0
+	if armory_active() or gear_price(id) <= 0:
+		return 999
+	var n := int(owned_gear.count(id))
+	if STARTER_GEAR.has(id):
+		n += 1
+	return n
+
+
+## 是否拥有至少一份实物。标价 0 的东西（无甲 / 无盔 / 无面罩 / 无耳机）视为自带。
 func gear_owned(id: String) -> bool:
-	if armory_active() or STARTER_GEAR.has(id) or gear_price(id) <= 0:
-		return true
-	return owned_gear.has(id)
+	return gear_copies(id) > 0
 
 
 func gear_available(id: String) -> bool:
@@ -2946,7 +2995,10 @@ func gear_available(id: String) -> bool:
 
 ## 买断一件装具。钱不够或升级树没点返回 false 且不扣款。
 func buy_gear(id: String) -> bool:
-	if gear_kind(id) == "" or gear_owned(id) or gear_price(id) <= 0:
+	# 实物库存：已拥有也可再买一件同款装具。
+	if gear_kind(id) == "" or gear_price(id) <= 0:
+		return false
+	if armory_active():
 		return false
 	if not gear_unlocked(id):
 		return false
@@ -3049,16 +3101,14 @@ func support_unlocked(marker_id: String) -> bool:
 
 ## 支援标记弹携带费：每枚固定 600，不分弹种。
 func support_carry_deploy_fee() -> int:
-	return support_carry_total() * SUPPORT_CARRY_DEPLOY_FEE
+	# 部署费已取消：界面显示为 0。
+	return 0
 
 
 ## 背包里每件备用瞄具按标价一成收整备费，和枪/护甲同一个费率。
 func carried_optic_deploy_fee() -> int:
-	var fee := 0
-	for raw_id in carried_optics:
-		var aid := String(raw_id)
-		fee += gear_deploy_fee(int(Items.attachment(aid).get("price", 0)))
-	return fee
+	# 部署费已取消：界面显示为 0。
+	return 0
 
 
 ## 枪的出厂瞄具都写的是付费镜（红点/4 倍），没买断就得退回机瞄，
@@ -3090,6 +3140,8 @@ func debug_unlock_everything() -> void:
 	if not skip_save_load:
 		profile.save()
 	for id in WEAPON_IDS:
+		if STARTER_WEAPONS.has(String(id)):
+			continue
 		if not owned_weapons.has(String(id)):
 			owned_weapons.append(String(id))
 	for id in MEDICAL_IDS:
@@ -3140,9 +3192,6 @@ func _load_armory() -> void:
 	owned_medical.clear()
 	owned_throwables.clear()
 	owned_gear.clear()
-	for id in STARTER_WEAPONS:
-		if not owned_weapons.has(id):
-			owned_weapons.append(id)
 	for id in STARTER_MEDICAL:
 		if not owned_medical.has(id):
 			owned_medical.append(id)
@@ -3179,7 +3228,9 @@ func _load_armory() -> void:
 	special_drop_pending = bool(cfg.get_value("armory", "special_drop_pending", false))
 	for raw in cfg.get_value("armory", "weapons", PackedStringArray()):
 		var wid := String(raw)
-		if WEAPON_IDS.has(wid) and not owned_weapons.has(wid):
+		# 实物列表允许重复 id（多把同款）；旧档里混进的 starter 条目读档时滤掉，
+		# 否则会和隐式自带那份叠加成两把。
+		if WEAPON_IDS.has(wid) and not STARTER_WEAPONS.has(wid):
 			owned_weapons.append(wid)
 	for raw in cfg.get_value("armory", "medical", PackedStringArray()):
 		var mid := String(raw)
@@ -3191,7 +3242,7 @@ func _load_armory() -> void:
 			owned_throwables.append(tid)
 	for raw in cfg.get_value("armory", "gear", PackedStringArray()):
 		var gid := String(raw)
-		if gear_kind(gid) != "" and not owned_gear.has(gid):
+		if gear_kind(gid) != "" and not STARTER_GEAR.has(gid):
 			owned_gear.append(gid)
 	unlock_all = bool(cfg.get_value("armory", "unlock_all", false))
 
@@ -4052,7 +4103,7 @@ func career_deposit_due() -> int:
 		return career_deposit
 	if not career_pending and not career_active():
 		return 0
-	return int(round(float(deployment_cost()) * CareerStateScript.deposit_rate(int(profile.level))))
+	return int(round(float(deployment_setup_fee()) * CareerStateScript.deposit_rate(int(profile.level))))
 
 
 ## 押金：出击时收，成功全退，失败没收。钱不够返回 false 且不扣款。
@@ -4424,6 +4475,37 @@ func _sell_run_weapons() -> int:
 	if total > 0:
 		earn(total)
 	return total
+
+
+## 阵亡/中止时的实物掉落：带进场的非开局武器与所穿非开局装具各扣一份。
+## 返回被扣掉的 id 列表（结算面板/自检读）。
+func _lose_run_equipment() -> Array[String]:
+	var lost: Array[String] = []
+	for raw in deployed_weapon_ids:
+		var wid := String(raw)
+		if wid == "" or STARTER_WEAPONS.has(wid):
+			continue
+		var wi := owned_weapons.find(wid)
+		if wi >= 0:
+			owned_weapons.remove_at(wi)
+			lost.append(wid)
+	var lo := player_loadout
+	var wear: Array[String] = [String(lo.carrier_id), String(lo.helmet_id),
+		String(lo.mask_id), String(lo.headset_id), String(lo.rig_id)]
+	if not lo.plate_parts.is_empty():
+		wear.append(plate_gear_id(lo.plate_material, lo.plate_level))
+	for raw in wear:
+		var gid := String(raw)
+		if gid == "" or STARTER_GEAR.has(gid) or gear_kind(gid) == "":
+			continue
+		var gi := owned_gear.find(gid)
+		if gi >= 0:
+			owned_gear.remove_at(gi)
+			lost.append(gid)
+	if not lost.is_empty():
+		sanitize_gear()
+		_save_armory()
+	return lost
 
 
 ## 失败/中止：捡来的枪不带走，配装照样还原。

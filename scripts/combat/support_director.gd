@@ -327,7 +327,8 @@ func _ready() -> void:
 
 
 ## 主机侧：客户端请求了支援，这里执行一次并广播给所有客户端复刻。
-func _on_host_support_requested(kind: String, pos: Vector3, from_player: bool) -> void:
+## caller_id 是呼叫者的 peer id（来自 RPC 发送方），直升机索敌据此豁免呼叫者本人。
+func _on_host_support_requested(kind: String, pos: Vector3, from_player: bool, caller_id := 0) -> void:
 	if not multiplayer.is_server():
 		return
 	last_call_kind = kind
@@ -335,12 +336,12 @@ func _on_host_support_requested(kind: String, pos: Vector3, from_player: bool) -
 	_lead_started = _now()
 	_lead_kind = kind
 	_register_incoming(kind, pos)
-	_run_strike(kind, pos, from_player)
-	Net.broadcast_support_call(kind, pos, from_player)
+	_run_strike(kind, pos, from_player, false, caller_id)
+	Net.broadcast_support_call(kind, pos, from_player, caller_id)
 
 
 ## 客户端侧：主机已经执行过，这里只复刻视觉，不结算任何伤害。
-func _on_support_broadcast(kind: String, pos: Vector3, from_player: bool) -> void:
+func _on_support_broadcast(kind: String, pos: Vector3, from_player: bool, caller_id := 0) -> void:
 	if multiplayer.is_server():
 		return
 	last_call_kind = kind
@@ -348,7 +349,7 @@ func _on_support_broadcast(kind: String, pos: Vector3, from_player: bool) -> voi
 	_lead_started = _now()
 	_lead_kind = kind
 	_register_incoming(kind, pos)
-	_run_strike(kind, pos, from_player, true)
+	_run_strike(kind, pos, from_player, true, caller_id)
 
 
 func _on_recon_targets(center: Vector3, indices: PackedInt32Array) -> void:
@@ -503,15 +504,20 @@ func request_support(kind: String, pos: Vector3, from_player: bool) -> bool:
 	_register_incoming(kind, pos)
 	# 联机：只有主机执行打击与伤害。客户端只把请求转给主机，自己等广播回来做视觉复刻。
 	# 冷却在两端各自按本地时间计，主机不替别人算——否则两端计时会互相打架。
+	# 呼叫者身份：联机玩家用本机 peer id，主机侧的本地玩家也是自己的 unique id；
+	# AI / 单机传 0（不豁免任何人）。主机在 RPC 里另取发送方 id，不信任客户端上报。
+	var caller_id := 0
+	if from_player and Net.online():
+		caller_id = int(multiplayer.get_unique_id())
 	if Net.online() and not multiplayer.is_server():
 		if not Net.request_support_on_host(kind, pos, from_player):
 			# 还没和主机连上：本地只放视觉，不结算伤害，也不广播，等下一发走正常链路。
-			_run_strike(kind, pos, from_player, true)
+			_run_strike(kind, pos, from_player, true, 0)
 		return true
 	# 呼叫与执行解耦：await 写在这种小方法里，调用方（标记弹爆炸）不需要等。
-	_run_strike(kind, pos, from_player)
+	_run_strike(kind, pos, from_player, false, caller_id)
 	if Net.online() and multiplayer.is_server():
-		Net.broadcast_support_call(kind, pos, from_player)
+		Net.broadcast_support_call(kind, pos, from_player, caller_id)
 	return true
 
 
@@ -2793,7 +2799,11 @@ func _bullet_impact(point: Vector3, damage: float, from_player: bool, caller_id:
 	if best == null:
 		return
 	# 侧射时受击方向要沿弹道，否则 AI 的受击反应与血雾方向永远写死成"从头顶来"。
-	if best.has_method("take_hit"):
+	# 签名不一致：Player.take_hit(amount, part, ammo_id, armor_part, from_dir) 第 3 参是 String，
+	# 直接传 Vector3 会抛类型错误中断结算；替身与 AI 的 take_hit 才是三参 (amount, part, from_dir)。
+	if best is Player:
+		(best as Player).take_hit(damage, "chest", "", "", hit_dir)
+	elif best.has_method("take_hit"):
 		best.take_hit(damage, "chest", hit_dir)
 	elif best.has_method("take_damage"):
 		best.take_damage(damage, hit_dir)

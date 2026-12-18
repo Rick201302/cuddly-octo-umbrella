@@ -52,6 +52,8 @@ func setup(main_node: Node, player_node: Node) -> void:
 	Net.round_begin.connect(_on_net_round_begin)
 	# 有人掉线：剩一个人时没有对手可打，直接判剩者整场胜，否则会永远卡在当前小局。
 	Net.peer_left.connect(_on_peer_left)
+	# 禁用玩家增援局：有人阵亡淘汰后只剩一人时，由主机判他赢下本小局。
+	Net.peer_eliminated.connect(notify_eliminated)
 	set_process(true)
 
 
@@ -177,7 +179,10 @@ func _finish_round(winner_id: int, round_kills: int, gap: int, forfeit := false)
 		"gap": gap,
 		"team_wins": GameState.team_wins.duplicate(true),
 		"round_scores": round_scores,
+		# 绝对 Unix 时间只做兼容/日志；各端倒计时优先用 settle_ms 相对时长，
+		# 避免两端系统时钟差把 10 秒面板变成 0 秒或几十秒。
 		"deadline_unix_msec": int(Time.get_unix_time_from_system() * 1000.0) + SETTLE_MS,
+		"settle_ms": SETTLE_MS,
 		"match_over": series_over,
 		"series_winner_id": series_id if series_over else 0,
 		"series_winner_slot": series_slot if series_over else -1,
@@ -205,6 +210,7 @@ func _finish_series_by_forfeit(winner_id: int) -> void:
 	payload["series_winner_id"] = winner_id
 	payload["series_winner_slot"] = Net.slot_of(winner_id) if winner_id > 0 else -1
 	payload["deadline_unix_msec"] = int(Time.get_unix_time_from_system() * 1000.0) + 2000
+	payload["settle_ms"] = 2000
 	if not payload.has("round_index"):
 		payload["round_index"] = maxi(GameState.round_index, 1)
 	if not payload.has("team_wins"):
@@ -305,8 +311,10 @@ func _start_round_host() -> void:
 		"target_wins": GameState.match_target_wins,
 		"overtime": _overtime,
 		"loadouts": loadouts,
-		# 3 秒准备：给的是绝对 Unix 毫秒，客户端按本地时间折算，起跑线一致。
+		# 3 秒准备：ready_ms 是本端收到后还需等待的相对时长（不依赖两端时钟同步）；
+		# ready_unix_msec 保留给旧客户端/自检的兼容断言。
 		"ready_unix_msec": int(Time.get_unix_time_from_system() * 1000.0) + READY_MS,
+		"ready_ms": READY_MS,
 	}
 	# 对齐累计统计，再开下一局（客户端据此刷新排行榜）。
 	Net.broadcast_scores()
@@ -339,12 +347,18 @@ func _on_net_round_result(payload: Dictionary) -> void:
 		return
 	_shown_result_round = index
 	_settling = true
-	# 用主机给的 Unix 截止时间折算本地 ticks，避免各端展示时长不一致。
+	# 结算展示时长：优先用主机给的相对时长 settle_ms，重新折算成本机 ticks。
+	# 旧包没有 settle_ms 才退回 Unix 截止时间；两端时钟偏差再大也不会把面板拖成 0 秒/几十秒。
 	_settle_deadline_msec = Time.get_ticks_msec() + SETTLE_MS
-	var deadline_unix := int(payload.get("deadline_unix_msec", 0))
-	if deadline_unix > 0:
-		var now_unix := int(Time.get_unix_time_from_system() * 1000.0)
-		_settle_deadline_msec = Time.get_ticks_msec() + maxi(deadline_unix - now_unix, 0)
+	if payload.has("settle_ms"):
+		var settle_ms := clampi(int(payload.get("settle_ms", SETTLE_MS)), 0, 120000)
+		_settle_deadline_msec = Time.get_ticks_msec() + settle_ms
+	else:
+		var deadline_unix := int(payload.get("deadline_unix_msec", 0))
+		if deadline_unix > 0:
+			var now_unix := int(Time.get_unix_time_from_system() * 1000.0)
+			var left := clampi(deadline_unix - now_unix, 0, 120000)
+			_settle_deadline_msec = Time.get_ticks_msec() + left
 	if bool(payload.get("match_over", false)):
 		_match_over_sent = true
 	# 配装提交不在这里做：10 秒结算面板里还能改，截止时由 _process 再提交一次。
@@ -379,9 +393,44 @@ func _round_field(field: String) -> Dictionary:
 
 
 func _delta(base: Dictionary, peer_id: int, total: int) -> int:
+	# 中途加入的玩家不在小局基线里：他加入前没有战绩，累计值就是本小局增量。
+	# 以前这里返回 0，导致中途加入者击杀永远记成 0、战报空白、也不会触发结算。
 	if not base.has(peer_id):
-		return 0
+		return maxi(total, 0)
 	return maxi(total - int(base[peer_id]), 0)
+
+
+## 主机：禁用玩家增援局里有人阵亡。只剩一名未淘汰的玩家时直接判他赢下本小局
+## （按普通小局结算，系列赛继续）；全灭或还有多人存活时先不开新局。
+func notify_eliminated(peer_id: int) -> void:
+	if not _active or _settling or _match_over_sent:
+		return
+	if not Net.online() or not multiplayer.is_server():
+		return
+	if peer_id <= 0:
+		return
+	# 只统计计分表里的玩家（主机自己与已连上的客户端）；scores 可能滞后一帧，
+	# 淘汰者一定在 scores 里，没在的 peer 直接忽略。
+	if not Net.scores.has(peer_id):
+		return
+	var survivors: Array = []
+	for raw_id in Net.scores.keys():
+		var pid := int(raw_id)
+		if not Net.eliminated.has(pid):
+			survivors.append(pid)
+	if survivors.size() != 1:
+		return
+	var winner_id := int(survivors[0])
+	if winner_id == 0:
+		return
+	var round_kills := _round_field("kills")
+	var best := int(round_kills.get(winner_id, 0))
+	var second := 0
+	for raw_key in round_kills.keys():
+		if int(raw_key) == winner_id:
+			continue
+		second = maxi(second, int(round_kills[raw_key]))
+	_finish_round(winner_id, maxi(best, 1), maxi(best - second, 0))
 
 
 func _peer_for_slot(slot: int) -> int:

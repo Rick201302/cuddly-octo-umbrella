@@ -495,6 +495,13 @@ const RIG_TEMPLATES := {
 			{"id": "backpack", "name": "背包", "x": 0, "y": 2, "w": 10, "h": 5, "quick": false, "accept": ["*"]},
 		],
 	},
+	# 配装台「仓库」盘：退取两用的实物库，只做摆放视图，不是可穿戴胸挂（不进 RIG_ORDER）。
+	"rig_stash": {
+		"name": "仓库", "cols": 8, "rows": 24,
+		"zones": [
+			{"id": "stash", "name": "", "x": 0, "y": 0, "w": 8, "h": 24, "quick": false, "accept": ["*"]},
+		],
+	},
 }
 
 var _rig_id := ""

@@ -532,28 +532,32 @@ func _ready() -> void:
 	else:
 		print("SMOKE: 霰弹枪 8 挡备弹 OK (56 发)")
 
-	# 部署费显示口径：weapon_deploy_fee(id) 与 deployment_cost() 的武器差额一致。
+	# 部署费已取消：实扣 deployment_cost() 恒为 0；weapon_deploy_fee 只作生涯合同计价基准，
+	# 与原始分项 _deployment_cost_breakdown_raw().weapons 的差额保持一致。
 	var saved_wids: Array[String] = GameState.deployed_weapon_ids.duplicate()
 	GameState.deployed_weapon_ids.clear()
 	GameState.deployed_weapon_ids.append("ar15")
 	var cost_one := GameState.deployment_cost()
+	var raw_one := int(GameState._deployment_cost_breakdown_raw().get("weapons", 0))
 	GameState.deployed_weapon_ids.append("dmr")
 	var cost_two := GameState.deployment_cost()
-	var fee_diff: int = cost_two - cost_one
+	var raw_two := int(GameState._deployment_cost_breakdown_raw().get("weapons", 0))
+	var fee_diff: int = raw_two - raw_one
 	# 期望值直接从当前枪价算，改价格时不需要再回来改测试。
 	var ar_fee := GameState.weapon_deploy_fee("ar15")
 	var dmr_fee := GameState.weapon_deploy_fee("dmr")
-	var fee_ok: bool = ar_fee == int(round(float(ar15.price) * 0.1)) \
-		and fee_diff == dmr_fee
+	var dmr_estimate := int(round(float(GameState.weapon_price_of("dmr")) * 0.1))
+	var fee_ok: bool = cost_one == 0 and cost_two == 0 and ar_fee == 0 and dmr_fee == 0 \
+		and dmr_estimate == fee_diff
 	GameState.deployed_weapon_ids.clear()
 	for wid: String in saved_wids:
 		GameState.deployed_weapon_ids.append(wid)
 	if not fee_ok:
-		push_error("SMOKE: 部署费显示不一致 (M4A1 整备 %d, M14 差额 %d / 显示 %d)" % [
-			ar_fee, fee_diff, dmr_fee])
+		push_error("SMOKE: 部署费口径异常 (实扣 %d/%d, M4A1 估价 %d, M14 估价差额 %d / 显示 %d)" % [
+			cost_one, cost_two, ar_fee, fee_diff, dmr_fee])
 		_fail()
 	else:
-		print("SMOKE: 部署费显示口径 OK (M4A1 ¥%d / M14 ¥%d)" % [ar_fee, dmr_fee])
+		print("SMOKE: 部署费取消 / 生涯估价口径 OK (M4A1 ¥%d / M14 ¥%d)" % [ar_fee, dmr_fee])
 
 	# 枪管：付费枪管必须能买断并装到步枪上。旧版没有购买入口，所有枪都卡在标准枪管。
 	# F1 全解锁 / 训练场 / 战役下 armory_active() 会直接判为已拥有，没有"购买扣款"这回事。
@@ -709,16 +713,17 @@ func _ready() -> void:
 		else:
 			print("SMOKE: 医疗品打断保留 / 完成扣除 OK")
 	GameState.deployed_medical["medkit"] = 0
-	var cost_no_med := GameState.deployment_cost()
+	var cost_no_med := int(GameState._deployment_cost_breakdown_raw().get("medical", 0))
 	GameState.deployed_medical["medkit"] = 2
-	var cost_with_med := GameState.deployment_cost()
+	var cost_with_med := int(GameState._deployment_cost_breakdown_raw().get("medical", 0))
 	var med_unit := GameState.medical_price_of("medkit")
-	if med_unit <= 0 or cost_with_med - cost_no_med != med_unit * 2:
-		push_error("SMOKE: 医疗物资没有计入部署费 (unit=%d diff=%d)" % [
-			med_unit, cost_with_med - cost_no_med])
+	if med_unit <= 0 or cost_with_med - cost_no_med != med_unit * 2 \
+			or GameState.deployment_cost() != 0:
+		push_error("SMOKE: 医疗物资生涯估价异常 (unit=%d diff=%d 实扣=%d)" % [
+			med_unit, cost_with_med - cost_no_med, GameState.deployment_cost()])
 		_fail()
 	else:
-		print("SMOKE: 医疗物资部署计费 OK (急救包 ¥%d/个)" % med_unit)
+		print("SMOKE: 医疗物资生涯估价 OK (急救包 ¥%d/个，部署不实扣)" % med_unit)
 
 	# 止血粉：能全止，但读条比绷带长；绷带只压住一部分失血。
 	var hemo := Items.consumable("hemostatic")
@@ -891,19 +896,23 @@ func _ready() -> void:
 	GameState.deployed_weapon_ids.append("ar15")
 	GameState.deployed_slot_keys.clear()
 	GameState.deployed_slot_keys.append("large1")
+	# 部署费已取消：charge_deployment 只收保费（没选保险时实收 0）。
 	var deploy_cost := GameState.deployment_cost()
+	var total_due := GameState.deploy_total_cost()
 	# 兜底补钱：前面的自动部署已经扣过一次，余额可能不够再扣一笔。
-	GameState.credits = maxi(GameState.credits, deploy_cost + 1000)
+	GameState.credits = maxi(GameState.credits, total_due + 1000)
 	var credits_before := GameState.credits
 	var paid := GameState.charge_deployment()
-	if deploy_cost <= 0 or not paid or GameState.credits != credits_before - deploy_cost:
-		push_error("SMOKE: 部署费没有正确扣除 (cost=%d before=%d after=%d)" % [
-			deploy_cost, credits_before, GameState.credits])
+	if deploy_cost != 0 or total_due != GameState.insurance_premium() \
+			or not paid or GameState.credits != credits_before - total_due:
+		push_error("SMOKE: 部署扣费异常 (整备=%d 应付=%d before=%d after=%d)" % [
+			deploy_cost, total_due, credits_before, GameState.credits])
 		_fail()
 	else:
-		print("SMOKE: 部署扣费 OK (花费 %d)" % deploy_cost)
+		print("SMOKE: 部署不扣整备费 OK (本次应付 %d)" % total_due)
 
 	# 资金不足时必须拦截部署，不能先应用装备再扣费失败。
+	# 部署费取消后普通部署应付为 0，这里临时挂一笔押金制造正费用，验证拦截链路仍然有效。
 	var deploy_screen = main.get_node_or_null("DeployScreen")
 	if deploy_screen != null and player != null:
 		var credits_saved: int = GameState.credits
@@ -911,11 +920,14 @@ func _ready() -> void:
 		var slots_saved: Array[String] = GameState.deployed_slot_keys.duplicate()
 		var loadout_saved: Array[String] = player.loadout_ids.duplicate()
 		var inventory_saved: Dictionary = GameState.inventory.duplicate(true)
-		GameState.credits = 0
+		var deposit_saved: int = GameState.career_deposit
+		GameState.career_deposit = 500
+		GameState.credits = 100
 		var blocked := not bool(deploy_screen._deploy())
-		var unchanged: bool = GameState.credits == 0 \
+		var unchanged: bool = GameState.credits == 100 \
 			and player.loadout_ids == loadout_saved \
 			and GameState.inventory == inventory_saved
+		GameState.career_deposit = deposit_saved
 		GameState.credits = credits_saved
 		GameState.deployed_weapon_ids = weapons_saved
 		GameState.deployed_slot_keys = slots_saved

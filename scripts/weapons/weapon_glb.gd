@@ -220,6 +220,7 @@ static func _noise_rough_tex() -> NoiseTexture2D:
 ##   pattern 1 = 猎手（虎纹迷彩）
 ##   pattern 2 = 玄鸦（2/2 斜纹碳纤维 + 清漆层）
 ##   pattern 3 = 血纹（暗红枪铁 + 血斑 + 溅射血点 + 血挂，ASH-12 用）
+##   pattern 4 = 沙漠黄战损（FDE 底漆 + 棱边掉漆 + 划痕 + 浮尘，AA-12 用）
 const SKIN_SHADER := """
 shader_type spatial;
 render_mode cull_back, diffuse_burley, specular_schlick_ggx;
@@ -465,7 +466,7 @@ void fragment() {
 			coat_rough = mix(coat_rough, 0.30, ti);
 		}
 		coat = mix(1.0, 0.12, ti);
-	} else {
+	} else if (pattern == 3) {
 		// 血纹（ASH-12）：深血红枪铁 + 不规则血斑 + 溅射血点 + 血挂 + 抛壳口放射喷溅。
 		// 红色为主调：枪身本身就是泡过血的深红铁，血迹是更亮更新鲜的那一层。
 		vec3 body_dark = vec3(0.050, 0.010, 0.008);
@@ -509,6 +510,36 @@ void fragment() {
 		// 血层有厚度：法线往外推一点点
 		bump = NORMAL * mask * 0.0009;
 		micro_amt = 0.10;
+	} else if (pattern == 4) {
+		// 沙漠黄战损（AA-12）：FDE 底漆 + 棱边掉漆露钢 + 划痕 + 朝上面的浮尘。
+		vec3 tan_a = vec3(0.415, 0.320, 0.180);
+		vec3 tan_b = vec3(0.320, 0.240, 0.135);
+		vec3 tan_c = vec3(0.500, 0.410, 0.260);
+		float n1 = fbm(uv * 7.0 + vec2(2.3, 7.9));
+		float n2 = fbm(uv * 23.0 + vec2(5.1, 1.7));
+		col = mix(tan_a, tan_b, smoothstep(0.35, 0.70, n1));
+		col = mix(col, tan_c, smoothstep(0.55, 0.85, n2) * 0.45);
+		// 棱边：法线随位置的变化率（曲率，1/m）——倒角处大、平面为 0。
+		// 除以位置的变化量是为了让远近一致：直接用 fwidth(mnorm) 的话，
+		// 枪离远了每像素跨过的法线更多，整把枪会一起变成磨光的钢。
+		float curv = length(fwidth(mnorm)) / max(length(fwidth(mpos)), 1e-6);
+		float edge = smoothstep(120.0, 420.0, curv * (0.55 + 0.90 * n2));
+		// 常碰的地方整片磨薄
+		float rub = smoothstep(0.62, 0.86, fbm(uv * 3.2 + vec2(8.4, 3.1)));
+		float chip = clamp(edge * smoothstep(0.35, 0.65, vnoise(uv * 260.0))
+			+ rub * smoothstep(0.45, 0.75, vnoise(uv * 120.0)) * 0.80, 0.0, 1.0);
+		col = mix(col, vec3(0.115, 0.118, 0.125), chip);
+		// 划痕：沿枪身方向的细长亮线
+		float scr = smoothstep(0.93, 0.995, vnoise(vec2(uv.x * 380.0, uv.y * 11.0)));
+		col = mix(col, vec3(0.300, 0.270, 0.220), scr * 0.55);
+		// 浮尘：朝上的面积得多
+		float up = clamp(mnorm.y, 0.0, 1.0);
+		float dust = smoothstep(0.40, 0.80, fbm(uv * 9.0 + vec2(1.1, 4.4))) * (0.25 + 0.55 * up);
+		col = mix(col, vec3(0.520, 0.450, 0.330), dust * 0.55);
+		metal = mix(0.04, 0.75, chip);
+		rough = mix(0.62, 0.38, chip);
+		rough = mix(rough, 0.90, dust * 0.60);
+		micro_amt = 0.12;
 	}
 
 	NORMAL = normalize(NORMAL + bump);
@@ -540,6 +571,8 @@ static func _skin_material(mname: String) -> ShaderMaterial:
 			m.set_shader_parameter("pattern", 2)
 		"skin_blood":
 			m.set_shader_parameter("pattern", 3)
+		"skin_desert":
+			m.set_shader_parameter("pattern", 4)
 	return m
 
 static func _mat(mname: String) -> Material:

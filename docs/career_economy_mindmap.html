@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tactical Strike · 生涯经济思维导图（经验值 × 金钱）</title>
+<style>
+:root{--paper:#f7f5f0;--card:#fdfbf6;--ink:#22252a;--ink-soft:#4b4740;--muted:#6f6a60;--line:#ded7ca;--line-strong:#cfc7b8;--amber:#b4691a;--amber-soft:#f3e6d2;--teal:#2f6b5e;--brick:#a04b32;--ochre:#8a6d1f;--slate:#3c4a57;}
+*{box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei","Hiragino Sans GB",sans-serif;font-size:15px;line-height:1.62;-webkit-font-smoothing:antialiased;}
+button,input,select{font-family:inherit;}
+.page{max-width:1180px;margin:0 auto;padding:44px 28px 76px;}
+.mono{font-family:"Cascadia Mono","Consolas","Courier New",monospace;font-variant-numeric:tabular-nums;}
+.kicker{margin:0;font-size:12px;letter-spacing:.22em;color:var(--amber);font-weight:600;}
+h1{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",Georgia,serif;font-size:32px;line-height:1.28;font-weight:700;margin:12px 0 16px;letter-spacing:.01em;}
+.lede{margin:0;max-width:72ch;font-size:15px;line-height:1.62;color:var(--ink-soft);}
+.lede strong{color:var(--ink);font-weight:600;}
+.meta-row{margin-top:16px;font-size:12.5px;color:var(--muted);}
+.flow{margin-top:44px;border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:20px 0 22px;}
+.flow h2{margin:0 0 12px;font-size:12px;letter-spacing:.18em;color:var(--muted);font-weight:600;}
+.flow-steps{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px 26px;align-items:baseline;font-size:14.5px;}
+.flow-steps li{position:relative;color:var(--ink);}
+.flow-steps li:not(:last-child)::after{content:"→";position:absolute;right:-19px;color:#b0a898;}
+.flow-steps b{font-weight:600;color:var(--amber);}
+.flow-steps .step-x{color:var(--teal);font-weight:600;}
+.flow-steps .step-y{color:var(--brick);font-weight:600;}
+.map{display:grid;grid-template-columns:256px minmax(0,1fr);gap:40px;margin-top:52px;align-items:start;}
+.hub{position:sticky;top:24px;background:var(--card);border:1px solid var(--line-strong);border-left:4px solid var(--amber);padding:22px 22px 20px;}
+.hub-tag{margin:0 0 8px;font-size:11.5px;letter-spacing:.18em;color:var(--amber);font-weight:600;}
+.hub h2{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",Georgia,serif;font-size:21px;line-height:1.4;margin:0 0 10px;font-weight:700;}
+.hub p{margin:0;font-size:13.5px;line-height:1.6;color:var(--ink-soft);}
+.hub-actions{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;}
+.hub-actions button{border:1px solid var(--line-strong);background:transparent;color:var(--ink-soft);font-size:12.5px;padding:5px 10px;cursor:pointer;}
+.hub-actions button:hover{border-color:var(--amber);color:var(--amber);}
+.legend{margin-top:18px;padding-top:14px;border-top:1px dashed var(--line);display:grid;gap:7px;font-size:12.5px;color:var(--muted);}
+.legend span{display:flex;align-items:center;gap:8px;}
+.legend i{display:inline-block;width:9px;height:9px;background:var(--c);}
+.branches{position:relative;padding-left:28px;border-left:1px solid var(--line-strong);}
+.branch{position:relative;background:var(--card);border:1px solid var(--line);border-left:3px solid var(--c);margin-bottom:22px;}
+.branch::before{content:"";position:absolute;left:-29px;top:27px;width:29px;height:1px;background:var(--line-strong);}
+.branch:last-child{margin-bottom:0;}
+.branch-head{display:flex;width:100%;align-items:flex-start;justify-content:space-between;gap:14px;text-align:left;background:transparent;border:0;padding:16px 18px 15px;cursor:pointer;color:inherit;}
+.branch-head:hover{background:#f9f5ec;}
+.branch-head:focus-visible{outline:2px solid var(--amber);outline-offset:-2px;}
+.branch-title-wrap{display:block;min-width:0;}
+.branch-title{display:block;font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",Georgia,serif;font-size:18.5px;font-weight:700;line-height:1.4;}
+.branch-sub{display:block;margin-top:4px;font-size:13px;color:var(--muted);line-height:1.5;}
+.branch-num{color:var(--amber);font-size:13px;margin-right:8px;font-family:"Cascadia Mono","Consolas","Courier New",monospace;}
+.branch-toggle{flex:none;font-size:12px;color:var(--muted);border:1px solid var(--line-strong);padding:2px 8px;min-width:44px;text-align:center;margin-top:3px;}
+.branch-body{border-top:1px solid var(--line);padding:4px 18px 14px;}
+.branch[data-open="false"] .branch-body{display:none;}
+.leaf{display:grid;grid-template-columns:168px minmax(0,1fr);gap:4px 18px;padding:11px 0;border-bottom:1px dashed var(--line);}
+.leaf:last-child{border-bottom:0;}
+.leaf-key{margin:0;font-size:13px;color:var(--muted);line-height:1.55;}
+.leaf-val{margin:0;font-size:14.5px;line-height:1.6;color:var(--ink);}
+.leaf-val .mono{color:var(--amber);font-weight:600;font-size:14px;}
+.leaf-val em{font-style:normal;color:var(--teal);font-weight:600;}
+.leaf-val .loss{color:var(--brick);font-weight:600;}
+.leaf-val small{display:block;font-size:12.5px;color:var(--muted);margin-top:3px;line-height:1.55;}
+.calc{margin-top:56px;border-top:2px solid var(--ink);padding-top:24px;display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:40px;align-items:start;}
+.calc h2{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",Georgia,serif;font-size:22px;margin:0 0 6px;font-weight:700;}
+.calc-intro{margin:0 0 18px;font-size:13.5px;color:var(--muted);line-height:1.6;}
+.calc-form label{display:block;font-size:12.5px;color:var(--muted);margin:0 0 4px;letter-spacing:.04em;}
+.calc-form .field{margin-bottom:14px;}
+.calc-form input[type="number"],.calc-form select{width:100%;background:#fffdf8;border:1px solid var(--line-strong);padding:8px 10px;font-size:15px;color:var(--ink);border-radius:0;line-height:1.4;}
+.calc-form input:focus,.calc-form select:focus{outline:2px solid var(--amber);outline-offset:-1px;}
+.calc-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.calc-out{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--ink);padding:16px 20px 12px;}
+.out-row{display:flex;justify-content:space-between;gap:16px;align-items:baseline;padding:9px 0;border-bottom:1px dashed var(--line);font-size:14px;}
+.out-row:last-of-type{border-bottom:0;}
+.out-row span{color:var(--ink-soft);}
+.out-row strong{font-weight:600;color:var(--ink);white-space:nowrap;}
+.out-row strong.pos{color:var(--teal);}
+.out-row strong.neg{color:var(--brick);}
+.out-row.total{border-top:1px solid var(--line);margin-top:4px;padding-top:12px;font-size:15px;}
+.out-note{margin:10px 0 0;font-size:12.5px;color:var(--muted);line-height:1.55;}
+.notes{margin-top:56px;display:grid;gap:36px;max-width:78ch;}
+.notes h3{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",Georgia,serif;font-size:19px;margin:0 0 8px;font-weight:700;line-height:1.4;}
+.notes p{margin:0;font-size:15px;line-height:1.62;color:var(--ink-soft);border-left:2px solid #d9b072;padding-left:16px;}
+.notes p strong{color:var(--ink);font-weight:600;}
+footer{margin-top:52px;border-top:1px solid var(--line);padding-top:16px;font-size:12.5px;color:#7a7468;line-height:1.6;}
+footer code{font-family:"Cascadia Mono","Consolas","Courier New",monospace;font-size:12px;color:var(--ink-soft);}
+@media (max-width:860px){.map{grid-template-columns:1fr;gap:28px;}.hub{position:static;}.branches{padding-left:18px;}.branch::before{left:-19px;width:19px;}.calc{grid-template-columns:1fr;gap:26px;}}
+@media (max-width:560px){.page{padding:30px 18px 56px;}h1{font-size:28px;}.leaf{grid-template-columns:1fr;gap:2px;}.calc-row{grid-template-columns:1fr;}}
+@media print{.hub-actions,.branch-toggle{display:none;}.branch-body{display:block !important;}.hub{position:static;}}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="masthead">
+    <p class="kicker">TACTICAL STRIKE ／ 生涯模式经济口径</p>
+    <h1>经验值、美金与装备的关系</h1>
+    <p class="lede">经验值决定<strong>有没有资格买</strong>，美金决定<strong>买不买得起、这一趟带不带得走</strong>。等级拉开升级树节点、降低押金档位；美金在军需处/升级树买断资格，在出击前付押金与保费（部署费已取消，整备费只作估价基数），在结算时换回佣金、理赔与战利品折现。</p>
+    <p class="meta-row">口径来源：<span class="mono">progression.gd · career_contracts.gd · career_state.gd · insurance.gd · game_state.gd</span>（2026-12 当前代码）</p>
+  </header>
+
+  <section class="flow" aria-label="核心循环">
+    <h2>核心循环 · 一条主线</h2>
+    <ol class="flow-steps">
+      <li>接合同 / 出击</li>
+      <li><b>经验值</b> → 等级</li>
+      <li>等级打开<strong>升级树门槛</strong>与<strong>押金降档</strong></li>
+      <li>花<span class="step-y">美金</span>买断节点与装备</li>
+      <li>配装（塔科夫式：枪 / 装具 / 插板 / 胸挂 / 物资）</li>
+      <li>结算：<span class="step-x">佣金 + 押金退回 + 经验 + 战利品</span></li>
+      <li>继续投入下一单</li>
+    </ol>
+  </section>
+
+  <main class="map">
+    <aside class="hub" aria-label="中心节点与图例">
+      <p class="hub-tag">中心节点</p>
+      <h2>生涯经济系统<br>经验 × 金钱</h2>
+      <p>经验是<strong>资格线</strong>，美金是<strong>流通物</strong>。两者只在升级树与结算两处交汇。点击右侧分支可展开或收起细节。</p>
+      <div class="hub-actions">
+        <button type="button" data-action="expand">展开全部分支</button>
+        <button type="button" data-action="collapse">收起全部分支</button>
+      </div>
+      <div class="legend" aria-label="颜色图例">
+        <span><i style="--c:#b4691a"></i>经验与资格</span>
+        <span><i style="--c:#2f6b5e"></i>进账与返还</span>
+        <span><i style="--c:#a04b32"></i>支出与没收</span>
+        <span><i style="--c:#3c4a57"></i>装备与通路</span>
+      </div>
+    </aside>
+
+    <section class="branches" aria-label="思维导图分支">
+
+      <article class="branch" style="--c:#b4691a" data-open="true">
+        <button class="branch-head" type="button" aria-expanded="true">
+          <span class="branch-title-wrap">
+            <span class="branch-title"><span class="branch-num">01</span>经验值（XP）→ 等级</span>
+            <span class="branch-sub">只涨等级、开资格；本身不能当钱花，也不直接发装备</span>
+          </span>
+          <span class="branch-toggle">收起</span>
+        </button>
+        <div class="branch-body">
+          <div class="leaf"><p class="leaf-key">升级曲线</p><p class="leaf-val">升到下一级需要 <span class="mono">当前等级 × 1000 XP</span><small>1→2 需 1,000；2→3 需 2,000；… 门槛逐级递增（XP_PER_LEVEL = 1000，xp_to_next = 1000 × 等级）。</small></p></div>
+          <div class="leaf"><p class="leaf-key">等级上限</p><p class="leaf-val">最高 <span class="mono">30 级</span><small>满级后经验仍会累计但不升级；升至 30 级时经验清零（只作为生涯页展示）。</small></p></div>
+          <div class="leaf"><p class="leaf-key">经验来源</p><p class="leaf-val">成功交付合同 = <span class="mono">幕基础经验 × 评级系数</span><small>四幕基础经验：幕一 4,000 / 幕二 8,000 / 幕三 12,000 / 幕四 16,000。评级系数：D ×1.0、C ×1.25、B ×1.55、A ×1.9、S ×2.3。训练合同（第 1–4 张）也给经验，但不给佣金。</small></p></div>
+          <div class="leaf"><p class="leaf-key">经验换来的东西</p><p class="leaf-val"><em>资格</em>与<em>降档</em><small>① 升级树节点带“等级”门槛；② 押金比例按等级每 5 级降一档（45% → 12%）；③ 责任账单随等级减免（1 级 ×1.0 → 30 级 ×0.3）。经验本身不兑换美金，节点与买断仍要付美金。</small></p></div>
+          <div class="leaf"><p class="leaf-key">支线与主线</p><p class="leaf-val">主线合同：经验多、美金中等；支线（GIG）：美金多、经验少<small>两条线互补：缺资格刷主线，缺现金做支线与战利品变现。</small></p></div>
+        </div>
+      </article>
+
+      <article class="branch" style="--c:#a04b32" data-open="true">
+        <button class="branch-head" type="button" aria-expanded="true">
+          <span class="branch-title-wrap">
+            <span class="branch-title"><span class="branch-num">02</span>美金：三笔钱 + 现金池</span>
+            <span class="branch-sub">解锁费（永久不退）· 押金（可退，按等级分档）· 保费（整备费只作估价）</span>
+          </span>
+          <span class="branch-toggle">收起</span>
+        </button>
+        <div class="branch-body">
+          <div class="leaf"><p class="leaf-key">现金池</p><p class="leaf-val">开局现金 <span class="mono">$18,000</span>；二周目起步 <span class="mono">$3,000</span><small>所有支出与进账都走同一笔现金；明细在终端与结算页显示。</small></p></div>
+          <div class="leaf"><p class="leaf-key">① 解锁费（永久）</p><p class="leaf-val"><span class="loss">一次性支出，永久不退</span><small>军需处/军火库买断枪械、装具、插板、配件；升级树节点每档 <span class="mono">$1,500</span>（cost 档 × 1500）。买断后永久可用，可带入训练场与全部 PvP。</small></p></div>
+          <div class="leaf"><p class="leaf-key">② 整备费估价（不实扣）</p><p class="leaf-val"><span class="loss">部署费已取消：出发前不扣整备费</span><small>枪 / 防弹衣 / 插板 / 头盔按标价比例（费率 10%，DEPLOY_UPKEEP_RATE = 0.10）连同携带的弹药、医疗、投掷物、支援标记弹、设备/部署物一起估出「整备费估价」；它只作为押金、佣金与保险的计价基准，部署时实扣 0。</small></p></div>
+          <div class="leaf"><p class="leaf-key">③ 押金（可退）</p><p class="leaf-val">押金 = 整备费估价 × 等级档位比例<small>档位：1–5 级 45%｜6–10 级 38%｜11–15 级 30%｜16–20 级 24%｜21–25 级 18%｜26–30 级 12%。成功全额退回，失败没收。中途退出（abort）押金不退、丢失本局战利品，但不计失败。</small></p></div>
+          <div class="leaf"><p class="leaf-key">训练合同 1–4</p><p class="leaf-val">不收费、不扣押金<small>只走教学与靶场，不给佣金，但给经验，帮你把等级推上去。</small></p></div>
+        </div>
+      </article>
+
+      <article class="branch" style="--c:#2f6b5e" data-open="true">
+        <button class="branch-head" type="button" aria-expanded="true">
+          <span class="branch-title-wrap">
+            <span class="branch-title"><span class="branch-num">03</span>单局结算：成功 vs 失败</span>
+            <span class="branch-sub">佣金把整备费估价与评级乘在一起；失败留下押金损失与责任账单</span>
+          </span>
+          <span class="branch-toggle">收起</span>
+        </button>
+        <div class="branch-body">
+          <div class="leaf"><p class="leaf-key">成功 · 进账</p><p class="leaf-val"><em>佣金</em> = (整备费估价 × 0.9 + 500) × 评级系数<small>随机合同用此公式；固定剧情合同取合同表里的 pay。评级系数：D 1.0 / C 1.25 / B 1.55 / A 1.9 / S 2.3。</small></p></div>
+          <div class="leaf"><p class="leaf-key">成功 · 返还</p><p class="leaf-val"><em>押金全额退回</em> + 合同经验 + 战利品/缴获枪械当场折现<small>带回来的战利品与缴获武器在结算时自动变现进现金；带伤回基地的新增伤情可用医疗险报销（见 04）。</small></p></div>
+          <div class="leaf"><p class="leaf-key">成功 · 保费折扣</p><p class="leaf-val"><em>连续成功每局 -2% 保费</em>，最低六折<small>失败后连续存活计数清零。</small></p></div>
+          <div class="leaf"><p class="leaf-key">失败 · 没收</p><p class="leaf-val"><span class="loss">押金没收</span>，本局捡到的战利品与缴获枪械全部丢失<small>配装还原成出击那一套；保险只赔财产损失，不赔少赚的佣金。</small></p></div>
+          <div class="leaf"><p class="leaf-key">失败 · 责任账单</p><p class="leaf-val"><span class="loss">本次追责 = 押金 × 20% × 等级减免</span><small>等级减免从 1 级 ×1.0 线性降到 30 级 ×0.3。追责先记账，每 5 张合同结算一次，从当时现金里划扣；现金不够就停在 0、余额留作欠款。</small></p></div>
+          <div class="leaf"><p class="leaf-key">中途退出</p><p class="leaf-val">押金不退 + 战利品丢失，但<strong>不计失败次数、不推账单周期</strong><small>不走成功结算；想保装备就买装备返还险，而不是靠退出。</small></p></div>
+        </div>
+      </article>
+
+      <article class="branch" style="--c:#8a6d1f" data-open="true">
+        <button class="branch-head" type="button" aria-expanded="true">
+          <span class="branch-title-wrap">
+            <span class="branch-title"><span class="branch-num">04</span>保险：给失败止损（6 张保单）</span>
+            <span class="branch-sub">第 10 张主线完成后解锁；现金险每局最多 2 张，装备返还险每局最多 1 张</span>
+          </span>
+          <span class="branch-toggle">收起</span>
+        </button>
+        <div class="branch-body">
+          <div class="leaf"><p class="leaf-key">押金险</p><p class="leaf-val">保费 = 押金 <span class="mono">8%</span> → 阵亡被没收的押金赔 <em>70%</em></p></div>
+          <div class="leaf"><p class="leaf-key">装备险</p><p class="leaf-val">保费 = 受保物资 <span class="mono">12%</span> → 自带弹药/医疗赔 <em>60%</em>，单局上限 <span class="mono">$3,000</span></p></div>
+          <div class="leaf"><p class="leaf-key">责任险</p><p class="leaf-val">固定保费 <span class="mono">$80</span> → 抵掉本次公司追责（不记入账单）</p></div>
+          <div class="leaf"><p class="leaf-key">合同违约险</p><p class="leaf-val">保费 = 预计佣金 <span class="mono">15%</span> → 本次失败不计次数，同一张合同免费重打一次</p></div>
+          <div class="leaf"><p class="leaf-key">医疗险</p><p class="leaf-val">固定保费 <span class="mono">$120</span> → 本局新增伤情治疗费报 <em>60%</em>，单局上限 <span class="mono">$600</span><small>只赔这一局新添的伤，老伤不赔。</small></p></div>
+          <div class="leaf"><p class="leaf-key">装备返还险</p><p class="leaf-val">保费 = 被保枪械与配件估值 <span class="mono">10%</span> → 阵亡后延迟 <em>1 局</em>原物返还物资库<small>每局限 1 张、最多 12 件；不折现，直接还物；不占现金险的 2 张名额。</small></p></div>
+          <div class="leaf"><p class="leaf-key">无理赔折扣</p><p class="leaf-val">每连续成功 1 局，下局保费 <em>-2%</em>，最低 <span class="mono">6 折</span><small>所有保费在出击时随押金一起扣（部署费已取消）；活着回来保费不退。</small></p></div>
+        </div>
+      </article>
+
+      <article class="branch" style="--c:#3c4a57" data-open="true">
+        <button class="branch-head" type="button" aria-expanded="true">
+          <span class="branch-title-wrap">
+            <span class="branch-title"><span class="branch-num">05</span>升级树 · 装备 · 结局与周目</span>
+            <span class="branch-sub">等级 + 合同进度 + 前置节点 + 美金一起决定“能不能买”；60 张合同三结局</span>
+          </span>
+          <span class="branch-toggle">收起</span>
+        </button>
+        <div class="branch-body">
+          <div class="leaf"><p class="leaf-key">节点解锁四道门</p><p class="leaf-val"><strong>等级</strong> + <strong>合同进度</strong> + <strong>前置节点</strong> + <strong>特殊任务</strong>，再付美金<small>节点价 = cost 档 × $1,500。解锁只是拿到“购买资格”，军需处/军火库买断还要再付一次解锁费（永久拥有）。</small></p></div>
+          <div class="leaf"><p class="leaf-key">装备与配装</p><p class="leaf-val">枪 / 瞄具 / 配件 / 头盔 / 面罩 / 耳机 / 防弹衣 / 插板 / 胸挂 / 物资<small>生涯、训练场、联机对抗与死亡竞赛共用同一套塔科夫式配装与买断库；训练场与 PvP 资金无限、不扣真实现金、不写盘。</small></p></div>
+          <div class="leaf"><p class="leaf-key">战役（独立线）</p><p class="leaf-val">四章全部首通一次性 <span class="mono">$20,000</span><small>只在四章全通时发一次；前三章只记录、重玩不再发。</small></p></div>
+          <div class="leaf"><p class="leaf-key">结局判定（第 60 张）</p><p class="leaf-val"><strong>C · 知道太多</strong>：情报 ≥ 15 且档案 ≥ 10<br><strong>A · 收网</strong>：末 3 张窗口内现金曾达 <span class="mono">$95,000</span>，或终局花 <span class="mono">$25,000</span> 叫船撤离<br><strong>B · 留在里面</strong>：其余情况</p></div>
+          <div class="leaf"><p class="leaf-key">二周目</p><p class="leaf-val">现金、等级、装备<strong>不继承</strong><small>只继承特殊武器、可读剧情档案与成就；生涯进度整份重来、种子重掷，由公司垫付起步现金 $3,000。</small></p></div>
+        </div>
+      </article>
+
+    </section>
+  </main>
+
+  <section class="calc" aria-label="试算器">
+    <div>
+      <h2>算一笔账</h2>
+      <p class="calc-intro">按当前代码口径估算单局押金、佣金与经验（不含保险与战利品折现，仅帮助理解三者关系）。</p>
+      <div class="calc-form">
+        <div class="field"><label for="calc-fee">本局整备费估价（美金，仅计价）</label><input id="calc-fee" type="number" min="0" step="100" value="3000"></div>
+        <div class="calc-row">
+          <div class="field"><label for="calc-level">当前等级（1–30）</label><input id="calc-level" type="number" min="1" max="30" step="1" value="8"></div>
+          <div class="field"><label for="calc-rating">评级</label><select id="calc-rating"><option value="D">D ×1.0</option><option value="C">C ×1.25</option><option value="B" selected>B ×1.55</option><option value="A">A ×1.9</option><option value="S">S ×2.3</option></select></div>
+        </div>
+        <div class="calc-row">
+          <div class="field"><label for="calc-act">所在幕（基础经验）</label><select id="calc-act"><option value="0">幕一 · 4,000</option><option value="1" selected>幕二 · 8,000</option><option value="2">幕三 · 12,000</option><option value="3">幕四 · 16,000</option></select></div>
+          <div class="field"><label for="calc-outcome">结算结果</label><select id="calc-outcome"><option value="clear" selected>成功交付</option><option value="fail">失败 / 阵亡</option></select></div>
+        </div>
+      </div>
+    </div>
+    <div class="calc-out" aria-live="polite">
+      <div class="out-row"><span>押金档位</span><strong id="o-rate" class="mono">38%</strong></div>
+      <div class="out-row"><span>押金金额</span><strong id="o-deposit" class="mono">$1,140</strong></div>
+      <div class="out-row"><span>押金退回 / 没收</span><strong id="o-deposit-result" class="mono">+$1,140</strong></div>
+      <div class="out-row"><span>佣金（成功才有）</span><strong id="o-pay" class="mono">$4,960</strong></div>
+      <div class="out-row"><span>合同经验</span><strong id="o-xp" class="mono">+12,400 XP</strong></div>
+      <div class="out-row"><span>责任账单（失败记账）</span><strong id="o-liability" class="mono">$0</strong></div>
+      <div class="out-row total"><span>本局现金净变化（不含保险/战利品）</span><strong id="o-net" class="mono pos">+$1,960</strong></div>
+      <p class="out-note" id="o-note">部署费已取消：整备费估价只用于算押金/佣金；成功 = 佣金（押金先扣后退净 0）；失败 = −押金（责任账单另按每 5 张合同划扣）。</p>
+    </div>
+  </section>
+
+  <section class="notes" aria-label="最容易混淆的三组关系">
+    <div>
+      <h3>经验 ≠ 钱：经验买“资格”，美金买“东西”</h3>
+      <p>升级树节点同时检查等级、合同进度、前置节点、特殊任务与美金：<strong>等级不够，有钱也点不了；等级够了，仍要付 node_price。</strong> 解锁节点只拿到购买资格，军需处/军火库买断还要再付解锁费。所以“刷经验”和“攒钱”是两条并行任务，缺一不可。</p>
+    </div>
+    <div>
+      <h3>整备费估价 ≠ 押金：一个只算不扣，一个可退可没</h3>
+      <p>部署费已取消：整备费只按你带出去的枪、甲、插板、盔与携带物资估算，<strong>不在部署时实扣</strong>；押金按等级档位从整备费估价折算，<strong>成功全额退回、失败没收</strong>。押金档位随等级每 5 级降一次（45% → 12%），所以升级同时也在降低单局风险敞口。</p>
+    </div>
+    <div>
+      <h3>失败的真实代价：押金 + 责任账单，不止眼前一笔</h3>
+      <p>失败先没收押金并丢掉本局战利品与缴获，同时把“押金 × 20% × 等级减免”的责任金额记账，<strong>每 5 张合同从现金里划扣一次</strong>（现金见底就留作欠款）。保险只赔财产损失、不保输赢：押金险赔 70%、装备险赔 60%（上限 $3,000）、责任险免本次追责、合同违约险免一次失败计数并可免费重打，装备返还险则延迟 1 局原物返还——按需要挑，现金险每局最多 2 张。</p>
+    </div>
+  </section>
+
+  <footer>
+    <p>Tactical Strike · 生涯经济思维导图 · 数据口径取自当前仓库代码（<code>scripts/game/progression.gd</code>、<code>career_contracts.gd</code>、<code>career_state.gd</code>、<code>insurance.gd</code>、<code>game_state.gd</code>、<code>scripts/game/campaign.gd</code>）。若数值调整，请以代码与 <code>docs/游戏总览.md</code> 为准。</p>
+  </footer>
+</div>
+<script>
+(function(){
+  var branches = Array.prototype.slice.call(document.querySelectorAll(".branch"));
+  function setOpen(branch, open){
+    branch.setAttribute("data-open", open ? "true" : "false");
+    var head = branch.querySelector(".branch-head");
+    var sign = branch.querySelector(".branch-toggle");
+    if (head) { head.setAttribute("aria-expanded", open ? "true" : "false"); }
+    if (sign) { sign.textContent = open ? "收起" : "展开"; }
+  }
+  branches.forEach(function(branch){
+    var head = branch.querySelector(".branch-head");
+    if (!head) { return; }
+    setOpen(branch, branch.getAttribute("data-open") !== "false");
+    head.addEventListener("click", function(){
+      setOpen(branch, branch.getAttribute("data-open") === "false");
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-action]"), function(btn){
+    btn.addEventListener("click", function(){
+      var open = btn.getAttribute("data-action") === "expand";
+      branches.forEach(function(branch){ setOpen(branch, open); });
+    });
+  });
+  var feeEl = document.getElementById("calc-fee");
+  var levelEl = document.getElementById("calc-level");
+  var ratingEl = document.getElementById("calc-rating");
+  var actEl = document.getElementById("calc-act");
+  var outcomeEl = document.getElementById("calc-outcome");
+  var RATES = [0.45, 0.38, 0.30, 0.24, 0.18, 0.12];
+  var RATING_MULT = { D: 1.0, C: 1.25, B: 1.55, A: 1.9, S: 2.3 };
+  var ACT_XP = [4000, 8000, 12000, 16000];
+  function group(n){
+    return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function money(n){
+    var v = Math.round(n);
+    return (v < 0 ? "-$" : "$") + group(Math.abs(v));
+  }
+  function signedMoney(n){
+    var v = Math.round(n);
+    if (v > 0) { return "+$" + group(v); }
+    if (v < 0) { return "-$" + group(Math.abs(v)); }
+    return "$0";
+  }
+  function setText(id, text, cls){
+    var el = document.getElementById(id);
+    if (!el) { return; }
+    el.textContent = text;
+    if (cls !== undefined) { el.className = "mono" + (cls ? " " + cls : ""); }
+  }
+  function recalc(){
+    var fee = Math.max(0, Number(feeEl.value) || 0);
+    var level = Math.min(30, Math.max(1, Math.round(Number(levelEl.value) || 1)));
+    var rating = ratingEl.value;
+    var mult = RATING_MULT[rating] || 1.0;
+    var act = Number(actEl.value) || 0;
+    var clear = outcomeEl.value === "clear";
+    var idx = Math.min(5, Math.max(0, Math.floor((level - 1) / 5)));
+    var rate = RATES[idx];
+    var deposit = Math.round(fee * rate);
+    var pay = clear ? Math.round((fee * 0.9 + 500) * mult) : 0;
+    var xp = clear ? Math.round(ACT_XP[act] * mult) : 0;
+    var relief = 1 + (0.3 - 1) * Math.min(1, Math.max(0, (level - 1) / 29));
+    var liability = clear ? 0 : Math.round(deposit * 0.2 * relief);
+    var net = clear ? pay : (-deposit);
+    setText("o-rate", Math.round(rate * 100) + "%（" + level + " 级）");
+    setText("o-deposit", money(deposit));
+    setText("o-deposit-result", (clear ? "+$" : "-$") + group(deposit), clear ? "pos" : "neg");
+    setText("o-pay", clear ? ("+$" + group(pay)) : "—", clear ? "pos" : "");
+    setText("o-xp", clear ? ("+" + group(xp) + " XP") : "0 XP（失败不给经验）", clear ? "pos" : "");
+    setText("o-liability", clear ? "$0" : ("记账 " + money(liability)), clear ? "" : "neg");
+    setText("o-net", signedMoney(net), net >= 0 ? "pos" : "neg");
+    var note = clear
+      ? "成功：部署费已取消（整备费估价 " + money(fee) + " 不实扣）；押金 " + money(deposit) + " 先扣后退，净影响 0；佣金 +" + money(pay) + "；经验 +" + xp + " XP（评级 " + rating + " ×" + mult + "）。"
+      : "失败：部署费已取消（整备费估价 " + money(fee) + " 不实扣）；押金 " + money(deposit) + " 没收；责任账单记账 " + money(liability) + "（每 5 张合同从现金划扣）。";
+    var noteEl = document.getElementById("o-note");
+    if (noteEl) { noteEl.textContent = note; }
+  }
+  [feeEl, levelEl, ratingEl, actEl, outcomeEl].forEach(function(el){
+    if (!el) { return; }
+    el.addEventListener("input", recalc);
+    el.addEventListener("change", recalc);
+  });
+  recalc();
+})();
+</script>
+</body>
+</html>

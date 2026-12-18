@@ -466,7 +466,9 @@ func _check_shop() -> void:
 	var ok_ammo: bool = app.purchase("ammo", "ammo_556_m856a1")
 	_expect("军需处买新弹种", ok_ammo, String(app.get("_last_error")))
 	_expect("弹药入库存 30 发", GameState.item_count("ammo_556_m856a1") == 30, str(GameState.item_count("ammo_556_m856a1")))
-	# 未解锁配件拒绝且不扣款
+	# 未解锁配件拒绝且不扣款（存档里可能早已解锁该节点，先摘掉确保隔离）
+	if GameState.profile.unlocked.has("opt_scope6x"):
+		GameState.profile.unlocked.erase("opt_scope6x")
 	var credits_before2 := int(GameState.credits)
 	var ok_locked: bool = app.purchase("optic", "scope6x")
 	_expect("未解锁 8x 镜拒购", not ok_locked, str(ok_locked))

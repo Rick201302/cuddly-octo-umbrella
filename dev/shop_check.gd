@@ -288,7 +288,7 @@ func _test_supermarket() -> void:
 			if slot_after != null:
 				var buy_after := _buy_button(slot_after)
 				var st_after := _find_named(slot_after, "StatusLabel") as Label
-				_ok(buy_after != null and buy_after.disabled and buy_after.text == "已拥有", "已买断 ak74 按钮变为禁用的「已拥有」", buy_after.text if buy_after != null else "")
+				_ok(buy_after != null and not buy_after.disabled and buy_after.text == "补购", "已买断 ak74 按钮变为可再买的「补购」", buy_after.text if buy_after != null else "")
 				_ok(st_after != null and st_after.text == "已拥有", "已买断 ak74 货格状态为「已拥有」", st_after.text if st_after != null else "")
 	# 未解锁武器：按钮禁用，强行调用 purchase 不扣款
 	var locked_entry := {}

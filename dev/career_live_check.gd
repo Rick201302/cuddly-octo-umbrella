@@ -339,11 +339,12 @@ func _run_slot_inner(slot: int) -> void:
 	var premium := int(GameState.insurance_premium())
 	var credits_after_deploy := int(GameState.credits)
 	var level_at_deploy := int(GameState.profile.level)
-	_check(fee == GameState.deployment_cost(), "career_setup_fee=%d 应等于 deployment_cost()=%d" % [fee, GameState.deployment_cost()])
+	_check(fee == GameState.deployment_setup_fee(), "career_setup_fee=%d 应等于 deployment_setup_fee()=%d（只作押金/佣金/保险计价基准）" % [fee, GameState.deployment_setup_fee()])
+	_check(GameState.deployment_cost() == 0, "部署费已取消：deployment_cost() 应为 0，实际 %d" % GameState.deployment_cost())
 	_check(deposit == int(round(float(fee) * CareerStateScript.deposit_rate(level_at_deploy))),
 		"押金 %d 应等于 round(整备费 %d × 比例 %.2f)，level=%d" % [deposit, fee, CareerStateScript.deposit_rate(level_at_deploy), level_at_deploy])
-	_check(credits_after_deploy == int(baseline["credits"]) - fee - deposit - premium,
-		"部署后现金 %d 应等于 起始 %d - 整备费 %d - 押金 %d - 保费 %d" % [credits_after_deploy, int(baseline["credits"]), fee, deposit, premium])
+	_check(credits_after_deploy == int(baseline["credits"]) - deposit - premium,
+		"部署后现金 %d 应等于 起始 %d - 押金 %d - 保费 %d（部署费已取消，不扣计价整备费 %d）" % [credits_after_deploy, int(baseline["credits"]), deposit, premium, fee])
 	_check(deposit == 0 or bool(GameState.career_deposit_paid), "押金 %d 应已实扣（career_deposit_paid=true）" % deposit)
 	if kind == "training":
 		_check(fee == 0 and deposit == 0, "训练 slot2 整备费与押金应为 0，实际 fee=%d deposit=%d" % [fee, deposit])
@@ -507,7 +508,7 @@ func _validate_success(slot: int, contract: Dictionary, baseline: Dictionary, fe
 	_check(bool(csum.get("cleared", false)), "last_summary.cleared 应为 true")
 	_check(String(csum.get("title", "")) == String(contract.get("title", "")), "last_summary.title 应与合同一致")
 	_check(String(csum.get("rating", "")) == String(contract.get("rating", "")), "last_summary.rating 应为合同评级 %s" % String(contract.get("rating", "")))
-	_check(int(csum.get("setup_fee", -1)) == fee, "last_summary.setup_fee 应为实际整备费 %d，实际 %s" % [fee, str(csum.get("setup_fee", null))])
+	_check(int(csum.get("setup_fee", -1)) == fee, "last_summary.setup_fee 应为计价整备费 %d，实际 %s" % [fee, str(csum.get("setup_fee", null))])
 	var expected_xp := int(contract.get("xp", 0))
 	_check(int(csum.get("xp", -1)) == expected_xp, "last_summary.xp 应为合同 xp %d，实际 %s" % [expected_xp, str(csum.get("xp", null))])
 	var expected_pay := 0
@@ -612,9 +613,9 @@ func _run_fail_inner(slot: int) -> void:
 	var deposit := int(GameState.career_deposit)
 	var level_at_deploy := int(GameState.profile.level)
 	var credits_after_deploy := int(GameState.credits)
-	_check(fee > 0, "失败用例应选非训练合同（整备费 > 0），实际 fee=%d" % fee)
+	_check(fee > 0, "失败用例应选非训练合同（计价整备费 > 0），实际 fee=%d" % fee)
 	_check(deposit > 0, "失败用例押金应 > 0，实际 deposit=%d" % deposit)
-	_check(credits_after_deploy == int(baseline["credits"]) - fee - deposit - int(GameState.insurance_premium()), "部署扣费应为整备费+押金+保费")
+	_check(credits_after_deploy == int(baseline["credits"]) - deposit - int(GameState.insurance_premium()), "部署扣费应为押金+保费（部署费已取消，不扣计价整备费 %d）" % fee)
 	# 【引擎真实死亡信号】走 Player._die() → died.emit() → main._on_player_died → _settle(false)；
 	# 不是模拟账户调用 career_settle。
 	player.call("_die")

@@ -97,6 +97,8 @@ var _has_enemies := true
 var _built_map_size := ""
 var _built_enemy_count := -999
 var _dm_respawn_timer := -1.0
+## 已经发起过回大厅（防止断线信号与比赛结束协程重复切场景）。
+var _returning_to_lobby := false
 ## 死亡竞赛空投调度器；部署完成后才启动计时。
 ## 不写 AirdropManager 类型：新脚本首次编译前编辑器类缓存里还没有该类名。
 var airdrop: Node
@@ -215,6 +217,11 @@ func _ready() -> void:
 	if online:
 		Net.world_params_changed.connect(_on_world_params_changed)
 		Net.match_over.connect(_on_match_over)
+		# 对局中主机退出/连接断开也要有提示并回大厅，不能留在战场里无结算。
+		Net.connection_failed.connect(_on_net_connection_failed)
+	# 每次进入对抗/死斗部署都重新自动分配出生点：上一局手选的标记不能跨局带走，
+	# 否则后续对局两端可能被分到同一出生点/同一端（本次部署台里的手选仍会覆盖它）。
+	GameState.pvp_spawn_chosen = false
 	# 没手动选出生点时先把多人分到两端：主机南端，客户端北端。
 	if _player_vs_player and not GameState.pvp_spawn_chosen:
 		if _deathmatch:
@@ -1100,7 +1107,7 @@ func _on_deployed() -> void:
 	# 不是生涯局（普通单人 / 联机 / 训练场）就把大厅可能残留的合同清掉，免得别的模式结算时误算。
 	if GameState.career_pending:
 		# 传真实整备费：押金与佣金都按这一趟实际扣的钱算，不再用估价。
-		GameState.career_begin(GameState.deployment_cost())
+		GameState.career_begin(GameState.deployment_setup_fee())
 		_career_run = true
 		# 训练合同 1–4 零敌人：靶场按合同号摆好靶，这里接命中信号并放拾取物。
 		_setup_career_training()
@@ -1275,6 +1282,10 @@ func _exit_tree() -> void:
 
 ## 切回大厅前统一清掉暂停、鼠标和联机状态。
 func _return_to_lobby() -> void:
+	# 断线回调与比赛结束协程可能同时要求回大厅：只切一次场景。
+	if _returning_to_lobby:
+		return
+	_returning_to_lobby = true
 	# 生涯局中途回大厅不中止那一单：快照留着，「继续游戏」会回到这张图接着打。
 	# 真换模式（清剿/训练）时由 _on_deployed() 的 career_abort() 收尾。
 	GameState.career_pending = false
@@ -1285,6 +1296,17 @@ func _return_to_lobby() -> void:
 	if Net.online():
 		Net.leave()
 	get_tree().change_scene_to_file("res://scenes/lobby.tscn")
+
+
+## 联机断开（主机退出/连接失败）：之前只有大厅监听这个信号，对局中客户端断线后
+## 会留在 PvP 战场里无提示、不结算、死亡还能无限复活。现在提示后统一回大厅。
+func _on_net_connection_failed(reason: String) -> void:
+	if _returning_to_lobby:
+		return
+	if hud:
+		hud.show_banner(reason + " — 正在返回大厅", 3.0)
+	# 延迟一拍：信号来自 Net 的断线回调，等本帧收尾再切场景。
+	call_deferred("_return_to_lobby")
 
 
 ## 单机部署时改了地图大小/敌人数：重建关卡、小队和导航，玩家保持在当前状态。
@@ -1857,19 +1879,33 @@ func _on_player_died() -> void:
 	if _dm_respawn_timer >= 0.0:
 		return
 	if _player_vs_player:
+		# 死亡竞赛阵亡即爆装（只能靠捡空投/地面武器升级）；PVP 保留物品。
+		if _deathmatch:
+			_drop_death_inventory()
 		# PVP/死亡竞赛不结算：上报击杀归属，按可调复活时间重生。
 		if Net.online():
 			Net.report_death(Net.last_attacker_id)
-			# 这一杀可能刚好触发小局结算：结算横幅优先，别再弹重生提示。
+			# 这一杀可能刚好触发小局结算/淘汰判局：结算横幅优先，别再弹重生提示。
 			if match_flow != null and match_flow.in_settlement():
+				return
+			# “禁用玩家增援”一条命制：阵亡即本小局淘汰，不再进入重生计时。
+			# 主机已把淘汰广播给所有端；只剩一人时 match_flow 会判这一小局结束，
+			# 下一局 round_begin 再统一复活。
+			if GameState.rule_no_player_reinforce:
+				if hud:
+					hud.show_banner("阵亡 — 本小局无增援，等待下一局", 3.0)
 				return
 		# 单人死亡竞赛：本地记 AI 的击杀数，差值决定胜负。
 		if _deathmatch and not Net.online():
 			GameState.dm_ai_kills += 1
 			_on_solo_dm_score_changed()
-		# 死亡竞赛额外把背包全部爆在尸体位置；PVP 保留物品。
-		if _deathmatch:
-			_drop_death_inventory()
+		# 单机模式勾了“禁用玩家增援”：一条命，阵亡即判负收场。
+		if GameState.rule_no_player_reinforce and not Net.online():
+			if _deathmatch and not _match_over:
+				_solo_match_over(false, GameState.dm_player_kills - GameState.dm_ai_kills)
+			elif hud:
+				hud.show_banner("阵亡 — 本局无增援", 3.0)
+			return
 		var wait := maxf(0.1, GameState.respawn_time)
 		_dm_respawn_timer = wait
 		if hud:
@@ -2344,6 +2380,9 @@ func _on_pvp_round_begin(index: int, payload: Dictionary) -> void:
 		_apply_pvp_spawn()
 		player.revive_at(player.global_position)
 	var equipped := _apply_round_loadout(payload)
+	# 结算面板里改好的投掷物/医疗/支援携带量在这里落到库存与玩家身上，
+	# 否则面板改动只写 GameState 字段，新一局不生效。
+	_apply_round_supplies()
 	# 开局 3 秒准备：先冻结操作并倒计时，倒计时结束才真正开打。
 	_begin_round_ready(index, payload, equipped)
 
@@ -2373,11 +2412,17 @@ func _begin_round_ready(index: int, payload: Dictionary, equipped: bool) -> void
 		return
 	_ready_token += 1
 	var token := _ready_token
+	# 优先用主机给的相对时长 ready_ms（不依赖两端时钟同步）；
+	# 旧包没有该字段才退回 Unix 绝对时间折算。
 	var wait_msec := MatchFlowScript.READY_MS
-	var ready_unix := int(payload.get("ready_unix_msec", 0))
-	if ready_unix > 0:
-		var now_unix := int(Time.get_unix_time_from_system() * 1000.0)
-		wait_msec = clampi(ready_unix - now_unix, 0, MatchFlowScript.READY_MS)
+	if payload.has("ready_ms"):
+		wait_msec = clampi(int(payload.get("ready_ms", MatchFlowScript.READY_MS)),
+			0, MatchFlowScript.READY_MS)
+	else:
+		var ready_unix := int(payload.get("ready_unix_msec", 0))
+		if ready_unix > 0:
+			var now_unix := int(Time.get_unix_time_from_system() * 1000.0)
+			wait_msec = clampi(ready_unix - now_unix, 0, MatchFlowScript.READY_MS)
 	_set_round_locked(true, true)
 	var left := int(ceil(float(wait_msec) / 1000.0))
 	var extra := " ｜ 配装已更新" if equipped else ""
@@ -2448,10 +2493,32 @@ func _apply_round_attachments(raw: Dictionary) -> void:
 			GameState.attachments_by_weapon[wid] = merged
 
 
-## 清上一小局遗留的临时物：掉落箱、投掷物、烟雾、支援设备、弹孔。
+## 结算面板只改本端 GameState 的携带字典（投掷物/医疗/支援标记弹），没有走主机派发。
+## 新小局开始时把它落到库存与玩家身上：投掷物/医疗按携带量重设库存，
+## 支援标记弹重读 support_carry_by_type，否则上一局花掉后数量一直是旧值。
+func _apply_round_supplies() -> void:
+	for raw_id in GameState.THROWABLE_IDS:
+		var tid := String(raw_id)
+		var want := int(GameState.deployed_throwables.get(tid, 0))
+		GameState.set_item_count(tid, want if GameState.throwable_available(tid) else 0)
+	for raw_id in GameState.MEDICAL_IDS:
+		var mid := String(raw_id)
+		var want_med := int(GameState.deployed_medical.get(mid, 0))
+		GameState.set_item_count(mid, want_med if GameState.medical_available(mid) else 0)
+	GameState.clamp_support_carry()
+	if player != null and is_instance_valid(player) and player.has_method("reset_round_supplies"):
+		player.reset_round_supplies()
+	if player != null and is_instance_valid(player) and player.has_method("refresh_defib"):
+		player.refresh_defib()
+
+
+## 清上一小局遗留的临时物：掉落箱、投掷物、烟雾、支援设备、弹孔、部署物。
 func _clear_round_temp_objects() -> void:
 	if not is_inside_tree():
 		return
+	# 部署物（地雷/铁丝网/摄像头）同样不跨小局保留：以前这里漏了它，
+	# PvP 第二小局起上一局的地雷还在场，还占着每人每回合数量上限。
+	DeployField.clear_all()
 	for group in ["dropped_item", "grenades", "smoke_clouds", "support_beacons",
 			"jammer_devices"]:
 		for node in get_tree().get_nodes_in_group(group):

@@ -43,6 +43,13 @@ func _await_world_ready(main_node: Node, timeout_s := 60.0) -> bool:
 
 func _ready() -> void:
 	GameState.skip_save_load = true
+	# 不继承真实存档槽里的临时开关（3 号槽可能留着 F1 的解锁全部），
+	# 否则 tree_gate / armory_active 全真，「未解锁 / 不可用」类断言会整片反转。
+	GameState.unlock_all = false
+	GameState.training_range = false
+	if GameState.campaign != null:
+		GameState.campaign.run_active = false
+		GameState.campaign.active_chapter = ""
 	await get_tree().process_frame
 
 	_check_career()

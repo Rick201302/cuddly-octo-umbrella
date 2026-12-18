@@ -12,12 +12,23 @@ const WeaponDefsScript := preload("res://scripts/weapons/weapon_defs.gd")
 
 const CATEGORIES := [
 	{"id": "weapon", "name": "武器"},
+	{"id": "gear", "name": "装具"},
 	{"id": "item", "name": "物品"},
 	{"id": "throwable", "name": "手雷"},
 	{"id": "support", "name": "支援标记物"},
 	{"id": "attachment", "name": "配件"},
 	{"id": "optic", "name": "瞄具"},
 	{"id": "ammo", "name": "弹药"},
+]
+## 装具分区下的二级筛选：按部位/类型看货，和塔科夫商人的装备页一样先分大类再分件。
+const GEAR_FILTERS := [
+	{"id": "all", "name": "全部"},
+	{"id": "helmet", "name": "头盔"},
+	{"id": "mask", "name": "面罩"},
+	{"id": "headset", "name": "耳机"},
+	{"id": "carrier", "name": "防弹衣"},
+	{"id": "plate", "name": "插板"},
+	{"id": "rig", "name": "胸挂"},
 ]
 const GRID_COLUMNS := 3
 const SLOT_SIZE := Vector2(196, 132)
@@ -267,6 +278,9 @@ var _feed: Label
 var _limits: Label
 var _tray: BackpackDrop
 var _tabs: Dictionary = {}
+var _gear_row: HBoxContainer = null
+var _gear_tabs: Dictionary = {}
+var _gear_filter := "all"
 var _category := "weapon"
 var _last_purchase: Dictionary = {}
 var _last_error := ""
@@ -337,6 +351,24 @@ func _build_tabs() -> void:
 		btn.set_meta("category", id)
 		row.add_child(btn)
 		_tabs[id] = btn
+	# 装具二级筛选条：只有切到装具分区才显示。
+	_gear_row = HBoxContainer.new()
+	_gear_row.name = "GearFilters"
+	_gear_row.add_theme_constant_override("separation", 4)
+	_gear_row.visible = false
+	add_child(_gear_row)
+	for gf in GEAR_FILTERS:
+		var gid := String(gf.get("id", ""))
+		var gbtn := Button.new()
+		gbtn.name = "GearFilter_" + gid
+		gbtn.text = String(gf.get("name", gid))
+		gbtn.focus_mode = Control.FOCUS_NONE
+		gbtn.custom_minimum_size = Vector2(76, 28)
+		gbtn.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)
+		gbtn.pressed.connect(_set_gear_filter.bind(gid))
+		gbtn.set_meta("gear_filter", gid)
+		_gear_row.add_child(gbtn)
+		_gear_tabs[gid] = gbtn
 
 
 func _build_body() -> void:
@@ -434,6 +466,13 @@ func _set_category(id: String) -> void:
 	_refresh()
 
 
+func _set_gear_filter(id: String) -> void:
+	if not _gear_tabs.has(id):
+		return
+	_gear_filter = id
+	_refresh()
+
+
 func _refresh() -> void:
 	if _grid == null:
 		return
@@ -444,8 +483,12 @@ func _refresh() -> void:
 		for c in CATEGORIES:
 			if String(c.get("id", "")) == id:
 				cat_name = String(c.get("name", id))
-		btn.text = "%s %d" % [cat_name, _entries(id).size()]
+		btn.text = "%s %d" % [cat_name, _tab_count(String(id))]
 		TacticalUIScript.style_tab_button(btn, String(id) == _category)
+	if _gear_row != null:
+		_gear_row.visible = _category == "gear"
+	for fid in _gear_tabs.keys():
+		TacticalUIScript.style_choice_button(_gear_tabs[fid], String(fid) == _gear_filter)
 	for c in _grid.get_children():
 		_grid.remove_child(c)
 		c.queue_free()
@@ -470,31 +513,40 @@ func _on_slot_picked(slot: GridSlot) -> void:
 func _entries(category: String) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	match category:
+		"gear":
+			out.append_array(_gear_entries())
 		"weapon":
 			for w in WeaponDefsScript.all():
 				var wid := String(w.id)
 				if WeaponDefsScript.ui_hidden(wid) or WeaponDefsScript.is_special(wid):
 					continue
-				var owned := GameState.weapon_owned(wid)
+				var copies := GameState.weapon_copies(wid)
+				var owned := copies > 0
 				var unlocked := GameState.weapon_unlocked(wid)
 				var gate: Dictionary = GameState.tree_gate("weapon", wid)
-				var can_buy := unlocked and not owned
+				var wprice := GameState.weapon_price_of(wid)
+				var can_buy := unlocked and wprice > 0 and not GameState.armory_active()
 				var action := "买断"
 				var status := "在售"
 				var tip := ""
 				if owned:
-					action = "已拥有"
+					action = "补购"
 					status = "已拥有"
-					tip = "已买断，可在部署台装配。"
-				elif not unlocked:
+					tip = "实物库存：再买一把备用，阵亡只掉带进场的那一份。"
+				if not unlocked:
+					can_buy = false
 					action = "未解锁"
 					status = "未解锁"
 					tip = String(gate.get("text", "升级树尚未解锁"))
+				elif GameState.armory_active():
+					can_buy = false
+					action = "已拥有" if owned else "未解锁"
+				var held := "∞" if copies >= 999 else str(copies)
 				out.append({
 					"cat": "weapon", "id": wid, "code": "WPN",
 					"name": String(w.display_name),
-					"sub": "口径 %s · 永久买断" % String(w.caliber),
-					"price": GameState.weapon_price_of(wid),
+					"sub": "口径 %s · 实物 %s" % [String(w.caliber), held],
+					"price": wprice,
 					"owned": owned, "status": status, "can_buy": can_buy, "action": action, "tip": tip,
 				})
 		"item":
@@ -616,6 +668,116 @@ func _entries(category: String) -> Array[Dictionary]:
 	return out
 
 
+## 分区标签上的件数：装具显示全部件数，不被二级筛选影响。
+func _tab_count(id: String) -> int:
+	if id != "gear":
+		return _entries(id).size()
+	var keep := _gear_filter
+	_gear_filter = "all"
+	var total := _gear_entries().size()
+	_gear_filter = keep
+	return total
+
+
+## 装具货格：头盔 / 面罩 / 耳机 / 防弹衣 / 插板 / 胸挂，全部买断制（走 GameState.buy_gear）。
+## 价格、挡弹率、重量直接取 Items 真源，和部署台/升级树同一口径。
+func _gear_entries() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var want := _gear_filter
+	if want == "all" or want == "helmet":
+		for helmet in ItemsScript.helmets():
+			var hid := String(helmet.get("id", ""))
+			var hprice := int(helmet.get("price", 0))
+			if hprice <= 0:
+				continue
+			var cut := String(ItemsScript.HELMET_CUT_NAMES.get(ItemsScript.helmet_cut(hid), ""))
+			out.append(_gear_card(hid, String(helmet.get("name", hid)), "HLM",
+				"%s · 护头 %d%% · %.1f kg" % [cut,
+					int(round(float(helmet.get("block", 0.0)) * 100.0)), float(helmet.get("weight", 0.0))],
+				hprice))
+	if want == "all" or want == "mask":
+		for mask in ItemsScript.masks():
+			var mkid := String(mask.get("id", ""))
+			var mprice := int(mask.get("price", 0))
+			if mprice <= 0:
+				continue
+			out.append(_gear_card(mkid, String(mask.get("name", mkid)), "MSK",
+				"挡脸 %d%% · %.2f kg" % [
+					int(round(float(mask.get("block", 0.0)) * 100.0)), float(mask.get("weight", 0.0))],
+				mprice))
+	if want == "all" or want == "headset":
+		for headset in ItemsScript.headsets():
+			var hsid := String(headset.get("id", ""))
+			var hsprice := int(headset.get("price", 0))
+			if hsprice <= 0:
+				continue
+			out.append(_gear_card(hsid, String(headset.get("name", hsid)), "HDS",
+				"耳鸣 %d%% · %.2f kg" % [
+					int(round(float(headset.get("tinnitus_mult", 1.0)) * 100.0)), float(headset.get("weight", 0.0))],
+				hsprice))
+	if want == "all" or want == "carrier":
+		for carrier in ItemsScript.armor_carriers():
+			var cid := String(carrier.get("id", ""))
+			var cprice := int(carrier.get("price", 0))
+			if cprice <= 0:
+				continue
+			out.append(_gear_card(cid, String(carrier.get("name", cid)), "ARM",
+				"%d 个挂板位 · %.1f kg" % [ItemsScript.carrier_parts(cid).size(), float(carrier.get("weight", 0.0))],
+				cprice))
+	if want == "all" or want == "plate":
+		for mat in ItemsScript.plate_materials():
+			var mid := String(mat.get("id", ""))
+			for lv in ItemsScript.plate_levels():
+				var lvl := int(lv.get("level", 0))
+				if lvl <= 0:
+					continue
+				var pid := GameState.plate_gear_id(mid, lvl)
+				out.append(_gear_card(pid, "%s插板 %s" % [String(mat.get("name", mid)), String(lv.get("name", ""))], "PLT",
+					"挡弹 %d%% · %.1f kg" % [
+						int(round(ItemsScript.plate_block(mid, lvl) * 100.0)), float(mat.get("weight", 0.0))],
+					ItemsScript.plate_price(mid, lvl)))
+	if want == "all" or want == "rig":
+		for rig in ItemsScript.rigs():
+			var rid := String(rig.get("id", ""))
+			var rprice := int(rig.get("price", 0))
+			if rprice <= 0:
+				continue
+			out.append(_gear_card(rid, String(rig.get("name", rid)), "RIG",
+				"弹匣 %d · 投掷 %d · 医疗 %d" % [int(rig.get("max_magazines", 0)),
+					int(rig.get("max_throwables", 0)), int(rig.get("max_medical", 0))],
+				rprice))
+	return out
+
+
+func _gear_card(id: String, name: String, code: String, sub: String, price: int) -> Dictionary:
+	var gate: Dictionary = GameState.tree_gate(GameState.gear_kind(id), GameState.gear_unlock_target(id))
+	# gear_unlocked() 额外放行开局三件与 0 价默认件，买断/补购门禁以它为准。
+	var unlocked := GameState.gear_unlocked(id)
+	var copies := GameState.gear_copies(id)
+	var owned := copies > 0
+	var can_buy := unlocked and price > 0 and not GameState.armory_active()
+	var action := "买断"
+	var status := "在售"
+	var tip := "买断后可在部署台配装上阵。"
+	if owned:
+		action = "补购" if unlocked else "已拥有"
+		status = "已拥有"
+		tip = "实物库存：再买一件备用，阵亡只掉穿进场的这一件。"
+	if not unlocked:
+		can_buy = false
+		action = "未解锁"
+		status = "未解锁"
+		tip = String(gate.get("text", "升级树尚未解锁"))
+	elif GameState.armory_active():
+		can_buy = false
+	# 实物库存：和武器货格一样在副标题标出持有份数（全解锁/0 价默认件视为无限）。
+	var held := "∞" if copies >= 999 else str(copies)
+	var shown_sub := "%s · 实物 %s" % [sub, held] if price > 0 else sub
+	return {
+		"cat": "gear", "id": id, "code": code, "name": name, "sub": shown_sub, "price": price,
+		"owned": owned, "status": status, "can_buy": can_buy, "action": action, "tip": tip,
+	}
+
 func _throwable_total() -> int:
 	var total := 0
 	for raw_id in GameState.THROWABLE_IDS:
@@ -649,6 +811,8 @@ func _attempt_purchase(entry: Dictionary) -> bool:
 	var before := int(GameState.credits)
 	var ok := false
 	match cat:
+		"gear":
+			ok = GameState.buy_gear(id)
 		"weapon":
 			ok = GameState.buy_weapon(id)
 		"item":

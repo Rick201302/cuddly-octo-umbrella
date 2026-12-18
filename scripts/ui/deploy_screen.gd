@@ -42,6 +42,9 @@ const TABS := [
 	{"id": "purchase", "name": "购买"},
 	{"id": "presets", "name": "配装"},
 ]
+## 旧版「装备」「物资」页签入口：武器页的塔科夫网格已覆盖全部类别，入口隐藏，
+## 但页面构建与 _set_tab 保留，兼容旧脚本/测试的程序化切页。
+const HIDDEN_TABS := ["gear", "supplies"]
 ## 每个分页内部的二级菜单。一级分页只放"这一类东西"，
 ## 二级菜单再按用途细分，避免单页里十几个区块竖着堆成一条长列表。
 const SUBTABS := {
@@ -471,8 +474,10 @@ func _build() -> void:
 		button.pressed.connect(_set_tab.bind(tab_id))
 		# 死亡竞赛不选枪/甲/物资，只保留任务页。
 		# 军火库不部署（不显示任务页），但「购买」页照常可用：升级树解锁后的配件/装具要在这里买断。
+		# 装备/物资旧页签已并入武器页网格，入口一律隐藏。
 		button.visible = (not (_is_deathmatch() and tab_id != "mission")
-			and not (_armory_mode and tab_id == "mission"))
+			and not (_armory_mode and tab_id == "mission")
+			and not HIDDEN_TABS.has(tab_id))
 		tab_row.add_child(button)
 		_tab_buttons[tab_id] = button
 	header.add_child(tab_row)
@@ -1269,8 +1274,13 @@ var _grid_notice := ""
 var _grid_ids: Array = []
 ## 上一次上棋盘的 key -> 显示名，部署拦截时拼提示用。
 var _grid_card_names: Dictionary = {}
-## 武器页是否切到网格摆放视图（默认 false：保留原来的武器列表 / 详情两栏）。
-var _weapon_grid_open := false
+## 武器页固定走双网格配装（仓库 → 出战），保留变量兼容旧自检读取。
+var _weapon_grid_open := true
+## 仓库网格实例（与出战盘 _grid_view 成对，跨盘拖拽在两者之间结算）。
+var _stash_view = null
+var _stash_info_label: Label = null
+var _weapon_page_scroll: ScrollContainer = null
+var _slot_row_host: VBoxContainer = null
 
 
 ## 整页重建。左右两栏各自的滚动位置要保住：挑完一把枪回来，
@@ -1278,61 +1288,640 @@ var _weapon_grid_open := false
 func _build_weapon_page() -> void:
 	if _weapon_page == null:
 		return
-	var keep_list: int = _weapon_list_scroll.scroll_vertical if _weapon_list_scroll != null else 0
-	var keep_detail: int = _weapon_detail_scroll.scroll_vertical if _weapon_detail_scroll != null else 0
-	var keep_list_ratio: float = _scroll_ratio(_weapon_list_scroll)
-	var keep_detail_ratio: float = _scroll_ratio(_weapon_detail_scroll)
+	var keep_scroll: int = _weapon_page_scroll.scroll_vertical if _weapon_page_scroll != null else 0
 	for child in _weapon_page.get_children():
 		_weapon_page.remove_child(child)
 		child.queue_free()
 	_weapon_list_scroll = null
 	_weapon_detail_scroll = null
+	_weapon_page_scroll = null
+	_grid_info_label = null
+	_grid_hint_label = null
+	_stash_info_label = null
+	_slot_row_host = null
 	if not SLOT_KEYS.has(_weapon_slot):
 		_weapon_slot = "large1"
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_weapon_page.add_child(scroll)
+	_weapon_page_scroll = scroll
 
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 10)
 	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	column.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_weapon_page.add_child(column)
+	scroll.add_child(column)
 
-	column.add_child(_weapon_slot_row())
-	var mode_row := HBoxContainer.new()
-	mode_row.add_theme_constant_override("separation", 8)
-	var mode_btn := Button.new()
-	mode_btn.set_meta("not_a_choice", true)
-	mode_btn.text = "返回列表" if _weapon_grid_open else "网格摆放"
-	mode_btn.custom_minimum_size = Vector2(96, 28)
-	mode_btn.pressed.connect(_toggle_weapon_grid)
-	mode_row.add_child(mode_btn)
-	column.add_child(mode_row)
-	if _weapon_grid_open:
-		_build_grid_board(column)
+	_slot_row_host = VBoxContainer.new()
+	_slot_row_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	column.add_child(_slot_row_host)
+	_slot_row_host.add_child(_weapon_slot_row())
+
+	# 塔科夫式双盘：左仓库实物网格，右出战物品栏网格；拖拽跨盘装备。
+	var board := HBoxContainer.new()
+	board.add_theme_constant_override("separation", 12)
+	board.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	column.add_child(board)
+	board.add_child(_stash_panel())
+	board.add_child(_loadout_panel())
+
+	var detail_w := maxf(_page_width() - 24.0, 640.0)
+	column.add_child(_weapon_detail_panel(detail_w))
+	_refresh_all_grids()
+	if keep_scroll > 0:
+		_restore_scroll(scroll, keep_scroll, 0.0)
+
+
+## ================================================================ 配装台双盘（仓库 → 出战）
+## 左盘列仓库里的实物武器/装具，拖到右盘＝装进本次配装；拖出右盘＝回仓库。
+## 右盘仍是同一张胸挂网格（枪位 + 携带物），装备槽横条显示所穿装具，点一下卸下。
+
+func _stash_panel() -> Control:
+	var panel := PanelContainer.new()
+	TacticalUIScript.style_card(panel, 12, 10)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	panel.add_child(column)
+	var head := _row()
+	column.add_child(head)
+	var title := _card_label("仓库", 15, TacticalUIScript.TEXT_PRIMARY, true)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	_stash_info_label = Label.new()
+	_stash_info_label.add_theme_font_size_override("font_size", 12)
+	_stash_info_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	head.add_child(_stash_info_label)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(0, 392)
+	column.add_child(scroll)
+	var view := _ensure_stash_view()
+	view.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	view.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	if view.get_parent() != null:
+		view.get_parent().remove_child(view)
+	scroll.add_child(view)
+	return panel
+
+
+func _loadout_panel() -> Control:
+	var panel := PanelContainer.new()
+	TacticalUIScript.style_card(panel, 12, 10)
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	panel.add_child(column)
+	var head := _row()
+	column.add_child(head)
+	var title := _card_label("出战物品栏", 15, TacticalUIScript.TEXT_PRIMARY, true)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	_grid_info_label = Label.new()
+	_grid_info_label.add_theme_font_size_override("font_size", 12)
+	_grid_info_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+	head.add_child(_grid_info_label)
+	column.add_child(_equipped_gear_row())
+	_grid_hint_label = Label.new()
+	_grid_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_grid_hint_label.add_theme_font_size_override("font_size", 12)
+	_grid_hint_label.visible = false
+	column.add_child(_grid_hint_label)
+	var host := VBoxContainer.new()
+	host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(host)
+	var view := _ensure_grid_view()
+	view.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	if view.get_parent() != null:
+		view.get_parent().remove_child(view)
+	host.add_child(view)
+	return panel
+
+
+func _ensure_stash_view() -> Control:
+	if _stash_view != null and is_instance_valid(_stash_view):
+		return _stash_view
+	_stash_view = InventoryGridViewScript.new()
+	_stash_view.name = "StashGrid"
+	_stash_view.cell_size = 48.0
+	_stash_view.external_drop_handler = Callable(self, "_on_stash_external_drop")
+	_stash_view.card_activated.connect(_on_stash_card_activated)
+	return _stash_view
+
+
+func _refresh_all_grids() -> void:
+	_refresh_grid_board()
+	_refresh_stash_board()
+
+
+## 仓库网格：开局自带 + 实购买入的武器/装具，扣掉已装上出战的份；全解锁模式按每种 1 件列。
+func _stash_stock() -> Array:
+	var out: Array = []
+	var total_cards := 0
+	var carried: Dictionary = {}
+	for raw_slot in SLOT_KEYS:
+		var wid := String(_loadout_ids.get(String(raw_slot), ""))
+		if wid != "":
+			carried[wid] = int(carried.get(wid, 0)) + 1
+	for def: WeaponDef in WeaponDefs.all():
+		if total_cards >= 40:
+			break
+		var wid := String(def.id)
+		if WeaponDefs.ui_hidden(wid) or not GameState.match_weapon_allowed(wid):
+			continue
+		if not GameState.weapon_unlocked(wid):
+			continue
+		var copies := GameState.weapon_copies(wid)
+		if copies <= 0:
+			continue
+		if copies >= 999:
+			copies = 1
+		var left := copies - int(carried.get(wid, 0))
+		if left <= 0:
+			continue
+		var n := mini(left, 40 - total_cards)
+		out.append({"kind": "weapon", "id": wid, "count": n})
+		total_cards += n
+	for raw_gid in GameState.gear_catalog_ids():
+		if total_cards >= 140:
+			break
+		var gid := String(raw_gid)
+		if not GameState.gear_available(gid):
+			continue
+		var gcop := GameState.gear_copies(gid)
+		if gcop <= 0:
+			continue
+		if gcop >= 999:
+			gcop = 1
+		var gleft := gcop - (1 if _gear_equipped(gid) else 0)
+		if gleft <= 0:
+			continue
+		var gn := mini(gleft, 140 - total_cards)
+		out.append({"kind": "gear", "id": gid, "count": gn})
+		total_cards += gn
+	# 投掷物 / 医疗 / 支援标记弹：已解锁且买断的才列在仓库里；拖进出战栏＝携带。
+	for raw in GameState.THROWABLE_IDS:
+		var tid := String(raw)
+		if not GameState.throwable_available(tid):
+			continue
+		out.append({"kind": "throwable", "id": tid, "count": 1})
+		total_cards += 1
+	for raw in GameState.MEDICAL_IDS:
+		var mid := String(raw)
+		if not GameState.medical_available(mid):
+			continue
+		out.append({"kind": "medical", "id": mid, "count": 1})
+		total_cards += 1
+	for raw in GameState.SUPPORT_PRICES.keys():
+		var sid := String(raw)
+		if not GameState.support_available(sid):
+			continue
+		out.append({"kind": "support", "id": sid, "count": 1})
+		total_cards += 1
+	# 手持道具 / 部署物：实物份数扣掉当前携带中的那一件后各列一张卡。
+	for entry: Dictionary in GearDefs.equipment():
+		var eid := String(entry.get("id", ""))
+		if not GameState.gear_available(eid):
+			continue
+		var ecop := GameState.gear_copies(eid)
+		if ecop <= 0:
+			continue
+		if ecop >= 999:
+			ecop = 1
+		if String(GameState.equipped_equipment) == eid:
+			ecop -= 1
+		var en := mini(ecop, maxi(0, 140 - total_cards))
+		if en <= 0:
+			continue
+		out.append({"kind": "equipment", "id": eid, "count": en})
+		total_cards += en
+	for entry: Dictionary in GearDefs.deployables():
+		var did := String(entry.get("id", ""))
+		if not GameState.gear_available(did):
+			continue
+		var dcop := GameState.gear_copies(did)
+		if dcop <= 0:
+			continue
+		if dcop >= 999:
+			dcop = 1
+		if GameState.carried_deployables.has(did):
+			dcop -= 1
+		var dn := mini(dcop, maxi(0, 140 - total_cards))
+		if dn <= 0:
+			continue
+		out.append({"kind": "deployable", "id": did, "count": dn})
+		total_cards += dn
+	return out
+
+
+func _gear_equipped(gid: String) -> bool:
+	if gid == "":
+		return false
+	var lo := GameState.player_loadout
+	if gid == String(lo.carrier_id) or gid == String(lo.helmet_id) or gid == String(lo.mask_id) \
+			or gid == String(lo.headset_id) or gid == String(lo.rig_id):
+		return true
+	if not lo.plate_parts.is_empty() and gid == GameState.plate_gear_id(lo.plate_material, lo.plate_level):
+		return true
+	return false
+
+
+func _gear_card_size(gid: String) -> Vector2i:
+	match GameState.gear_kind(gid):
+		"carrier":
+			return Vector2i(3, 2)
+		"helmet":
+			return Vector2i(2, 2)
+		"rig":
+			return Vector2i(2, 2)
+		"plate":
+			return Vector2i(1, 1)
+	return Vector2i(1, 1)
+
+
+const STASH_GEAR_KIND_LABEL := {
+	"carrier": "护甲", "helmet": "头盔", "mask": "面罩",
+	"headset": "耳机", "rig": "胸挂", "plate": "插板",
+}
+
+
+func _refresh_stash_board() -> void:
+	if _stash_view == null or not is_instance_valid(_stash_view):
 		return
+	if not _stash_view.is_inside_tree():
+		return
+	var extras: Array = []
+	var names: Dictionary = {}
+	var subs: Dictionary = {}
+	var colors: Dictionary = {}
+	var weapon_n := 0
+	var gear_n := 0
+	var supply_n := 0
+	var prefix_map := {"weapon": "w", "gear": "g", "throwable": "t", "medical": "m",
+		"support": "s", "equipment": "e", "deployable": "p"}
+	for raw in _stash_stock():
+		var e: Dictionary = raw
+		var kind := String(e["kind"])
+		var id := String(e["id"])
+		var count := int(e["count"])
+		var prefix := String(prefix_map.get(kind, "g"))
+		for i in count:
+			var key := "stash:%s:%s:%d" % [prefix, id, i]
+			match kind:
+				"weapon":
+					var def := WeaponDefs.by_id(id)
+					if def == null:
+						continue
+					var sz := _grid_gun_size(def)
+					extras.append({"key": key, "id": id, "kind": "weapon",
+						"base_w": sz.x, "base_h": sz.y})
+					names[key] = def.display_name
+					subs[key] = String(def.caliber).replace("x", "×")
+					colors[key] = Color(0.66, 0.46, 0.32, 1.0)
+					weapon_n += 1
+				"gear":
+					var gsz := _gear_card_size(id)
+					extras.append({"key": key, "id": id, "kind": "gear",
+						"base_w": gsz.x, "base_h": gsz.y})
+					names[key] = GameState.gear_label(id)
+					subs[key] = String(STASH_GEAR_KIND_LABEL.get(GameState.gear_kind(id), ""))
+					colors[key] = Color(0.38, 0.55, 0.42, 1.0)
+					gear_n += 1
+				"throwable":
+					extras.append({"key": key, "id": id, "kind": "throwable", "base_w": 1, "base_h": 1})
+					names[key] = String(GameState.THROWABLE_NAMES.get(id, id))
+					subs[key] = "×%d/%d" % [int(GameState.deployed_throwables.get(id, 0)),
+						GameState.max_throwables()]
+					colors[key] = Color(0.78, 0.62, 0.30, 1.0)
+					supply_n += 1
+				"medical":
+					var msz := _supply_card_size(id)
+					extras.append({"key": key, "id": id, "kind": "consumable",
+						"base_w": msz.x, "base_h": msz.y})
+					names[key] = String(Items.consumable(id).get("name", id))
+					subs[key] = "×%d" % int(GameState.deployed_medical.get(id, 0))
+					colors[key] = Color(0.75, 0.32, 0.32, 1.0)
+					supply_n += 1
+				"support":
+					extras.append({"key": key, "id": id, "kind": "general", "base_w": 1, "base_h": 1})
+					names[key] = GameState.support_name(id)
+					subs[key] = "×%d" % GameState.support_carry_count(id)
+					colors[key] = Color(0.55, 0.45, 0.72, 1.0)
+					supply_n += 1
+				"equipment":
+					var esz := _gear_grid_size(id)
+					extras.append({"key": key, "id": id, "kind": "equipment",
+						"base_w": esz.x, "base_h": esz.y})
+					names[key] = GameState.gear_label(id)
+					subs[key] = "携带中" if String(GameState.equipped_equipment) == id else "道具"
+					colors[key] = Color(0.38, 0.50, 0.62, 1.0)
+					supply_n += 1
+				"deployable":
+					var dsz := _gear_grid_size(id)
+					extras.append({"key": key, "id": id, "kind": "deployable",
+						"base_w": dsz.x, "base_h": dsz.y})
+					names[key] = GameState.gear_label(id)
+					subs[key] = "携带中" if GameState.carried_deployables.has(id) else "部署物"
+					colors[key] = Color(0.45, 0.52, 0.35, 1.0)
+					supply_n += 1
+	_stash_view.set_state("rig_stash", {}, extras, names, subs, colors)
+	if _stash_info_label != null and is_instance_valid(_stash_info_label):
+		_stash_info_label.text = "武器 %d　装具 %d　物资 %d" % [weapon_n, gear_n, supply_n]
 
-	# 宽屏（带鱼屏/高分屏）下两栏都按比例吃掉宽度，而不是把详情拉成一整条：
-	# 列表列数跟着列宽变，详情封顶 840 —— 属性条再宽，数值也会被甩到屏幕另一端。
-	var page_w := _page_width()
-	var wide := page_w >= 1400.0
-	var list_w: float = WEAPON_LIST_WIDTH if not wide \
-		else clampf(page_w * 0.52, 700.0, 980.0)
-	var detail_w := clampf(page_w - list_w - 12.0, 420.0, 840.0)
-	var split := HBoxContainer.new()
-	split.add_theme_constant_override("separation", 12)
-	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	column.add_child(split)
-	split.add_child(_weapon_list_panel(list_w))
-	split.add_child(_weapon_detail_panel(detail_w))
-	# 两栏都吃满后剩下的余量交给它：内容左对齐，宽屏下不会把两栏拉变形。
-	var filler := Control.new()
-	filler.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	filler.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	split.add_child(filler)
 
-	# 重建时旧节点还没释放，滚动位置要等布局完再写。
-	_restore_scroll(_weapon_list_scroll, keep_list, keep_list_ratio)
-	_restore_scroll(_weapon_detail_scroll, keep_detail, keep_detail_ratio)
+func _equipped_gear_row() -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	var lo := GameState.player_loadout
+	var entries: Array = [
+		["护甲", String(lo.carrier_id)],
+		["插板", GameState.plate_gear_id(lo.plate_material, lo.plate_level) if not lo.plate_parts.is_empty() else ""],
+		["头盔", String(lo.helmet_id)],
+		["面罩", String(lo.mask_id)],
+		["耳机", String(lo.headset_id)],
+		["胸挂", String(lo.rig_id)],
+	]
+	for raw in entries:
+		var label := String(raw[0])
+		var gid := String(raw[1])
+		var btn := Button.new()
+		btn.set_meta("not_a_choice", true)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.add_theme_font_size_override("font_size", 11)
+		btn.clip_text = true
+		var show := GameState.gear_label(gid) if (gid != "" and GameState.gear_price(gid) > 0) else "无"
+		btn.text = "%s\n%s" % [label, show]
+		btn.tooltip_text = "卸下"
+		btn.disabled = gid == "" or GameState.gear_price(gid) <= 0
+		btn.pressed.connect(_unequip_gear_kind.bind(label))
+		row.add_child(btn)
+	return row
+
+
+func _unequip_gear_kind(kind_label: String) -> void:
+	match kind_label:
+		"护甲":
+			GameState.set_carrier("carrier_none")
+		"插板":
+			for part: String in GameState.plate_slots():
+				GameState.clear_plate_part(part)
+		"头盔":
+			_helmet_touched = true
+			GameState.set_helmet("helmet_none")
+		"面罩":
+			_helmet_touched = true
+			GameState.set_mask("mask_none")
+		"耳机":
+			_helmet_touched = true
+			GameState.set_headset("headset_none")
+		"胸挂":
+			GameState.set_rig("rig_none")
+			_clamp_magazines_to_rig()
+			_clamp_throwables()
+		_:
+			return
+	_rebuild_content()
+
+
+func _on_stash_card_activated(key: String) -> void:
+	if key.begins_with("stash:w:"):
+		_equip_weapon_from_stash(key.get_slice(":", 2), Vector2i(-1, -1))
+	elif key.begins_with("stash:g:"):
+		_equip_gear_from_stash(key.get_slice(":", 2))
+	elif key.begins_with("stash:t:"):
+		_carry_throwable_from_stash(key.get_slice(":", 2), Vector2i(-1, -1))
+	elif key.begins_with("stash:m:"):
+		_carry_medical_from_stash(key.get_slice(":", 2), Vector2i(-1, -1))
+	elif key.begins_with("stash:s:"):
+		_carry_support_from_stash(key.get_slice(":", 2), Vector2i(-1, -1))
+	elif key.begins_with("stash:e:"):
+		_equip_equipment_from_stash(key.get_slice(":", 2), Vector2i(-1, -1))
+	elif key.begins_with("stash:p:"):
+		_carry_deployable_from_stash(key.get_slice(":", 2), Vector2i(-1, -1))
+
+
+## 仓库卡拖到出战盘：命中右盘格子才接收。
+func _on_stash_external_drop(key: String, _rot: int, global_pos: Vector2) -> bool:
+	if _grid_view == null or not is_instance_valid(_grid_view):
+		return false
+	if not _grid_view.contains_global(global_pos):
+		return false
+	var cell: Vector2i = _grid_view.cell_at_global(global_pos)
+	if cell.x < 0 or cell.y < 0:
+		return false
+	if key.begins_with("stash:w:"):
+		return _equip_weapon_from_stash(key.get_slice(":", 2), cell)
+	if key.begins_with("stash:g:"):
+		return _equip_gear_from_stash(key.get_slice(":", 2))
+	if key.begins_with("stash:t:"):
+		return _carry_throwable_from_stash(key.get_slice(":", 2), cell)
+	if key.begins_with("stash:m:"):
+		return _carry_medical_from_stash(key.get_slice(":", 2), cell)
+	if key.begins_with("stash:s:"):
+		return _carry_support_from_stash(key.get_slice(":", 2), cell)
+	if key.begins_with("stash:e:"):
+		return _equip_equipment_from_stash(key.get_slice(":", 2), cell)
+	if key.begins_with("stash:p:"):
+		return _carry_deployable_from_stash(key.get_slice(":", 2), cell)
+	return false
+
+
+func _equip_weapon_from_stash(wid: String, target_cell: Vector2i) -> bool:
+	if not GameState.weapon_available(wid) or not GameState.match_weapon_allowed(wid):
+		return false
+	var def := WeaponDefs.by_id(wid)
+	if def == null:
+		return false
+	var slot := ""
+	if def.slot == "sidearm":
+		slot = "sidearm"
+	elif _weapon_slot == "large1" or _weapon_slot == "large2":
+		slot = _weapon_slot
+	elif String(_loadout_ids.get("large1", "")) == "":
+		slot = "large1"
+	elif String(_loadout_ids.get("large2", "")) == "":
+		slot = "large2"
+	else:
+		slot = "large1"
+	# 实物份数：其它槽位已占用同款且没有多余实物时拒绝。
+	var copies := GameState.weapon_copies(wid)
+	if copies < 999:
+		var used := 0
+		for raw_slot in SLOT_KEYS:
+			var s := String(raw_slot)
+			if s == slot:
+				continue
+			if String(_loadout_ids.get(s, "")) == wid:
+				used += 1
+		if used >= copies:
+			_grid_notice = "没有多余实物"
+			_update_grid_labels()
+			return false
+	var unchanged := String(_loadout_ids.get(slot, "")) == wid
+	if not unchanged:
+		_loadout_ids[slot] = wid
+		_selected_attach_slot[slot] = ""
+		_weapon_slot = slot
+		_sync_deployed_weapons()
+		_rebuild_content()
+	else:
+		_weapon_slot = slot
+		_refresh_all_grids()
+	if target_cell.x >= 0 and _grid_view != null and is_instance_valid(_grid_view):
+		var gkey := "gun:%s:%s" % [slot, wid]
+		if _grid_view.model().can_place(gkey, target_cell, 0, gkey):
+			_grid_view.model().place(gkey, target_cell, 0)
+			_grid_view.rebuild()
+	return true
+
+
+func _equip_gear_from_stash(gid: String) -> bool:
+	if not GameState.gear_available(gid):
+		return false
+	var kind := GameState.gear_kind(gid)
+	if kind == "":
+		return false
+	if _gear_equipped(gid):
+		return true
+	var lo := GameState.player_loadout
+	match kind:
+		"carrier":
+			_carrier_touched = true
+			GameState.set_carrier(gid)
+		"helmet":
+			_helmet_touched = true
+			GameState.set_helmet(gid)
+		"mask":
+			_helmet_touched = true
+			GameState.set_mask(gid)
+		"headset":
+			_helmet_touched = true
+			GameState.set_headset(gid)
+		"rig":
+			GameState.set_rig(gid)
+			_clamp_magazines_to_rig()
+			_clamp_throwables()
+		"plate":
+			var plate := GameState.parse_plate_gear_id(gid)
+			if plate.is_empty():
+				return false
+			GameState.set_plate_material(String(plate["material"]))
+			GameState.set_plate_level(int(plate["level"]))
+			if lo.plate_parts.is_empty():
+				for part: String in GameState.plate_slots():
+					GameState.add_plate(part)
+		_:
+			return false
+	_rebuild_content()
+	return true
+
+
+## 拖入/点选仓库的投掷物卡：携带数 +1（受胸挂投掷上限约束）。
+func _carry_throwable_from_stash(tid: String, cell: Vector2i) -> bool:
+	if not GameState.throwable_available(tid):
+		return false
+	if _throwable_total() >= GameState.max_throwables():
+		_grid_notice = "投掷物携带已满"
+		_update_grid_labels()
+		return false
+	GameState.deployed_throwables[tid] = int(GameState.deployed_throwables.get(tid, 0)) + 1
+	_rebuild_content()
+	_place_grid_key_at(tid, cell)
+	return true
+
+
+## 拖入/点选仓库的医疗卡：携带数 +1（受单件上限与胸挂医疗容量约束）。
+func _carry_medical_from_stash(mid: String, cell: Vector2i) -> bool:
+	if not GameState.medical_available(mid):
+		return false
+	var cur := int(GameState.deployed_medical.get(mid, 0))
+	if cur >= GameState.medical_stack_max(mid) or not GameState.can_take_medical(mid) \
+			or not GameState.set_medical_count(mid, cur + 1):
+		_grid_notice = "医疗携带已满"
+		_update_grid_labels()
+		return false
+	_rebuild_content()
+	_place_grid_key_at(mid, cell)
+	return true
+
+
+## 拖入/点选仓库的支援标记弹卡：该弹种携带数 +1（共用胸挂配额）。
+func _carry_support_from_stash(sid: String, cell: Vector2i) -> bool:
+	if not GameState.support_available(sid):
+		return false
+	if not GameState.bump_support_carry(sid, 1):
+		_grid_notice = "支援弹携带已满"
+		_update_grid_labels()
+		return false
+	_rebuild_content()
+	_place_grid_key_at("supp:%s" % sid, cell)
+	return true
+
+
+## 拖入/点选仓库的手持道具卡：装备为当前手持道具。
+func _equip_equipment_from_stash(id: String, cell: Vector2i) -> bool:
+	if not GearDefs.is_equipment(id) or not GameState.gear_available(id):
+		return false
+	GameState.equipped_equipment = id
+	GameState.sync_carried_gear()
+	_rebuild_content()
+	_place_grid_key_at("equip:%s" % id, cell)
+	return true
+
+
+## 拖入/点选仓库的部署物卡：换成携带这一类部署物（按上限带满）。
+func _carry_deployable_from_stash(id: String, cell: Vector2i) -> bool:
+	if not GearDefs.is_deployable(id) or not GameState.gear_available(id):
+		return false
+	if not GameState.carried_deployables.has(id) or not GameState.carry_deployables:
+		GameState.toggle_carried_deployable(id)
+	_rebuild_content()
+	_place_grid_key_at("dep:%s" % id, cell)
+	return true
+
+
+## 把新加入的卡落到鼠标指向的格位（能放才放；放不下就由模型自动排到空位）。
+func _place_grid_key_at(key: String, target_cell: Vector2i) -> void:
+	if target_cell.x < 0 or target_cell.y < 0:
+		return
+	if _grid_view == null or not is_instance_valid(_grid_view):
+		return
+	if _grid_view.model().can_place(key, target_cell, 0, key):
+		_grid_view.model().place(key, target_cell, 0)
+		_grid_view.rebuild()
+
+
+## 消耗品在网格里的占地（与 InventoryModel.item_base_size 的医疗/投掷物口径一致）。
+func _supply_card_size(id: String) -> Vector2i:
+	var cs := int(Items.consumable(id).get("carry_size", 1))
+	if cs >= 4:
+		return Vector2i(2, 2)
+	if cs >= 2:
+		return Vector2i(clampi(cs, 2, 4), 1)
+	return Vector2i(1, 1)
+
+
+## 手持道具 / 部署物的网格尺寸（与 InventoryModel.item_base_size 一致）。
+func _gear_grid_size(id: String) -> Vector2i:
+	if id == "ballistic_shield":
+		return Vector2i(2, 2)
+	if id == "bolt_cutter" or id == "wire_obstacle":
+		return Vector2i(2, 1)
+	return Vector2i(1, 1)
+
+
+func _refresh_slot_row() -> void:
+	if _slot_row_host == null or not is_instance_valid(_slot_row_host):
+		return
+	for child in _slot_row_host.get_children():
+		_slot_row_host.remove_child(child)
+		child.queue_free()
+	_slot_row_host.add_child(_weapon_slot_row())
+
 
 
 ## ================================================================ 部署台携行网格
@@ -1351,6 +1940,7 @@ func _ensure_grid_view() -> Control:
 		return _grid_view
 	_grid_view = InventoryGridViewScript.new()
 	_grid_view.name = "DeployGrid"
+	_grid_view.cell_size = 48.0
 	_grid_view.layout_changed.connect(_on_grid_layout_changed)
 	_grid_view.feedback.connect(_on_grid_feedback)
 	_grid_view.card_activated.connect(_on_grid_card_activated)
@@ -1441,6 +2031,26 @@ func _grid_extras() -> Array:
 		var sz := _grid_gun_size(def)
 		out.append({"key": "gun:%s:%s" % [slot, wid], "id": wid, "kind": "weapon",
 			"base_w": sz.x, "base_h": sz.y})
+	# 支援标记弹：每种带几枚就占一格（共用胸挂配额，由模型一起校验摆放）。
+	for raw in GameState.SUPPORT_PRICES.keys():
+		var sid := String(raw)
+		if GameState.support_carry_count(sid) > 0:
+			out.append({"key": "supp:%s" % sid, "id": sid, "kind": "general", "base_w": 1, "base_h": 1})
+	# 手持道具：当前佩戴的那件。
+	var eid := String(GameState.equipped_equipment)
+	if eid != "" and GameState.item_count(eid) > 0:
+		var esz := _gear_grid_size(eid)
+		out.append({"key": "equip:%s" % eid, "id": eid, "kind": "equipment",
+			"base_w": esz.x, "base_h": esz.y})
+	# 部署物：按携带种类列卡（数量由单种上限决定）。
+	if GameState.carry_deployables:
+		for raw in GameState.carried_deployables:
+			var did := String(raw)
+			if GameState.item_count(did) <= 0:
+				continue
+			var dsz := _gear_grid_size(did)
+			out.append({"key": "dep:%s" % did, "id": did, "kind": "deployable",
+				"base_w": dsz.x, "base_h": dsz.y})
 	return out
 
 
@@ -1467,12 +2077,28 @@ func _refresh_grid_board() -> void:
 	for raw in extras:
 		var e: Dictionary = raw
 		var key := String(e["key"])
-		var def := WeaponDefs.by_id(String(e["id"]))
-		if def == null:
-			continue
-		names[key] = def.display_name
-		subs[key] = String(def.caliber).replace("x", "×")
-		colors[key] = Color(0.66, 0.46, 0.32, 1.0)
+		if key.begins_with("supp:"):
+			var sid := String(e["id"])
+			names[key] = GameState.support_name(sid)
+			subs[key] = "×%d" % GameState.support_carry_count(sid)
+			colors[key] = Color(0.55, 0.45, 0.72, 1.0)
+		elif key.begins_with("equip:"):
+			var eid := String(e["id"])
+			names[key] = GameState.gear_label(eid)
+			subs[key] = "道具"
+			colors[key] = Color(0.38, 0.50, 0.62, 1.0)
+		elif key.begins_with("dep:"):
+			var did := String(e["id"])
+			names[key] = GameState.gear_label(did)
+			subs[key] = "×%d" % maxi(1, GearDefs.max_per_round(did))
+			colors[key] = Color(0.45, 0.52, 0.35, 1.0)
+		else:
+			var def := WeaponDefs.by_id(String(e["id"]))
+			if def == null:
+				continue
+			names[key] = def.display_name
+			subs[key] = String(def.caliber).replace("x", "×")
+			colors[key] = Color(0.66, 0.46, 0.32, 1.0)
 	_grid_card_names = names.duplicate()
 	for raw in counts.keys():
 		subs[String(raw)] = "×%d" % int(counts[raw])
@@ -1501,12 +2127,15 @@ func _update_grid_labels() -> void:
 				parts.append(nm)
 		_grid_hint_label.text = "未摆下：%s" % "、".join(parts)
 		_grid_hint_label.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
+		_grid_hint_label.visible = true
 	elif _grid_notice != "":
 		_grid_hint_label.text = _grid_notice
 		_grid_hint_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+		_grid_hint_label.visible = true
 	else:
-		_grid_hint_label.text = "拖动卡片摆放；右键或按 R 旋转；拖出网格＝收回（不携带）"
-		_grid_hint_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
+		# 不写常驻操作说明：卡片本身可拖，悬停与操作即知识。
+		_grid_hint_label.text = ""
+		_grid_hint_label.visible = false
 
 
 func _on_grid_feedback(text: String) -> void:
@@ -1552,13 +2181,42 @@ func _on_grid_layout_changed() -> void:
 		elif GameState.deployed_medical.has(id) and int(GameState.deployed_medical.get(id, 0)) > 0:
 			GameState.deployed_medical[id] = 0
 			changed = true
+	# 支援弹 / 手持道具 / 部署物卡拖出网格＝取消携带（和枪/药品同一口径）。
+	for raw in _grid_extras():
+		var e: Dictionary = raw
+		var key := String(e["key"])
+		if String(e.get("kind", "")) == "weapon":
+			continue
+		if placed_set.has(key) or unfit_set.has(key):
+			continue
+		var eid := String(e["id"])
+		if key.begins_with("supp:"):
+			if GameState.support_carry_count(eid) > 0:
+				GameState.set_support_carry_count(eid, 0)
+				changed = true
+		elif key.begins_with("equip:"):
+			if String(GameState.equipped_equipment) == eid:
+				GameState.equipped_equipment = ""
+				GameState.sync_carried_gear()
+				changed = true
+		elif key.begins_with("dep:"):
+			if GameState.carried_deployables.has(eid):
+				GameState.carried_deployables.erase(eid)
+				if GameState.carried_deployables.is_empty():
+					GameState.carry_deployables = false
+					if String(GameState.equipped_deployable) == eid:
+						GameState.equipped_deployable = ""
+				GameState.sync_carried_gear()
+				changed = true
 	_sync_deployed_weapons()
 	# 不在这里 _rebuild_content：正处在组件信号回调里，重建会把当前面板连同输入吞掉。
 	# 只刷新受影响的账目 / 总览 / 棋盘标签，页面里旧的 ± 行下次重建时自然对齐。
 	_update_credits()
 	_rebuild_summary()
 	_refresh_grid_board()
+	_refresh_stash_board()
 	if changed:
+		_refresh_slot_row()
 		_update_grid_labels()
 
 
@@ -1652,10 +2310,6 @@ func _slot_card(slot_key: String) -> Control:
 	var title := _card_label(String(SLOT_TITLES.get(slot_key, slot_key)), 12, title_color, true)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
-	if def != null:
-		top.add_child(_card_label("整备 $%s" % _money(GameState.weapon_deploy_fee(def.id)),
-			12, TacticalUIScript.ACCENT))
-
 	var bottom := _row()
 	box.add_child(bottom)
 	var name_text := "未携带" if def == null else def.display_name
@@ -1820,8 +2474,10 @@ func _weapon_card(def: WeaponDef, slot_key: String, selected: bool) -> Control:
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(name_label)
 	# 右侧的状态：能带 → 整备费；不能带 → 差哪一步。不写价格，免得看成"现在能买"。
-	var tag_text := "$%s" % _money(GameState.weapon_deploy_fee(def.id))
+	var tag_text := "×%d" % GameState.weapon_copies(def.id)
 	var tag_color := TacticalUIScript.ACCENT
+	if GameState.weapon_copies(def.id) >= 999:
+		tag_text = "∞"
 	if not bool(gate["ok"]):
 		tag_text = "需解锁"
 		tag_color = TacticalUIScript.TEXT_FAINT
@@ -1865,6 +2521,7 @@ func _weapon_detail_panel(detail_w: float) -> Control:
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(0, 320)
 	panel.add_child(scroll)
 	_weapon_detail_scroll = scroll
 
@@ -1906,10 +2563,9 @@ func _weapon_preview_box(weapon_id: String) -> Control:
 func _detail_empty() -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
-	var title := _card_label("%s 没装枪" % String(SLOT_TITLES.get(_weapon_slot, "")),
+	var title := _card_label("%s 未携带" % String(SLOT_TITLES.get(_weapon_slot, "")),
 		18, TacticalUIScript.TEXT_MUTED)
 	box.add_child(title)
-	box.add_child(_card_label("在左侧点一张武器卡", 12, TacticalUIScript.TEXT_DIM))
 	return box
 
 
@@ -1922,8 +2578,9 @@ func _detail_header(def: WeaponDef, slot_key: String) -> Control:
 	var name_label := _card_label(def.display_name, 22, TacticalUIScript.TEXT_PRIMARY, true)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
-	row.add_child(_card_label("整备 $%s" % _money(GameState.weapon_deploy_fee(def.id)),
-		14, TacticalUIScript.ACCENT))
+	var copies := GameState.weapon_copies(def.id)
+	if copies > 0 and copies < 999:
+		row.add_child(_card_label("实物 ×%d" % copies, 13, TacticalUIScript.TEXT_MUTED))
 	var remove := _chip("移除", false, _on_weapon.bind(slot_key, ""), 52)
 	remove.add_theme_font_size_override("font_size", 11)
 	row.add_child(remove)
@@ -2269,7 +2926,6 @@ func _build_armor_section(parent: VBoxContainer) -> void:
 		button.custom_minimum_size = Vector2(GRID_BTN_WIDTH, 26)
 		button.add_theme_font_size_override("font_size", 12)
 		button.clip_text = true
-		var price := int(carrier.get("price", 0))
 		var gate := GameState.tree_gate("carrier", id)
 		var owned := GameState.gear_owned(id)
 		var available := bool(gate["ok"]) and owned
@@ -2278,9 +2934,8 @@ func _build_armor_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n最多 %d 块　整备 $%d" % [
-			String(carrier.get("name", id)), suffix, plate_count,
-			GameState.gear_deploy_fee(price)]
+		button.text = "%s%s\n最多 %d 块" % [
+			String(carrier.get("name", id)), suffix, plate_count]
 		button.disabled = not available
 		button.modulate = Color(1, 1, 1) if id == current else Color(0.62, 0.62, 0.62)
 		button.pressed.connect(_on_carrier.bind(id))
@@ -2313,8 +2968,6 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 			var owned := GameState.gear_owned(gid)
 			var available := bool(gate["ok"]) and owned
 			var block_pct := int(round(Items.plate_block(mid, lv) * 100.0))
-			var price := Items.plate_price(mid, lv)
-			var fee := GameState.gear_deploy_fee(price)
 			var button := Button.new()
 			button.custom_minimum_size = Vector2(GRID_BTN_WIDTH, 40)
 			button.add_theme_font_size_override("font_size", 12)
@@ -2326,10 +2979,10 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 				suffix = "　未购买"
 			var hp_cap := int(round(Items.plate_max_hp(mid, lv)))
 			# 四个数字 + 名字挤在一行必然被截断。拆成两行：第一行是型号，
-			# 第二行是挡弹/耐久/整备费，锁定状态接在第二行末尾。
-			button.text = "%s %s%s\n挡 %d%%　耐 %d　整备 $%d" % [
+			# 第二行是挡弹/耐久，锁定状态接在第二行末尾。
+			button.text = "%s %s%s\n挡 %d%%　耐 %d" % [
 				String(material.get("name", mid)), String(level_def.get("name", lv)),
-				suffix, block_pct, hp_cap, fee]
+				suffix, block_pct, hp_cap]
 			button.disabled = not available
 			var selected := mid == material_id and lv == level
 			button.modulate = Color(1, 1, 1) if selected else Color(0.72, 0.72, 0.72)
@@ -2346,11 +2999,9 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 	part_box.add_child(_plate_quick_row())
 	parent.add_child(part_box)
 
-	# ---- 总览：挡弹率 / 全套负重 / 走·冲刺·耐力 / 插板整备费 ----
-	var unit_price: int = Items.plate_price(material_id, level)
+	# ---- 总览：挡弹率 / 全套负重 / 走·冲刺·耐力 ----
 	var summary_pct := int(round(Items.plate_block(material_id, level) * 100.0))
 	var used := lo.plate_parts.size()
-	var total_fee: int = GameState.gear_deploy_fee(unit_price) * used
 	parent.add_child(_small_label(
 		"已装 %d / %d 块 ｜ 单块挡弹 %d%%" % [used, GameState.max_plates(), summary_pct]))
 	parent.add_child(_small_label(
@@ -2365,7 +3016,6 @@ func _build_plate_config(parent: VBoxContainer) -> void:
 		"冲刺体力消耗 ×%.2f ｜ 体力回复 ×%.2f ｜ 负重走路 -%.1f/秒" % [
 			lo.stamina_drain_mult(), lo.stamina_regen_mult(), lo.walk_drain_per_sec()]))
 	parent.add_child(_small_label("人机功效 ×%.2f" % lo.ergo_mult()))
-	parent.add_child(_small_label("插板整备费 $%d" % total_fee))
 
 
 ## 单个部位的配置行：名称、数量/容量、增减按钮、防护与耐久。
@@ -2467,7 +3117,6 @@ func _build_helmet_section(parent: VBoxContainer) -> void:
 		button.custom_minimum_size = Vector2(GRID_BTN_WIDTH, 40)
 		button.add_theme_font_size_override("font_size", 12)
 		button.clip_text = true
-		var price := int(helmet.get("price", 0))
 		var gate := GameState.tree_gate("helmet", GameState.gear_unlock_target(id))
 		var owned := GameState.gear_owned(id)
 		var available := bool(gate["ok"]) and owned
@@ -2476,9 +3125,8 @@ func _build_helmet_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n防护 %d%%　整备 $%d" % [
-			String(helmet.get("name", id)), suffix, int(round(block * 100.0)),
-			GameState.gear_deploy_fee(price)]
+		button.text = "%s%s\n防护 %d%%" % [
+			String(helmet.get("name", id)), suffix, int(round(block * 100.0))]
 		button.disabled = not available
 		button.modulate = Color(1, 1, 1) if id == current else Color(0.62, 0.62, 0.62)
 		button.pressed.connect(_on_helmet.bind(id))
@@ -2497,7 +3145,6 @@ func _build_mask_section(parent: VBoxContainer) -> void:
 	for mask: Dictionary in Items.masks():
 		var id := String(mask.get("id", ""))
 		var block := float(mask.get("block", 0.0))
-		var price := int(mask.get("price", 0))
 		var button := Button.new()
 		button.custom_minimum_size = Vector2(GRID_BTN_WIDTH_3, 40)
 		button.add_theme_font_size_override("font_size", 12)
@@ -2510,9 +3157,8 @@ func _build_mask_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n挡脸 %d%%　整备 $%d" % [
-			String(mask.get("name", id)), suffix, int(round(block * 100.0)),
-			GameState.gear_deploy_fee(price)]
+		button.text = "%s%s\n挡脸 %d%%" % [
+			String(mask.get("name", id)), suffix, int(round(block * 100.0))]
 		button.disabled = not available
 		button.modulate = Color(1, 1, 1) if id == current else Color(0.62, 0.62, 0.62)
 		button.pressed.connect(_on_mask.bind(id))
@@ -2531,7 +3177,6 @@ func _build_headset_section(parent: VBoxContainer) -> void:
 	for headset: Dictionary in Items.headsets():
 		var id := String(headset.get("id", ""))
 		var mult := float(headset.get("tinnitus_mult", 1.0))
-		var price := int(headset.get("price", 0))
 		var button := Button.new()
 		button.custom_minimum_size = Vector2(GRID_BTN_WIDTH_3, 40)
 		button.add_theme_font_size_override("font_size", 12)
@@ -2544,9 +3189,8 @@ func _build_headset_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		button.text = "%s%s\n耳鸣 %d%%　整备 $%d" % [
-			String(headset.get("name", id)), suffix, int(round(mult * 100.0)),
-			GameState.gear_deploy_fee(price)]
+		button.text = "%s%s\n耳鸣 %d%%" % [
+			String(headset.get("name", id)), suffix, int(round(mult * 100.0))]
 		button.disabled = not available
 		button.modulate = Color(1, 1, 1) if id == current else Color(0.62, 0.62, 0.62)
 		button.pressed.connect(_on_headset.bind(id))
@@ -2571,12 +3215,10 @@ func _build_rig_section(parent: VBoxContainer) -> void:
 			suffix = "　需解锁"
 		elif not owned:
 			suffix = "　未购买"
-		var price := int(rig.get("price", 0))
-		var price_text := "" if price <= 0 else "　整备 $%d" % GameState.gear_deploy_fee(price)
 		var button := Button.new()
 		button.custom_minimum_size = Vector2(210, 40)
 		button.add_theme_font_size_override("font_size", 12)
-		button.text = "%s%s\n%d 弹夹%s" % [String(rig.get("name", id)), suffix, mag_slots, price_text]
+		button.text = "%s%s\n%d 弹夹" % [String(rig.get("name", id)), suffix, mag_slots]
 		button.disabled = not available
 		button.modulate = Color(1, 1, 1) if id == current else Color(0.62, 0.62, 0.62)
 		button.pressed.connect(_on_rig.bind(id))
@@ -2809,8 +3451,6 @@ func _build_optics_carry_section(parent: VBoxContainer) -> void:
 		grid.add_child(button)
 	if shown > 0:
 		parent.add_child(grid)
-		# 备用瞄具不再白带：每件按标价一成收整备费。
-		parent.add_child(_small_label("备用瞄具整备费 $%d" % GameState.carried_optic_deploy_fee()))
 
 
 func _on_toggle_carried_optic(aid: String) -> void:
@@ -3846,28 +4486,17 @@ func _rebuild_summary() -> void:
 	_summary_box.add_child(_summary_kv("负重走路", "-%.1f /秒" % lo.walk_drain_per_sec()))
 	_summary_box.add_child(_summary_kv("人机功效", "×%.2f" % lo.ergo_mult()))
 
+	# 部署费已取消：只有押金与保费会产生花费，两者都为 0 时整块不占行。
 	if GameState.economy_enabled and not GameState.infinite_funds:
-		_summary_box.add_child(_summary_heading("本次花费"))
-		var parts := GameState.deployment_cost_breakdown()
-		var total := 0
-		for raw_key in parts:
-			var key := String(raw_key)
-			var amount := int(parts[key])
-			total += amount
-			# 0 元的类别不占行：全空的配装应该一眼看得干净。
-			if amount <= 0:
-				continue
-			_summary_box.add_child(_summary_kv(String(COST_LABELS.get(key, key)),
-				"$%s" % _money(amount)))
-		# 生涯局的押金不在整备费分项里，但确实要一起从现金扣走。
 		var deposit := GameState.career_deposit_due()
-		if deposit > 0:
-			_summary_box.add_child(_summary_kv("押金（退还）", "$%s" % _money(deposit)))
-		# 生效保单的保费也在同一刻扣走，合计必须含它，否则显示比实扣少一截。
 		var premium := GameState.insurance_premium()
-		if premium > 0:
-			_summary_box.add_child(_summary_kv("保费", "$%s" % _money(premium)))
-		_summary_box.add_child(_summary_total("合计", "$%s" % _money(total + deposit + premium)))
+		if deposit > 0 or premium > 0:
+			_summary_box.add_child(_summary_heading("本次花费"))
+			if deposit > 0:
+				_summary_box.add_child(_summary_kv("押金（退还）", "$%s" % _money(deposit)))
+			if premium > 0:
+				_summary_box.add_child(_summary_kv("保费", "$%s" % _money(premium)))
+			_summary_box.add_child(_summary_total("合计", "$%s" % _money(deposit + premium)))
 
 	# 保险：与整备费一起在部署时扣，所以放在花费同一栏里，看得见总数。
 	if GameState.economy_enabled and not GameState.infinite_funds:
@@ -4602,22 +5231,24 @@ func _update_credits() -> void:
 	var deposit := GameState.career_deposit_due()
 	var total := cost + premium + deposit
 	if GameState.economy_enabled:
-		if deposit > 0:
-			_credits_label.text = "资金 $%s　｜　本次整备费 $%s　｜　保费 $%s　｜　押金 $%s" % [
-				_money(GameState.credits), _money(cost), _money(premium), _money(deposit)]
+		if deposit > 0 and premium > 0:
+			_credits_label.text = "资金 $%s　｜　保费 $%s　｜　押金 $%s" % [
+				_money(GameState.credits), _money(premium), _money(deposit)]
+		elif deposit > 0:
+			_credits_label.text = "资金 $%s　｜　押金 $%s" % [
+				_money(GameState.credits), _money(deposit)]
 		elif premium > 0:
-			_credits_label.text = "资金 $%s　｜　本次整备费 $%s　｜　保费 $%s" % [
-				_money(GameState.credits), _money(cost), _money(premium)]
+			_credits_label.text = "资金 $%s　｜　保费 $%s" % [
+				_money(GameState.credits), _money(premium)]
 		else:
-			_credits_label.text = "资金 $%s　｜　本次整备费 $%s" % [
-				_money(GameState.credits), _money(cost)]
+			_credits_label.text = "资金 $%s" % _money(GameState.credits)
 	else:
 		_credits_label.text = "资金 $%s" % _money(GameState.credits)
 
 	var affordable := GameState.can_afford(total)
 	if _deploy_button != null:
 		_deploy_button.disabled = not affordable
-		_deploy_button.text = "部署　$%s" % _money(total) if GameState.economy_enabled else "部署"
+		_deploy_button.text = ("部署　$%s" % _money(total)) if (GameState.economy_enabled and total > 0) else "部署"
 	if _deploy_hint != null:
 		_deploy_hint.visible = (not affordable) or _deploy_error != ""
 		if not affordable:

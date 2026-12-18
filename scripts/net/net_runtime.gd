@@ -160,10 +160,17 @@ func _recv_player_state(pos: Vector3, yaw: float, health: float,
 					lean, crouch, downed, laser, who, optic_id, look)
 
 
+## 个人对抗模式（PVP/死亡竞赛）没有队友：倒地对手不能被互救。
+func _revive_forbidden() -> bool:
+	return Net.online() and (Net.game_mode == "pvp" or Net.game_mode == "deathmatch")
+
+
 ## 救治者调用：请主机把"我救你"带到目标 peer 那里。
 ## 客户端之间没有直连，所以一律经主机中转；主机自己救人就直发。
 func request_revive(target_peer: int) -> void:
 	if not multiplayer.has_multiplayer_peer():
+		return
+	if _revive_forbidden():
 		return
 	if target_peer <= 0 or target_peer == multiplayer.get_unique_id():
 		return
@@ -177,6 +184,8 @@ func request_revive(target_peer: int) -> void:
 func _recv_revive_request(target_peer: int) -> void:
 	if not multiplayer.is_server():
 		return
+	if _revive_forbidden():
+		return
 	var healer := multiplayer.get_remote_sender_id()
 	if healer == 0 or healer == target_peer:
 		return
@@ -186,6 +195,8 @@ func _recv_revive_request(target_peer: int) -> void:
 @rpc("authority", "call_remote", "reliable")
 func _recv_revive(healer: int) -> void:
 	if player == null or not is_instance_valid(player):
+		return
+	if _revive_forbidden():
 		return
 	if player.get("downed") != true:
 		return

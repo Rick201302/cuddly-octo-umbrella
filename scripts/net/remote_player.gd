@@ -491,13 +491,22 @@ func _apply_gear_cracks() -> void:
 		_gear_cracks[i].visible = i < gear_crack_stage * 2
 
 
+## 受击端按“真正打过来的弹种”算穿甲概率：优先用开枪端传来的弹种
+## （多口径/换弹匣时各枪不同），没传才退回本机配装弹种。
+func _hit_ammo(ammo_id: String) -> String:
+	if ammo_id != "":
+		return ammo_id
+	return String(GameState.player_loadout.ammo_type)
+
+
 ## 武器射线走到这里：把伤害可靠地发给替身所属玩家，由目标本地 Player 结算护甲/死亡。
-func take_hit(amount: float, part: String, hit_dir := Vector3.ZERO) -> void:
+## ammo_id：这一发实际使用的弹种（weapon_controller 的 _active_ammo_type()）。
+func take_hit(amount: float, part: String, hit_dir := Vector3.ZERO, ammo_id := "") -> void:
 	if dead or peer_id == 0:
 		return
 	if Net.online():
 		Net.rpc_id(peer_id, "apply_player_damage", amount, part,
-			GameState.player_loadout.ammo_type, "", false, hit_dir)
+			_hit_ammo(ammo_id), "", false, hit_dir)
 
 
 ## AI 射线命中替身：弹种由开枪的 AI 决定（不是本地配装的弹种），
@@ -513,12 +522,12 @@ func take_hit_from_ai(amount: float, part: String, ammo_id: String,
 ## 精确护甲部位版本：chest/back/left_side 等由开枪端射线算好，
 ## 目标端按真实插板和真实弹种挡弹，避免 PVP 里 torso 永远打不中插板。
 func take_hit_with_armor_part(amount: float, part: String, armor_part: String,
-		from_dir := Vector3.ZERO) -> void:
+		from_dir := Vector3.ZERO, ammo_id := "") -> void:
 	if dead or peer_id == 0:
 		return
 	if Net.online():
 		Net.rpc_id(peer_id, "apply_player_damage", amount, part,
-			GameState.player_loadout.ammo_type, armor_part, false, from_dir)
+			_hit_ammo(ammo_id), armor_part, false, from_dir)
 
 
 ## 手雷等直接伤害的兜底：没有部位信息，一律按躯干转给所属玩家。

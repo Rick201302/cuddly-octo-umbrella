@@ -2221,10 +2221,11 @@ func _fire() -> void:
 						# 替身需要精确的插板部位（chest/back/...）才能正确挡弹；
 						# 旧目标没有这个方法时仍走原来的粗部位。
 						if collider.has_method("take_hit_with_armor_part"):
-							# 第六个参数传弹道来向：盾牌用它判断正面锥角。
-							collider.take_hit_with_armor_part(dmg, part, armor_part, dir)
+							# 第五个参数是这一发真实弹种（受击端按它算穿甲概率）；
+							# 第四个参数传弹道来向：盾牌用它判断正面锥角。
+							collider.take_hit_with_armor_part(dmg, part, armor_part, dir, ammo_type)
 						elif collider is Player:
-							collider.take_hit(dmg, part, "", "", dir)
+							collider.take_hit(dmg, part, ammo_type, "", dir)
 						else:
 							collider.take_hit(dmg, part)
 						_spawn_blood(hit.position, dir)

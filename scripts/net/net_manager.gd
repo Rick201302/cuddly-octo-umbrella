@@ -29,7 +29,7 @@ signal round_begin(index: int, payload: Dictionary)
 ## 玩家阵亡掉落：所有端按同一份清单生成本地箱子。
 signal death_loot_spawned(pos: Vector3, items: Array)
 ## 主机受理了一次支援呼叫：客户端据此做纯视觉复刻（不结算伤害）。
-signal support_called(kind: String, pos: Vector3, from_player: bool)
+signal support_called(kind: String, pos: Vector3, from_player: bool, caller_id: int)
 ## 主机算好的无人机侦察名单（敌人下标），客户端按同一份名单挂标。
 signal recon_targets(center: Vector3, indices: PackedInt32Array)
 ## 直升机机体位置（主机每 0.5 秒一包）。客户端只按它摆模型，不自己算航线。
@@ -40,6 +40,10 @@ signal match_started
 signal names_changed
 ## PVP 预设规则变了：部署台据此重建武器列表并裁剪已选配装。
 signal rules_changed
+## 主机改了“禁用玩家/AI 增援”：客户端只读跟随。
+signal reinforce_rules_changed(no_player: bool, no_ai: bool)
+## “禁用玩家增援”局里一名玩家阵亡（本小局不能再复活）；主机判定后广播给所有端。
+signal peer_eliminated(id: int)
 
 const PORT := 7777
 const MAX_PLAYERS := 4
@@ -81,6 +85,11 @@ var world_target_wins := 3
 ## PVP 预设模式的规则（见 scripts/game/match_presets.gd）。只在 game_mode == "pvp" 时
 ## 有内容；合作与死亡竞赛始终是空字典，校验方按"空 = 不限制"处理。
 var world_rules: Dictionary = {}
+## 禁用玩家/AI 增援：主机权威。开局随 _sync_world 下发，房间页改动也广播。
+var world_no_player_reinforce := false
+var world_no_ai_reinforce := false
+## “禁用玩家增援”局里已阵亡的 peer（只在本小局内有效，新小局清空）。
+var eliminated: Dictionary = {}
 ## 最后一次造成伤害的来源（助攻候选）；last_attacker_id 是击杀归属。
 var last_attacker_prev_id := 0
 ## 最近一次小局包（begin/result），后加入或晚部署的客户端请求补发。
@@ -123,7 +132,9 @@ func host(port: int = PORT, mode: String = "coop") -> Error:
 	leave()
 	game_mode = _valid_mode(mode)
 	var peer := ENetMultiplayerPeer.new()
-	var err := peer.create_server(port, MAX_PLAYERS)
+	# ENet 的 max_clients 是“不含主机”的客户端数：槽位只有 0..MAX_PLAYERS-1，
+	# 主机占 0，最多再进 MAX_PLAYERS-1 人；传 MAX_PLAYERS 会放进一个无槽位可用的第 5 人。
+	var err := peer.create_server(port, MAX_PLAYERS - 1)
 	if err != OK:
 		peer.close()
 		return err
@@ -139,6 +150,10 @@ func host(port: int = PORT, mode: String = "coop") -> Error:
 	world_win_gap = GameState.win_kill_gap
 	world_respawn = GameState.respawn_time
 	world_target_wins = clampi(GameState.match_target_wins, 1, 99)
+	# 禁用增援是主机权威：以房主部署台的设置为准，随 _sync_world 下发给每个客户端。
+	world_no_player_reinforce = GameState.rule_no_player_reinforce
+	world_no_ai_reinforce = GameState.rule_no_ai_reinforce
+	eliminated.clear()
 	# PVP 预设由主机在部署台重新选；上一场留下的规则不能带进新房间。
 	world_rules.clear()
 	if game_mode == "pvp":
@@ -182,6 +197,9 @@ func leave() -> void:
 	round_state_kind = ""
 	round_state_payload.clear()
 	next_loadouts.clear()
+	eliminated.clear()
+	world_no_player_reinforce = false
+	world_no_ai_reinforce = false
 	# 小局序号属于单场比赛：退出/重开时必须归零，否则下一场的第 1 局会因"旧包"被丢弃。
 	GameState.round_index = 0
 	GameState.team_wins.clear()
@@ -218,7 +236,8 @@ func local_id() -> int:
 func _sync_world(seed_value: int, faction: String, slot: int, mode: String,
 		night := false, map_size := "medium", enemy_count := -1,
 		win_gap := 10, respawn := 5.0, time_mode := "day", map_id := "ruined",
-		win_target := 3, rules := {}) -> void:
+		win_target := 3, rules := {}, no_player_reinforce := false,
+		no_ai_reinforce := false) -> void:
 	world_seed = seed_value
 	world_faction = faction
 	player_slot = clampi(slot, 0, MAX_PLAYERS - 1)
@@ -237,6 +256,12 @@ func _sync_world(seed_value: int, faction: String, slot: int, mode: String,
 	# PVP 预设规则同理：客户端只跟随，部署台里的选择按钮对客户端只读。
 	world_rules = rules.duplicate(true) if typeof(rules) == TYPE_DICTIONARY else {}
 	GameState.set_match_rules(world_rules)
+	# 禁用增援也只听主机的：客户端房间页的开关只读显示这份值。
+	world_no_player_reinforce = no_player_reinforce
+	world_no_ai_reinforce = no_ai_reinforce
+	GameState.rule_no_player_reinforce = no_player_reinforce
+	GameState.rule_no_ai_reinforce = no_ai_reinforce
+	reinforce_rules_changed.emit(world_no_player_reinforce, world_no_ai_reinforce)
 	seed_ready.emit()
 
 
@@ -403,6 +428,41 @@ func report_death(killer_id: int) -> void:
 		_host_report_death.rpc_id(1, victim_id, killer_id, assist_id)
 
 
+## 主机广播“禁用增援”规则改动（大厅房间页的开关调用）。
+func broadcast_reinforce_rules(no_player: bool, no_ai: bool) -> void:
+	world_no_player_reinforce = no_player
+	world_no_ai_reinforce = no_ai
+	if online() and multiplayer.is_server():
+		_recv_reinforce_rules.rpc(no_player, no_ai)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_reinforce_rules(no_player: bool, no_ai: bool) -> void:
+	world_no_player_reinforce = no_player
+	world_no_ai_reinforce = no_ai
+	GameState.rule_no_player_reinforce = no_player
+	GameState.rule_no_ai_reinforce = no_ai
+	reinforce_rules_changed.emit(no_player, no_ai)
+
+
+## 主机广播某位玩家已阵亡；客户端据此把他从“存活者”里剔除并显示观战提示。
+func broadcast_eliminated(id: int) -> void:
+	if id <= 0:
+		return
+	eliminated[id] = true
+	if online() and multiplayer.is_server():
+		_recv_eliminated.rpc(id)
+	peer_eliminated.emit(id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _recv_eliminated(id: int) -> void:
+	if id <= 0:
+		return
+	eliminated[id] = true
+	peer_eliminated.emit(id)
+
+
 @rpc("any_peer", "call_remote", "reliable")
 func _host_report_death(victim_id: int, killer_id: int, assist_id := 0) -> void:
 	if not multiplayer.is_server():
@@ -417,6 +477,9 @@ func _host_report_death(victim_id: int, killer_id: int, assist_id := 0) -> void:
 		scores[assist_id]["assists"] = int(scores[assist_id].get("assists", 0)) + 1
 	_recv_scores.rpc(scores)
 	_recv_scores(scores)
+	# 禁用玩家增援：阵亡即本小局淘汰，由主机记录并广播；客户端不能自己决定复不复生。
+	if world_no_player_reinforce and (game_mode == "pvp" or game_mode == "deathmatch"):
+		broadcast_eliminated(victim_id)
 
 
 ## 受击端上报"实际扣血"；主机只累加统计，不参与任何伤害结算。
@@ -535,6 +598,8 @@ func broadcast_scores() -> void:
 
 
 func broadcast_round_begin(index: int, payload: Dictionary) -> void:
+	# 新小局开始：上一小局的淘汰名单作废，所有端都能重新上场。
+	eliminated.clear()
 	GameState.round_index = index
 	if payload.has("team_wins"):
 		GameState.team_wins = (payload["team_wins"] as Dictionary).duplicate(true)
@@ -552,6 +617,7 @@ func _recv_round_begin(index: int, payload: Dictionary) -> void:
 	# 旧包直接丢弃：小局序号只前进不后退。
 	if index < GameState.round_index:
 		return
+	eliminated.clear()
 	GameState.round_index = index
 	if payload.has("team_wins"):
 		GameState.team_wins = (payload["team_wins"] as Dictionary).duplicate(true)
@@ -711,12 +777,13 @@ func _recv_death_loot(pos: Vector3, items: Array) -> void:
 ## support_called 只在客户端、给纯视觉复刻用。主机如果也接 support_called，
 ## 就会「自己执行一遍 + 复刻一遍」，模型重影、伤害翻倍。
 ## 冷却保持「投出方本地计时」：主机不替别人算冷却，避免两端各自计时互相打架。
-signal support_requested(kind: String, pos: Vector3, from_player: bool)
+signal support_requested(kind: String, pos: Vector3, from_player: bool, caller_id: int)
 
 @rpc("any_peer", "call_remote", "reliable")
 func _host_support_call(kind: String, pos: Vector3, from_player: bool) -> void:
 	# 收到客户端请求：交给主机的 Support 真正执行（它会自己再广播一次给客户端）。
-	support_requested.emit(kind, pos, from_player)
+	# 呼叫者 id 取 RPC 发送方（get_remote_sender_id），不信客户端自报的 id。
+	support_requested.emit(kind, pos, from_player, multiplayer.get_remote_sender_id())
 
 
 ## 返回 false 表示这一发没发出去（peer 还没握手完/已断开），
@@ -734,15 +801,15 @@ func request_support_on_host(kind: String, pos: Vector3, from_player: bool) -> b
 
 
 ## 主机执行后广播给客户端复刻。call_remote：主机本地不会再收到，不会重复执行。
-func broadcast_support_call(kind: String, pos: Vector3, from_player: bool) -> void:
+func broadcast_support_call(kind: String, pos: Vector3, from_player: bool, caller_id: int = 0) -> void:
 	if not online() or not multiplayer.is_server():
 		return
-	_recv_support_call.rpc(kind, pos, from_player)
+	_recv_support_call.rpc(kind, pos, from_player, caller_id)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _recv_support_call(kind: String, pos: Vector3, from_player: bool) -> void:
-	support_called.emit(kind, pos, from_player)
+func _recv_support_call(kind: String, pos: Vector3, from_player: bool, caller_id: int = 0) -> void:
+	support_called.emit(kind, pos, from_player, caller_id)
 
 
 ## ---- 手持盾牌状态（主机权威）----
@@ -1319,7 +1386,8 @@ func _on_peer_connected(id: int) -> void:
 		rpc_id(id, "_sync_world", world_seed, world_faction, slot, game_mode,
 			world_night, world_map_size, world_enemy_count,
 			world_win_gap, world_respawn, world_time_mode, world_map_id,
-			world_target_wins, world_rules)
+			world_target_wins, world_rules, world_no_player_reinforce,
+			world_no_ai_reinforce)
 		# 对局已经在跑：后加入的人跳过部署界面，直接进战场。
 		if match_running:
 			rpc_id(id, "_recv_start_match")
@@ -1342,6 +1410,7 @@ func _on_peer_disconnected(id: int) -> void:
 	_peer_slots.erase(id)
 	_runtime_peers.erase(id)
 	peer_names.erase(id)
+	eliminated.erase(id)
 	if multiplayer.is_server() and deploy_ready.has(id):
 		deploy_ready.erase(id)
 		rpc("_recv_deploy_state", deploy_ready)

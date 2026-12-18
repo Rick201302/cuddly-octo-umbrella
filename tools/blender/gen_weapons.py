@@ -23,7 +23,7 @@
 
 材质只按名字区分，运行白名单为：steel / steel_dark / polymer / rubber / brass /
 port / wood / carbon / accent / od_green / skin_dawn / skin_hunter / skin_crow /
-skin_blood / ice。颜色与细节贴图由 Godot 侧按名字统一覆盖；新增材质要同步
+skin_blood / skin_desert / ice。颜色与细节贴图由 Godot 侧按名字统一覆盖；新增材质要同步
 weapon_glb.gd 与 tools/check_glb.py。
 """
 
@@ -60,6 +60,7 @@ _MAT_COLORS = {
     "skin_dawn": ((0.58, 0.255, 0.10), 0.65, 0.36),
     "skin_hunter": ((0.10, 0.13, 0.07), 0.1, 0.58),
     "skin_crow": ((0.040, 0.044, 0.056), 0.72, 0.28),
+    "skin_desert": ((0.620, 0.500, 0.320), 0.05, 0.60),
     "ice": ((0.62, 0.78, 0.86), 0.95, 0.20),
 }
 

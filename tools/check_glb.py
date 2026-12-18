@@ -28,7 +28,8 @@ NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MA
 WEAPON_ANCHORS = ("Anchor_GripFront", "Anchor_GripRear", "Anchor_Muzzle", "Anchor_Optic")
 WEAPON_MATERIALS = {
     "steel", "steel_dark", "polymer", "rubber", "brass", "port", "wood", "carbon",
-    "accent", "od_green", "skin_dawn", "skin_hunter", "skin_crow", "skin_blood", "ice",
+    "accent", "od_green", "skin_dawn", "skin_hunter", "skin_crow", "skin_blood",
+    "skin_desert", "ice",
 }
 WEAPON_MESH_PREFIXES = ("Base", "Mag_", "Muzzle_", "Stock_", "Grip_")
 BASE_ROOM_MAX_PRIM = 24

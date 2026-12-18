@@ -1,0 +1,232 @@
+extends Node
+
+## 军需处「装具」分区自检（mcode）：分区标签 / 装具货格数量与字段 / 二级筛选 / 门禁 / 买断扣款。
+## 运行：godot --headless --path <repo> res://dev/mcode_supply_gear_check.tscn
+
+const SupplyAppScript := preload("res://scripts/ui/terminal/apps/supply_app.gd")
+
+var _total := 0
+var _failed := 0
+var _fail_lines: Array[String] = []
+var _app: Node = null
+var _host: Control = null
+var _watchdog: SceneTreeTimer = null
+
+
+func _ok(cond: bool, label: String, detail: Variant = "") -> void:
+	_total += 1
+	if cond:
+		print("GEARSHOP: ok  %s" % label)
+	else:
+		_failed += 1
+		var line := "%s | %s" % [label, str(detail)]
+		_fail_lines.append(line)
+		printerr("GEARSHOP: FAIL  %s" % line)
+
+
+func _ready() -> void:
+	GameState.skip_save_load = true
+	_watchdog = get_tree().create_timer(45.0)
+	_watchdog.timeout.connect(_on_watchdog_timeout)
+	await get_tree().process_frame
+	var snap := _snapshot()
+	await _run()
+	_restore(snap)
+	await get_tree().process_frame
+	_finish()
+
+
+func _snapshot() -> Dictionary:
+	return {
+		"credits": GameState.credits,
+		"owned_gear": GameState.owned_gear.duplicate(),
+		"unlocked": GameState.profile.unlocked.duplicate(),
+		"unlock_all": GameState.unlock_all,
+		"training_range": GameState.training_range,
+		"infinite_funds": GameState.infinite_funds,
+		"economy_enabled": GameState.economy_enabled,
+		"run_active": GameState.campaign.run_active,
+		"skip_save_load": GameState.skip_save_load,
+	}
+
+
+func _restore(s: Dictionary) -> void:
+	GameState.credits = int(s.get("credits", GameState.credits))
+	GameState.owned_gear.clear()
+	for v in s.get("owned_gear", []):
+		GameState.owned_gear.append(String(v))
+	GameState.profile.unlocked.clear()
+	for v in s.get("unlocked", []):
+		GameState.profile.unlocked.append(String(v))
+	GameState.unlock_all = bool(s.get("unlock_all", false))
+	GameState.training_range = bool(s.get("training_range", false))
+	GameState.infinite_funds = bool(s.get("infinite_funds", false))
+	GameState.economy_enabled = bool(s.get("economy_enabled", true))
+	GameState.campaign.run_active = bool(s.get("run_active", false))
+	GameState.skip_save_load = bool(s.get("skip_save_load", true))
+
+
+func _prepare() -> void:
+	GameState.unlock_all = false
+	GameState.training_range = false
+	GameState.infinite_funds = false
+	GameState.economy_enabled = true
+	GameState.campaign.run_active = false
+	GameState.skip_save_load = true
+	GameState.credits = 60000
+	GameState.owned_gear.clear()
+	GameState.profile.unlocked.clear()
+
+
+func _entry_by_id(id: String) -> Dictionary:
+	for e in _app.call("_entries", "gear"):
+		if String((e as Dictionary).get("id", "")) == id:
+			return e
+	return {}
+
+
+func _gear_row_visible() -> bool:
+	var row: Variant = _app.get("_gear_row")
+	return row is Control and (row as Control).visible
+
+
+func _run() -> void:
+	_prepare()
+	_host = Control.new()
+	_host.custom_minimum_size = Vector2(1280, 720)
+	_host.size = Vector2(1280, 720)
+	add_child(_host)
+	_app = SupplyAppScript.new()
+	_host.add_child(_app)
+	_app.setup(self)
+	_app.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	var tabs: Dictionary = _app.get("_tabs")
+	for id in ["weapon", "gear", "item", "throwable", "support", "attachment", "optic", "ammo"]:
+		_ok(tabs.has(id), "分区标签含 " + id, str(tabs.keys()))
+
+	# ---------- 装具货格 ----------
+	var all_entries: Array = _app.call("_entries", "gear")
+	var codes := {}
+	var ids := {}
+	var bad_fields := 0
+	for raw_e in all_entries:
+		var e: Dictionary = raw_e
+		var code := String(e.get("code", ""))
+		codes[code] = int(codes.get(code, 0)) + 1
+		var eid := String(e.get("id", ""))
+		if ids.has(eid):
+			bad_fields += 1
+		ids[eid] = true
+		if String(e.get("cat", "")) != "gear" or int(e.get("price", 0)) <= 0 \
+				or String(e.get("name", "")) == "" or String(e.get("sub", "")) == "":
+			bad_fields += 1
+	_ok(all_entries.size() == 33, "装具全部货格 33 件（头4/面3/耳4/甲3/板16/挂3）", all_entries.size())
+	_ok(int(codes.get("HLM", 0)) == 4 and int(codes.get("MSK", 0)) == 3 and int(codes.get("HDS", 0)) == 4 \
+		and int(codes.get("ARM", 0)) == 3 and int(codes.get("PLT", 0)) == 16 and int(codes.get("RIG", 0)) == 3,
+		"装具六类件数正确", str(codes))
+	_ok(bad_fields == 0, "装具货格 id 不重复且字段完整", bad_fields)
+
+	for sid in ["carrier_light", "plate_composite_1", "helmet_steel"]:
+		var se := _entry_by_id(sid)
+		_ok(not se.is_empty() and bool(se.get("owned", false)) and String(se.get("status", "")) == "已拥有" \
+			and String(se.get("action", "")) == "补购", "开局配发装具 %s 显示已拥有且可补购" % sid, se)
+
+	# ---------- 二级筛选 ----------
+	_app.call("_set_category", "gear")
+	await get_tree().process_frame
+	_ok(_gear_row_visible(), "切到装具分区显示二级筛选条")
+	_app.call("_set_gear_filter", "plate")
+	await get_tree().process_frame
+	var plate_rows: Array = _app.call("_entries", "gear")
+	var all_plate := not plate_rows.is_empty()
+	for raw_p in plate_rows:
+		if String((raw_p as Dictionary).get("code", "")) != "PLT":
+			all_plate = false
+	_ok(plate_rows.size() == 16 and all_plate, "插板筛选只剩 16 块插板", plate_rows.size())
+	_ok(int(_app.call("_tab_count", "gear")) == 33, "装具标签件数不受二级筛选影响", _app.call("_tab_count", "gear"))
+	var grid: Variant = _app.get("_grid")
+	var grid_n: int = (grid as GridContainer).get_child_count() if grid is GridContainer else -1
+	_ok(grid_n == 16, "插板筛选后网格 16 格", grid_n)
+	if grid is GridContainer and (grid as GridContainer).get_child_count() > 0:
+		var first_slot := (grid as GridContainer).get_child(0) as Control
+		_ok(first_slot != null and String(first_slot.get_meta("slot_category", "")) == "gear", "装具货格槽类别为 gear", first_slot.get_meta("slot_category", "") if first_slot != null else null)
+	_app.call("_set_gear_filter", "helmet")
+	await get_tree().process_frame
+	_ok((_app.call("_entries", "gear") as Array).size() == 4, "头盔筛选 4 件", (_app.call("_entries", "gear") as Array).size())
+	_app.call("_set_gear_filter", "all")
+	await get_tree().process_frame
+	_ok((_app.call("_entries", "gear") as Array).size() == 33, "回到全部 33 件", (_app.call("_entries", "gear") as Array).size())
+	_app.call("_set_category", "weapon")
+	await get_tree().process_frame
+	_ok(not _gear_row_visible(), "切到武器分区隐藏装具筛选条")
+
+	# ---------- 门禁：未解锁不能买 ----------
+	_app.call("_set_category", "gear")
+	await get_tree().process_frame
+	var locked_entry := {}
+	for raw_l in _app.call("_entries", "gear"):
+		var d: Dictionary = raw_l
+		if not bool(d.get("can_buy", false)) and not bool(d.get("owned", false)):
+			locked_entry = d
+			break
+	_ok(not locked_entry.is_empty(), "存在未解锁装具（门禁用例）", str(locked_entry))
+	if not locked_entry.is_empty():
+		var before_c := GameState.credits
+		var ok_locked := bool(_app.call("purchase", "gear", String(locked_entry.get("id", ""))))
+		_ok(not ok_locked and GameState.credits == before_c, "未解锁装具不能买断且不扣款", locked_entry.get("id", ""))
+
+	# ---------- 买断 ----------
+	var pick := {}
+	for raw_b in _app.call("_entries", "gear"):
+		if bool((raw_b as Dictionary).get("can_buy", false)):
+			pick = raw_b
+			break
+	if pick.is_empty():
+		for raw_u in _app.call("_entries", "gear"):
+			var u: Dictionary = raw_u
+			if bool(u.get("owned", false)):
+				continue
+			var gid := String(u.get("id", ""))
+			var node: Dictionary = GameState.profile.unlock_node_for(GameState.gear_kind(gid), GameState.gear_unlock_target(gid))
+			if not node.is_empty():
+				GameState.profile.unlocked.append(String(node.get("id", "")))
+				break
+		for raw_b2 in _app.call("_entries", "gear"):
+			if bool((raw_b2 as Dictionary).get("can_buy", false)):
+				pick = raw_b2
+				break
+	_ok(not pick.is_empty(), "存在在售可买断的装具", "")
+	if not pick.is_empty():
+		var pid := String((pick as Dictionary).get("id", ""))
+		var pprice := int((pick as Dictionary).get("price", 0))
+		var before := GameState.credits
+		var bought := bool(_app.call("purchase", "gear", pid))
+		_ok(bought, "买断装具 %s 成功" % pid)
+		_ok(GameState.credits == before - pprice, "买断扣款等于标价", "before=%d after=%d price=%d" % [before, GameState.credits, pprice])
+		_ok(GameState.gear_owned(pid), "买断后 gear_owned 为真", pid)
+		_ok(GameState.gear_copies(pid) >= 1, "买断后持有实物份数", pid)
+		await get_tree().process_frame
+		var after_e := _entry_by_id(pid)
+		_ok(String(after_e.get("status", "")) == "已拥有" and String(after_e.get("action", "")) == "补购", "买断后货格变为已拥有且可补购", after_e)
+		var lp: Dictionary = _app.get("_last_purchase")
+		_ok(String(lp.get("id", "")) == pid and String(lp.get("cat", "")) == "gear", "_last_purchase 记录装具购买", lp)
+		var feed: Variant = _app.get("_feed")
+		_ok(feed is Label and (feed as Label).text.find("已购入") >= 0, "购买反馈显示已购入", (feed as Label).text if feed is Label else feed)
+
+
+func _on_watchdog_timeout() -> void:
+	printerr("GEARSHOP: TIMEOUT 45s, failed=%d/%d" % [_failed, _total])
+	get_tree().quit(2)
+
+
+func _finish() -> void:
+	if _failed == 0:
+		print("GEARSHOP: PASS %d/%d" % [_total, _total])
+	else:
+		print("GEARSHOP: FAIL %d/%d" % [_failed, _total])
+		for l in _fail_lines:
+			printerr("GEARSHOP:   - " + l)
+	get_tree().quit(0 if _failed == 0 else 1)

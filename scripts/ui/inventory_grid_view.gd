@@ -15,7 +15,7 @@ signal feedback(text: String)
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const InventoryModelScript := preload("res://scripts/game/inventory_model.gd")
 
-const CELL := 56.0
+const CELL_DEFAULT := 56.0
 const GAP := 2.0
 const DRAG_THRESHOLD := 6.0
 const TRAY_TOP := 8.0
@@ -32,6 +32,10 @@ const KIND_COLOR := {
 
 ## 模型实例：和背包共用 InventoryModel，但不碰 GameState，写回由宿主完成。
 var _model = InventoryModelScript.new()
+## 格子边长：背包/补给页默认 56，配装台仓库/出战双盘用 48 以便 1280 宽并排。
+var cell_size := CELL_DEFAULT
+## 拖出本网格松手时的外部落点回调：(key, rot, global_pos) -> bool，true = 外部已接收。
+var external_drop_handler := Callable()
 var _grid: Control = null
 var _ghost: ColorRect = null
 var _ghost_label: Label = null
@@ -95,8 +99,8 @@ func rebuild() -> void:
 	var grid_sz := _model.grid_size()
 	_cols = maxi(1, grid_sz.x)
 	_rows = maxi(1, grid_sz.y)
-	var grid_w := float(_cols) * CELL
-	var grid_h := float(_rows) * CELL
+	var grid_w := float(_cols) * cell_size
+	var grid_h := float(_rows) * cell_size
 	# 先给「未摆下」托盘排版，算出网格节点需要的高度。
 	var tray_items: Array = []
 	var tx := 0.0
@@ -107,8 +111,8 @@ func rebuild() -> void:
 		var want := _want_for(key)
 		if want.is_empty():
 			continue
-		var cw := float(int(want.get("base_w", 1))) * CELL
-		var chh := float(int(want.get("base_h", 1))) * CELL
+		var cw := float(int(want.get("base_w", 1))) * cell_size
+		var chh := float(int(want.get("base_h", 1))) * cell_size
 		if tx > 0.0 and tx + cw > grid_w + 0.5:
 			tx = 0.0
 			ty += row_h + 4.0
@@ -130,7 +134,7 @@ func rebuild() -> void:
 		if p.is_empty():
 			continue
 		var cell: Vector2i = p.get("cell", Vector2i.ZERO)
-		_make_card(key, p, Vector2(float(cell.x) * CELL + GAP, float(cell.y) * CELL + GAP), cell)
+		_make_card(key, p, Vector2(float(cell.x) * cell_size + GAP, float(cell.y) * cell_size + GAP), cell)
 	for item: Dictionary in tray_items:
 		var key := String(item["key"])
 		var want := _want_for(key)
@@ -180,6 +184,12 @@ func finish_drag_at(cell: Vector2i) -> bool:
 		else:
 			note = "放不下（越界 / 跨隔断 / 类别不符 / 重叠），已退回原位"
 	else:
+		# 跨网格拖拽：松手在本网格外（仓库 / 出战盘另一方）时先交给宿主判定。
+		if external_drop_handler.is_valid() and bool(external_drop_handler.call(key, rot, get_global_mouse_position())):
+			_last_feedback = ""
+			_end_drag_state()
+			layout_changed.emit()
+			return true
 		var card_name := String(card_for(key).get("name", key))
 		if _model.unplace_to_stash(key):
 			accepted = true
@@ -193,6 +203,29 @@ func finish_drag_at(cell: Vector2i) -> bool:
 		layout_changed.emit()
 	feedback.emit(_last_feedback)
 	return accepted
+
+## 本网格可见格子区（不含托盘）的全局矩形，跨网格命中用。
+func _grid_global_rect() -> Rect2:
+	if _grid == null or not _grid.is_inside_tree():
+		return Rect2()
+	var origin := _grid.get_global_transform_with_canvas().origin
+	return Rect2(origin, Vector2(float(_cols) * cell_size, float(_rows) * cell_size))
+
+
+## 全局坐标点是否落在本网格格子区内。
+func contains_global(global_pos: Vector2) -> bool:
+	return _grid_global_rect().has_point(global_pos)
+
+
+## 全局坐标对应的格位；落在网格外返回 (-1,-1)。
+func cell_at_global(global_pos: Vector2) -> Vector2i:
+	if _grid == null or not _grid.is_inside_tree():
+		return Vector2i(-1, -1)
+	var local := global_pos - _grid.get_global_transform_with_canvas().origin
+	if local.x < 0.0 or local.y < 0.0 or local.x >= float(_cols) * cell_size or local.y >= float(_rows) * cell_size:
+		return Vector2i(-1, -1)
+	return Vector2i(int(local.x / cell_size), int(local.y / cell_size))
+
 
 func is_dragging() -> bool:
 	return _dragging
@@ -297,7 +330,7 @@ func _make_card(key: String, want: Dictionary, node_pos: Vector2, cell: Vector2i
 	var node := Control.new()
 	node.name = "Card"
 	node.position = node_pos
-	node.size = Vector2(float(int(card["w"]) * CELL - GAP * 2.0), float(int(card["h"]) * CELL - GAP * 2.0))
+	node.size = Vector2(float(int(card["w"]) * cell_size - GAP * 2.0), float(int(card["h"]) * cell_size - GAP * 2.0))
 	node.mouse_filter = Control.MOUSE_FILTER_STOP
 	node.clip_contents = true
 	node.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -338,7 +371,7 @@ func _draw_card(node: Control, card: Dictionary) -> void:
 	var inner_w := rect.size.x - pad * 2.0
 	var name_text := String(card.get("name", ""))
 	var sub := String(card.get("sub", ""))
-	if rect.size.x < CELL * 1.5:
+	if rect.size.x < cell_size * 1.5:
 		var short := _fit_text(font, name_text, 11, rect.size.x - 6.0)
 		var short_size := font.get_string_size(short, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 		node.draw_string(font, Vector2((rect.size.x - short_size.x) * 0.5, rect.size.y * 0.5 + 4.0),
@@ -355,14 +388,14 @@ func _draw_grid() -> void:
 		return
 	for r in _rows:
 		for c in _cols:
-			var rect := Rect2(float(c) * CELL, float(r) * CELL, CELL, CELL)
+			var rect := Rect2(float(c) * cell_size, float(r) * cell_size, cell_size, cell_size)
 			_grid.draw_rect(rect, TacticalUIScript.SURFACE_DISABLED)
 			_grid.draw_rect(rect.grow(-0.5), TacticalUIScript.BORDER_SUBTLE, false, 1.0)
 	var font := _grid.get_theme_default_font()
 	for raw_zone in _model.zones():
 		var zone: Dictionary = raw_zone
-		var zr := Rect2(float(int(zone.get("x", 0)) * CELL), float(int(zone.get("y", 0)) * CELL),
-			float(int(zone.get("w", 0)) * CELL), float(int(zone.get("h", 0)) * CELL))
+		var zr := Rect2(float(int(zone.get("x", 0)) * cell_size), float(int(zone.get("y", 0)) * cell_size),
+			float(int(zone.get("w", 0)) * cell_size), float(int(zone.get("h", 0)) * cell_size))
 		if bool(zone.get("quick", false)):
 			_grid.draw_rect(zr.grow(-1.0), Color(TacticalUIScript.ACCENT.r,
 				TacticalUIScript.ACCENT.g, TacticalUIScript.ACCENT.b, 0.07))
@@ -374,7 +407,7 @@ func _draw_grid() -> void:
 				String(zone.get("name", zone.get("id", ""))), HORIZONTAL_ALIGNMENT_LEFT, -1, 10,
 				TacticalUIScript.ACCENT_DIM if bool(zone.get("quick", false)) else TacticalUIScript.TEXT_FAINT)
 	if _tray_shown and font != null:
-		_grid.draw_string(font, Vector2(0.0, float(_rows) * CELL + TRAY_TOP + 14.0),
+		_grid.draw_string(font, Vector2(0.0, float(_rows) * cell_size + TRAY_TOP + 14.0),
 			"未摆下", HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
 			Color(0.85, 0.45, 0.35, 1.0))
 	if not _dragging:
@@ -383,8 +416,8 @@ func _draw_grid() -> void:
 	if cell.x < 0 or cell.y < 0:
 		return
 	var dims := _drag_dims()
-	var preview := Rect2(float(cell.x) * CELL, float(cell.y) * CELL,
-		float(dims.x) * CELL, float(dims.y) * CELL)
+	var preview := Rect2(float(cell.x) * cell_size, float(cell.y) * cell_size,
+		float(dims.x) * cell_size, float(dims.y) * cell_size)
 	var fill := Color(0.85, 0.30, 0.30, 0.22)
 	var edge := Color(0.85, 0.30, 0.30, 0.85)
 	if _can_drop_at(cell):
@@ -471,7 +504,7 @@ func _refresh_ghost() -> void:
 	if _ghost == null:
 		return
 	var dims := _drag_dims()
-	_ghost.size = Vector2(float(dims.x) * CELL, float(dims.y) * CELL)
+	_ghost.size = Vector2(float(dims.x) * cell_size, float(dims.y) * cell_size)
 	if _ghost_label != null:
 		_ghost_label.position = Vector2.ZERO
 		_ghost_label.size = _ghost.size
@@ -487,9 +520,9 @@ func _cell_at_pointer() -> Vector2i:
 	if _grid == null or not _grid.is_inside_tree():
 		return Vector2i(-1, -1)
 	var local := _grid.get_local_mouse_position()
-	if local.x < 0.0 or local.y < 0.0 or local.x >= float(_cols) * CELL or local.y >= float(_rows) * CELL:
+	if local.x < 0.0 or local.y < 0.0 or local.x >= float(_cols) * cell_size or local.y >= float(_rows) * cell_size:
 		return Vector2i(-1, -1)
-	return Vector2i(int(local.x / CELL), int(local.y / CELL))
+	return Vector2i(int(local.x / cell_size), int(local.y / cell_size))
 
 func _can_drop_at(cell: Vector2i) -> bool:
 	if _drag_key == "":

@@ -73,7 +73,7 @@ func _ready() -> void:
 	_check("武器确认后扣款", GameState.credits == weapon_before - 4900,
 		"资金 %d" % GameState.credits)
 	_check("武器买断生效", GameState.weapon_owned("akm"))
-	_check("买断后部署费仍收", GameState.weapon_deploy_fee("akm") == 490,
+	_check("部署费取消后枪不再收整备费", GameState.weapon_deploy_fee("akm") == 0,
 		"整备 ¥%d" % GameState.weapon_deploy_fee("akm"))
 	GameState.credits = 5000
 
@@ -85,11 +85,11 @@ func _ready() -> void:
 
 	# 携带标记弹与备用瞄具都计入部署费
 	GameState.set_support_carry(2)
-	_check("标记弹携带费", GameState.support_carry_deploy_fee() == 1200,
+	_check("部署费取消后标记弹不再收携带费", GameState.support_carry_deploy_fee() == 0,
 		"¥%d" % GameState.support_carry_deploy_fee())
 	GameState.carried_optics.clear()
 	GameState.carried_optics.append("reddot_micro")
-	_check("备用瞄具整备费", GameState.carried_optic_deploy_fee() == 36,
+	_check("部署费取消后备用瞄具不再收整备费", GameState.carried_optic_deploy_fee() == 0,
 		"¥%d" % GameState.carried_optic_deploy_fee())
 	GameState.carried_optics.clear()
 
@@ -174,7 +174,7 @@ func _ready() -> void:
 	_check("装具确认后扣款", GameState.credits == gear_before - 4600,
 		"资金 %d" % GameState.credits)
 	_check("装具买断生效", GameState.gear_available("helmet_altyn"))
-	_check("买断后装具部署费仍收", GameState.gear_deploy_fee(4600) == 460,
+	_check("部署费取消后装具不再收整备费", GameState.gear_deploy_fee(4600) == 0,
 		"整备 ¥%d" % GameState.gear_deploy_fee(4600))
 
 	# 资金不足：不弹窗，只给提示

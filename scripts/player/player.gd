@@ -3292,6 +3292,16 @@ func refresh_defib() -> void:
 	defib_cooldown = 0.0
 
 
+## 新小局/重生时按当前结算面板选好的携带量刷新投掷物与支援标记弹。
+## 结算面板只改 GameState.deployed_throwables / support_carry_by_type，
+## 不重读一次的话上一局花掉的支援弹和手雷计数会一直是旧的。
+func reset_round_supplies() -> void:
+	_support_init = false
+	_support_left.clear()
+	grenades = GameState.item_count("grenade")
+	_ensure_support_left()
+
+
 func _open_defib_minigame() -> void:
 	_defib_layer = CanvasLayer.new()
 	_defib_layer.layer = 101
@@ -3437,6 +3447,9 @@ func _request_revive(peer: int) -> void:
 
 
 func _find_downed_teammate() -> Node3D:
+	# PVP/死亡竞赛是个人对抗，没有队友：不能把倒地对手当队友救起（纯 PvP 无阵营）。
+	if Net.online() and (Net.game_mode == "pvp" or Net.game_mode == "deathmatch"):
+		return null
 	for node in get_tree().get_nodes_in_group("remote_players"):
 		if not is_instance_valid(node):
 			continue
