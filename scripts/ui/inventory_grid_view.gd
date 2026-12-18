@@ -11,6 +11,9 @@ extends Control
 signal layout_changed
 signal card_activated(key: String)
 signal feedback(text: String)
+## 单击只选中并交给宿主检视；双击才激活携带/装备动作，拖动不被贪心装备打断。
+signal card_focused(key: String)
+signal card_hovered(key: String)
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
 const InventoryModelScript := preload("res://scripts/game/inventory_model.gd")
@@ -140,6 +143,10 @@ func rebuild() -> void:
 		var want := _want_for(key)
 		var tp: Vector2 = item["pos"]
 		_make_card(key, want, Vector2(tp.x + GAP, _tray_offset + tp.y + GAP), Vector2i(-1, -1))
+	if not _cards.has(_selected_key):
+		_selected_key = ""
+	if not _cards.has(_hover_key):
+		_hover_key = ""
 	_grid.queue_redraw()
 	_ghost.visible = _dragging
 	_refresh_selected()
@@ -447,12 +454,23 @@ func _on_card_input(event: InputEvent, card: Dictionary) -> void:
 	var click := event as InputEventMouseButton
 	if click.button_index != MOUSE_BUTTON_LEFT or not click.pressed:
 		return
-	_press_key = String(card.get("key", ""))
+	var key := String(card.get("key", ""))
+	if click.double_click:
+		_press_key = ""
+		_selected_key = key
+		_refresh_selected()
+		card_focused.emit(key)
+		if _cards.has(key):
+			card_activated.emit(key)
+		return
+	_press_key = key
 	_press_pos = get_local_mouse_position()
-	_selected_key = _press_key
+	_selected_key = key
 	_refresh_selected()
+	card_focused.emit(key)
 
 func _on_card_hover(key: String, entered: bool) -> void:
+	var previous := _hover_key
 	if entered:
 		_hover_key = key
 	elif _hover_key == key:
@@ -460,6 +478,8 @@ func _on_card_hover(key: String, entered: bool) -> void:
 	var node := card_node(key)
 	if node != null:
 		node.queue_redraw()
+	if _hover_key != previous:
+		card_hovered.emit(_hover_key)
 
 func _input(event: InputEvent) -> void:
 	if _grid == null or not is_visible_in_tree():
@@ -490,11 +510,8 @@ func _input(event: InputEvent) -> void:
 		elif event is InputEventMouseButton:
 			var up := event as InputEventMouseButton
 			if up.button_index == MOUSE_BUTTON_LEFT and not up.pressed:
-				var key := _press_key
 				_press_key = ""
 				_acknowledge()
-				if _cards.has(key):
-					card_activated.emit(key)
 
 func _acknowledge() -> void:
 	if is_inside_tree() and get_viewport() != null:
