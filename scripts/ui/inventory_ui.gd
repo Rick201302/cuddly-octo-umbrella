@@ -87,6 +87,8 @@ var _hover_key := ""
 # 枪位也可以按 G 丢弃；网格卡片和枪位分开记悬停/选中，避免互相覆盖。
 var _hover_gun_index := -1
 var _selected_gun_index := -1
+# 旧存档补发只在打开背包时跑一次：每次刷新都补会把刚丢弃/刚装枪的配件又变回来。
+var _legacy_restock_done := false
 
 # 拖拽状态。按下后移动超过 DRAG_THRESHOLD 才算拖拽，否则松开时按点击处理。
 var _press_key := ""
@@ -328,6 +330,7 @@ func _update_grid_size() -> void:
 
 
 func open() -> void:
+	_restock_legacy_attachments()
 	_apply_rig_grid()
 	_is_open = true
 	visible = true
@@ -938,16 +941,20 @@ func _refresh_grid() -> void:
 
 	var cards: Array[Dictionary] = []
 	var attach_index := 0
-	for raw_aid in GameState.equipped_attachments:
-		var aid := String(raw_aid)
-		var attach := Items.attachment(aid)
-		attach_index += 1
-		if attach.is_empty():
-			continue
+	# 塔科夫语义：配件是库存实体，真相源是 item_count（buy_item 已 add_item）。
+	# 装上枪时 remove_item、卸下时 add_item；equipped_attachments 只保留“买断权”。
+	# 旧存档补发在 open() 里一次性完成（_restock_legacy_attachments），不在每次刷新里跑。
+	for raw_attach in Items.all_attachments():
+		var attach: Dictionary = raw_attach
+		var aid := String(attach.get("id", ""))
 		var slot := String(attach.get("slot", ""))
-		# 瞄具不再是一键装上的“已拥有配件”，改由背包携带、局内耗时更换。
-		if slot == "optic":
+		# 瞄具走下面的 optic 卡通道（carried_optics + 库存），不在这里重复出卡。
+		if slot == "optic" or aid == Items.default_attachment(slot):
 			continue
+		var acount := GameState.item_count(aid)
+		if acount <= 0:
+			continue
+		attach_index += 1
 		var active := current_id != "" and GameState.get_attachment(current_id, slot) == aid
 		var mark := "●" if active else ""
 		var asize := _item_size("attachment", aid, attach)
@@ -1000,10 +1007,25 @@ func _refresh_grid() -> void:
 			"action": _select_deployable.bind(did),
 		})
 
-	# 背包里携带的备用瞄具：点一下开始耗时更换，换下来的旧镜自动回包。
+	# 备用瞄具：carried_optics（局内换镜通道）与库存实体取并集出卡。
+	# 塔科夫语义：付费镜买断后是库存件，装上枪 remove_item、拆下 add_item；
+	# 旧存档补发在 open() 里一次性完成（_restock_legacy_attachments），不在每次刷新里跑。
 	var optic_col := Color(0, 0, 0)
+	var optic_ids: Array[String] = []
 	for raw_oid in GameState.carried_optics:
 		var oid := String(raw_oid)
+		if not optic_ids.has(oid):
+			optic_ids.append(oid)
+	for raw_optic in Items.optics():
+		var optic_def: Dictionary = raw_optic
+		var oid := String(optic_def.get("id", ""))
+		if int(optic_def.get("price", 0)) <= 0:
+			continue
+		if GameState.item_count(oid) <= 0:
+			continue
+		if not optic_ids.has(oid):
+			optic_ids.append(oid)
+	for oid in optic_ids:
 		var optic := Items.attachment_in_slot("optic", oid)
 		if optic.is_empty():
 			continue
@@ -1297,9 +1319,9 @@ func _item_size(kind: String, id: String, info: Dictionary = {}) -> Vector2i:
 		"shell":
 			return Vector2i(2, 1)
 		"optic":
-			if id == "reddot_micro" or id.begins_with("iron_"):
+			if id in ["reddot_micro", "reddot_open"] or id.begins_with("iron_"):
 				return Vector2i.ONE
-			if id in ["prism_thermal", "scope6x", "flip_1_3", "stack_1_6"]:
+			if id in ["prism_thermal", "scope6x", "flip_1_3", "stack_1_6", "lpvo_1_8"]:
 				return Vector2i(3, 1)
 			return Vector2i(2, 1)
 		"attachment":
@@ -1314,7 +1336,7 @@ func _item_size(kind: String, id: String, info: Dictionary = {}) -> Vector2i:
 				"mag":
 					if id in ["drum_45", "drum_60"]:
 						return Vector2i(2, 2)
-					if id == "extended":
+					if id in ["extended", "mag_pmag40"]:
 						return Vector2i(2, 1)
 					return Vector2i.ONE
 				"armor", "rig":
@@ -1682,6 +1704,15 @@ func _finish_drag_at(cell: Vector2i) -> void:
 			_end_drag_state()
 			_load_selected_mag()
 			return
+		# 配件/瞄具拖到枪卡上 = 安装到那把枪（塔科夫式拖拽装配）。
+		var dkind := String(dragged.get("kind", ""))
+		if (dkind == "attachment" or dkind == "optic") \
+				and String(target.get("kind", "")) == "weapon":
+			_end_drag_state()
+			_install_attachment_on_gun(String(dragged.get("id", "")), target)
+			_refresh()
+			_save_layout()
+			return
 	if cell.x >= 0 and cell.y >= 0:
 		# 网格内：越界 / 跨隔断 / 类别不符 / 重叠一律拒绝，保留原位。
 		var mkey := _model_key(key)
@@ -1818,11 +1849,8 @@ func _drop_hovered_or_selected() -> void:
 	if kind == "equipment" or kind == "deployable":
 		_drop_gear(card)
 		return
-	if kind == "attachment" or Items.is_attachment(id):
-		# 已装在枪上的配件挂在 equipped_attachments 上，背包里不对应可删的库存。
-		_feedback = "已装备的配件不能丢弃"
-		_refresh()
-		return
+	# 配件现在是库存实体：att 卡对应 item_count>0 的散件，可以像其它物品一样丢出。
+	# 已装在枪上的配件不出 att 卡（装上时已 remove_item），不存在“丢已装备件”的路径。
 	if id == "" or GameState.item_count(id) <= 0:
 		_feedback = "只能丢弃背包里的物品"
 		_refresh()
@@ -1907,10 +1935,13 @@ func _drop_shells(weapon_index: int) -> void:
 ## 丢出背包里携带的备用瞄具；地上的箱子拾取后会重新进包。
 func _drop_optic(id: String) -> void:
 	var name_text := String(Items.attachment_in_slot("optic", id).get("name", id))
-	if not GameState.uncarry_optic(id):
+	if not GameState.uncarry_optic(id) and GameState.item_count(id) <= 0:
 		_feedback = "背包里没有这件瞄具"
 		_refresh()
 		return
+	GameState.uncarry_optic(id)
+	if GameState.item_count(id) > 0:
+		GameState.remove_item(id, 1)
 	# 正在换的就是这件镜时，丢出后必须中断，避免箱子丢了、枪上却装上了。
 	var player := _player()
 	if player != null and player.weapon != null:
@@ -2193,6 +2224,69 @@ func _on_attachment(aid: String) -> void:
 	_refresh()
 
 
+## 旧存档迁移：只有买断名单、没有库存实体件的付费配件/瞄具，按名单各补发一件。
+## 只在打开背包时跑一次——每次刷新都补会把刚丢弃、刚装到枪上的配件又变回库存。
+func _restock_legacy_attachments() -> void:
+	if _legacy_restock_done:
+		return
+	_legacy_restock_done = true
+	for raw_aid in GameState.equipped_attachments:
+		var aid := String(raw_aid)
+		var attach := Items.attachment(aid)
+		if attach.is_empty():
+			continue
+		if int(attach.get("price", 0)) <= 0:
+			continue
+		if GameState.item_count(aid) > 0 or _attachment_mounted_anywhere(aid):
+			continue
+		GameState.add_item(aid, 1)
+
+
+## 某件配件是否正装在任意一把枪上（旧存档补发库存时跳过已装件）。
+func _attachment_mounted_anywhere(aid: String) -> bool:
+	for raw_wid in GameState.attachments_by_weapon.keys():
+		var map: Dictionary = GameState.attachments_by_weapon[raw_wid]
+		for raw_slot in map.keys():
+			if String(map[raw_slot]) == aid:
+				return true
+	return false
+
+
+## 拖拽装配：把配件/瞄具卡装到目标枪卡对应的枪上。
+## 非当前手持枪直接 equip_attachment；当前枪的瞄具走现有耗时换镜通道。
+func _install_attachment_on_gun(aid: String, gun_card: Dictionary) -> void:
+	var wid := String(gun_card.get("id", ""))
+	if wid == "" or aid == "":
+		_feedback = "无法安装"
+		return
+	var attach := Items.attachment(aid)
+	if attach.is_empty():
+		_feedback = "无法安装"
+		return
+	var slot := String(attach.get("slot", ""))
+	if not Items.attachment_allowed(aid, wid, slot):
+		_feedback = "该枪不能安装 %s" % attach.get("name", aid)
+		return
+	var player := _player()
+	var current_id := _current_weapon_id(player)
+	if slot == "optic" and player != null and player.weapon != null and wid == current_id:
+		# 当前手持枪：先确保在 carried_optics 里，再走耗时换镜（中弹/切枪会打断）。
+		if not GameState.carried_optics.has(aid):
+			GameState.carry_optic(aid)
+		var error: String = player.weapon.begin_optic_swap(aid)
+		if error != "":
+			_feedback = error
+			return
+		_feedback = "正在更换瞄具…"
+		close()
+		return
+	if GameState.equip_attachment(wid, slot, aid):
+		_feedback = "%s 已装到 %s" % [attach.get("name", aid),
+			Items.SLOT_NAME.get(slot, slot)]
+	else:
+		_feedback = "无法安装 %s（未买断或槽位不符）" % attach.get("name", aid)
+
+
 # ================================================================ 绘制与装箱
 
 func _draw_grid() -> void:
@@ -2232,8 +2326,10 @@ func _draw_grid() -> void:
 	var target := _card_at_cell(cell)
 	var fill := Color(0.85, 0.30, 0.30, 0.22)
 	var edge := Color(0.85, 0.30, 0.30, 0.85)
-	if String(dragged.get("kind", "")) == "ammo" \
-			and String(target.get("kind", "")) == "mag":
+	var preview_dkind := String(dragged.get("kind", ""))
+	var preview_tkind := String(target.get("kind", ""))
+	if (preview_dkind == "ammo" and preview_tkind == "mag") \
+			or ((preview_dkind == "attachment" or preview_dkind == "optic") and preview_tkind == "weapon"):
 		fill = Color(TacticalUIScript.ACCENT.r, TacticalUIScript.ACCENT.g,
 			TacticalUIScript.ACCENT.b, 0.22)
 		edge = TacticalUIScript.ACCENT

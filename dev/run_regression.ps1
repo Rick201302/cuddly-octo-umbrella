@@ -53,8 +53,10 @@ $Manifest = [ordered]@{
 'training_check'      = @{ Scene = 'dev/training_check.tscn';       Timeout = 180 }
 'tree_graph_check'    = @{ Scene = 'dev/tree_graph_check.tscn';     Timeout = 120 }
 'upgrade_tree_check'  = @{ Scene = 'dev/upgrade_tree_check.tscn';   Timeout = 180 }
+'tarkov_loadout_check'= @{ Scene = 'dev/tarkov_loadout_check.tscn'; Timeout = 240 }
+'insurance_gear_check'= @{ Scene = 'dev/insurance_gear_check.tscn'; Timeout = 180 }
 }
-$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'ai_command_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'loadout_check', 'career_tree_check', 'medical_menu_check', 'weapon_grid_check', 'shop_check', 'deploy_grid_check', 'aa12_check', 'training_check', 'tree_graph_check', 'upgrade_tree_check', 'career_check', 'career_live')
+$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'ai_command_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'loadout_check', 'career_tree_check', 'medical_menu_check', 'weapon_grid_check', 'shop_check', 'deploy_grid_check', 'aa12_check', 'training_check', 'tree_graph_check', 'upgrade_tree_check', 'tarkov_loadout_check', 'insurance_gear_check', 'career_check', 'career_live')
 
 if ($List) {
     Write-Host ("Default suites: " + ($DefaultSuites -join ','))

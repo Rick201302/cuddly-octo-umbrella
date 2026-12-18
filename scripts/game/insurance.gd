@@ -14,6 +14,15 @@ const GEAR_CLAIM_CAP := 3000
 ## 连续没死一局，下一局保费降 2%，最低六折。
 const STREAK_STEP := 0.02
 const STREAK_FLOOR := 0.6
+## 塔科夫式装备返还险：阵亡后延迟 1 局把被保枪械/配件原物送回物资库。
+## 与上面五张现金合同险并存；每局最多 1 张（不占 MAX_PER_RUN 的现金险名额）。
+const EQUIPMENT_MAX_PER_RUN := 1
+## 保费 = 被保物品总价值 × 10%（再乘无理赔折扣）。
+const EQUIPMENT_RATE := 0.10
+## 单局可保物品件数上限（枪 + 配件合计），防止一单保下整个军火库。
+const EQUIPMENT_ITEM_CAP := 12
+## 死亡后隔几局结算返还：1 = 下一次合同结算时到货。
+const EQUIPMENT_RETURN_DELAY := 1
 
 ## 保单表。rate = 按标的价值抽的比例；flat = 固定保费。
 ## claim_rate/claim_cap 只在理赔时用，避免结算里散落魔法数。
@@ -43,6 +52,11 @@ const POLICIES := [
 		"claim_rate": 0.60, "claim_cap": 600,
 		"detail": "带伤回基地的治疗费报六成，单局上限 $600",
 	},
+	{
+		"id": "equipment", "name": "装备返还险", "rate": EQUIPMENT_RATE,
+		"claim_rate": 1.0, "claim_cap": 0,
+		"detail": "阵亡后被保的枪械与配件延迟 1 局原物返还到物资库（每局限 %d 件）" % EQUIPMENT_ITEM_CAP,
+	},
 ]
 
 
@@ -67,7 +81,8 @@ static func streak_mult(streak: int) -> float:
 
 
 ## 一张保单的保费。deposit/gear_value/pay 都传 0 时只有固定保费那一档有值。
-static func premium(id: String, deposit: int, gear_value: int, pay: int, streak := 0) -> int:
+## equipment_value 是装备返还险的标的（被保枪械+配件总价值），旧调用方不传按 0。
+static func premium(id: String, deposit: int, gear_value: int, pay: int, streak := 0, equipment_value := 0) -> int:
 	var def := policy(id)
 	if def.is_empty():
 		return 0
@@ -84,15 +99,17 @@ static func premium(id: String, deposit: int, gear_value: int, pay: int, streak 
 				basis = float(maxi(gear_value, 0))
 			"contract":
 				basis = float(maxi(pay, 0))
+			"equipment":
+				basis = float(maxi(equipment_value, 0))
 		raw = basis * float(def.get("rate", 0.0))
 	return int(round(raw * mult))
 
 
 ## 一整组保单的保费合计。
-static func total_premium(ids: Array, deposit: int, gear_value: int, pay: int, streak := 0) -> int:
+static func total_premium(ids: Array, deposit: int, gear_value: int, pay: int, streak := 0, equipment_value := 0) -> int:
 	var total := 0
 	for raw_id in ids:
-		total += premium(String(raw_id), deposit, gear_value, pay, streak)
+		total += premium(String(raw_id), deposit, gear_value, pay, streak, equipment_value)
 	return total
 
 

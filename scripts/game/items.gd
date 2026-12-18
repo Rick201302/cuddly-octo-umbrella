@@ -172,6 +172,31 @@ const ATTACHMENTS := [
 	{"id": "barrel_short", "name": "短枪管", "slot": "barrel", "price": 420,
 		"damage_mult": 0.97, "spread_mult": 1.12,
 		"desc": "短枪管，机动性更好但精度下降。"},
+
+	# ---- 塔科夫扩编（2026-12）：新增配件与瞄具，价格梯度接在原有档位之后 ----
+	{"id": "muzzle_supp_compact", "name": "紧凑型消音器", "slot": "muzzle", "price": 640,
+		"spread_mult": 0.97, "recoil_mult": 0.88, "flash_mult": 0.0, "noise_mult": 0.30,
+		"ergo_penalty": 0.02,
+		"desc": "短款快拆消音器，消音效果略逊于全尺寸，但几乎不拖累举镜。"},
+	{"id": "grip_bipod", "name": "两脚架握把", "slot": "grip", "price": 540,
+		"recoil_mult": 0.88, "spread_hip_mult": 1.05, "ergo_penalty": 0.05,
+		"desc": "带折叠两脚架的前握把，据枪压后坐最稳，腰射指向性略差。"},
+	{"id": "stock_skeleton", "name": "骨架化伸缩枪托", "slot": "stock", "price": 360,
+		"recoil_mult": 1.04, "ads_speed_mult": 1.18, "stamina_mult": 1.02, "ergo_penalty": 0.02,
+		"desc": "镂空伸缩托，举镜快、重量轻，后坐控制略逊于实心托。"},
+	{"id": "mag_pmag40", "name": "PMAG 40 发弹匣", "slot": "mag", "price": 680,
+		"mag_mult": 1.33, "reload_mult": 1.10, "ergo_penalty": 0.07,
+		"desc": "40 发聚合物弹匣，容量与换弹速度介于扩容匣与弹鼓之间。"},
+	{"id": "light_uv", "name": "双光谱战术灯", "slot": "light", "price": 560,
+		"spread_hip_mult": 0.90,
+		"desc": "可见光/红外双光谱照明，腰射加成略低于纯激光。"},
+	{"id": "barrel_heavy", "name": "重型比赛枪管", "slot": "barrel", "price": 720,
+		"damage_mult": 1.08, "spread_mult": 0.85,
+		"desc": "加厚比赛级枪管，精度与伤害提升最大，重量也最大。"},
+	{"id": "reddot_open", "name": "开放式微型红点", "slot": "optic", "price": 300,
+		"desc": "无镜筒开放红点，比 RMR 更轻更便宜，视野同样干净。"},
+	{"id": "lpvo_1_8", "name": "1-8× 低倍率可变镜", "slot": "optic", "price": 2280,
+		"desc": "1 到 8 倍连续变倍，近战远射一镜通吃，开镜滚轮调倍率。"},
 ]
 
 
@@ -186,6 +211,8 @@ const MAG_CAPS := {
 		"9mm": 45, "45": 30, "46": 45},
 	"drum_60": {"556": 60, "545": 60, "762x39": 60, "762x51": 40,
 		"9mm": 60, "45": 50, "46": 60},
+	"mag_pmag40": {"556": 40, "545": 40, "762x39": 40, "762x51": 25,
+		"9mm": 40, "45": 30, "46": 40},
 }
 
 
@@ -1292,6 +1319,16 @@ const AMMO_DEFS := [
 	# 选穿甲重弹（VPS）：Boss 枪要有「能拆甲、但备弹少、后坐大」的定位。
 	{"id": "ammo_127x55_vps", "name": "12.7×55 VPS", "caliber_id": "127x55", "damage_mult": 0.92, "armor_pen": 0.45,
 		"desc": "钨芯穿甲重弹，专打插板；全城没有补给点，打空就没有了。"},
+
+	# ---- 塔科夫扩编（2026-12）：新增弹种，数值接在各自口径现有梯度内 ----
+	{"id": "ammo_556_m856a1", "name": "M856A1", "caliber_id": "556", "damage_mult": 0.90, "armor_pen": 0.38,
+		"tracer": true, "desc": "增强穿甲曳光弹，穿透介于 M855A1 与 M995 之间，弹道可见。"},
+	{"id": "ammo_762x39_7n23m", "name": "7N23M", "caliber_id": "762x39", "damage_mult": 0.90, "armor_pen": 0.30,
+		"desc": "改进型穿甲弹，穿透略低于 BP，停止作用保留更多。"},
+	{"id": "ammo_9mm_7n31m", "name": "7N31M", "caliber_id": "9mm", "damage_mult": 0.92, "armor_pen": 0.35,
+		"desc": "改进型硬质穿甲手枪弹，对软质护甲穿透更强。"},
+	{"id": "ammo_12ga_flechette", "name": "箭形弹", "caliber_id": "12ga", "damage_mult": 0.70, "armor_pen": 0.40,
+		"pellets": 8, "desc": "每发 8 枚钢箭，单枚伤害低但穿透护甲缝隙能力强。"},
 ]
 
 ## 旧的按枪发放的弹药 → 新弹种 id。旧存档里的 ammo_m855 等物品、

@@ -924,8 +924,16 @@ func _check_insurance() -> void:
 	_expect("10 张解锁", GameState.insurance_unlocked(), GameState.career.completed)
 	GameState.career.slot = 10
 	var quote := GameState.insurance_quote()
-	_expect("五张保单", (quote.get("items", []) as Array).size() == 5,
+	_expect("六张保单", (quote.get("items", []) as Array).size() == 6,
 			(quote.get("items", []) as Array).size())
+	# 第六条是装备返还险：不折现，阵亡延迟 1 局原物送回物资库。
+	var has_equipment := false
+	for raw_policy in quote.get("items", []):
+		if String((raw_policy as Dictionary).get("id", "")) == "equipment":
+			has_equipment = true
+	_expect("保单含装备返还险", has_equipment, quote.get("items"))
+	_expect("装备险每局限 1 张", int(quote.get("equipment_max", 0)) == InsuranceScript.EQUIPMENT_MAX_PER_RUN,
+			quote.get("equipment_max"))
 	_expect("未选时保费 0", int(quote.get("total", 0)) == 0, quote.get("total"))
 	# 保单必须在出击前选好：career_begin() 那一刻把保费与受保估值锁死。
 	_expect("押金险可投", GameState.insurance_toggle("deposit"), GameState.insurance_ids)
@@ -1070,8 +1078,9 @@ func _check_base_room() -> void:
 			_expect("军火库没有任务页", mission_btn != null and not mission_btn.visible)
 			var weapons_btn: Button = tabs.get("weapons")
 			_expect("军火库保留武器页", weapons_btn != null and weapons_btn.visible)
+			# 生涯升级树解锁后的配件/装具要在军火库里买断，购买页必须可见（军火库只隐藏任务页）。
 			var purchase_btn: Button = tabs.get("purchase")
-			_expect("军火库没有购买页", purchase_btn != null and not purchase_btn.visible)
+			_expect("军火库保留购买页", purchase_btn != null and purchase_btn.visible)
 			var deploy_btn: Button = screen.get("_deploy_button")
 			_expect("军火库底部按钮是完成", deploy_btn != null and deploy_btn.text == "完成", str(deploy_btn))
 		armory.call("close")

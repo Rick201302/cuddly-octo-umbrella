@@ -1,6 +1,6 @@
 extends Node
 
-## 超市（RAVEN 终端 supply App）自检：
+## 军需处（RAVEN 终端 supply App）自检：
 ## 入口命名、四分区暗区网格渲染、点击/拖拽购买、扣 credits、买断与携带上限。
 ## 运行：godot --headless --path <repo> res://dev/shop_check.tscn
 
@@ -178,8 +178,8 @@ func _test_desktop_entry() -> void:
 		if id == "supply":
 			label = String(entry.get("label_zh", ""))
 	_ok(ids.has("supply"), "APPS 含 supply 入口", str(ids))
-	_ok(label == "超市", "超市入口 label_zh 为「超市」", label)
-	_ok(not ids.has("armory"), "APPS 不再单独列 armory（并入超市）", str(ids))
+	_ok(label == "军需处", "军需处入口 label_zh 为「军需处」", label)
+	_ok(not ids.has("armory"), "APPS 不再单独列 armory（并入军需处）", str(ids))
 	_ok(TerminalDesktopScript.APPS.size() >= 5, "APPS 其余入口仍在", TerminalDesktopScript.APPS.size())
 
 
@@ -191,23 +191,25 @@ func _test_desktop_open() -> void:
 	var texts: Array[String] = []
 	if d is Node:
 		_collect_button_texts(d as Node, texts)
-	_ok(texts.has("超市"), "桌面图标渲染出「超市」按钮", str(texts))
+	_ok(texts.has("军需处"), "桌面图标渲染出「军需处」按钮", str(texts))
 	desktop.open_app("supply")
 	await get_tree().process_frame
 	var window: Variant = desktop.get("_window")
 	var title: Variant = desktop.get("_window_title")
 	var body: Variant = desktop.get("_window_body")
-	_ok(window is Control and (window as Control).visible, "open_app(\"supply\") 打开超市窗口")
-	_ok(title is Label and (title as Label).text == "超市", "窗口标题为「超市」", (title as Label).text if title is Label else title)
+	_ok(window is Control and (window as Control).visible, "open_app(\"supply\") 打开军需处窗口")
+	_ok(title is Label and (title as Label).text == "军需处", "窗口标题为「军需处」", (title as Label).text if title is Label else title)
 	var app: Node = null
 	if body is Node and (body as Node).get_child_count() > 0:
 		app = (body as Node).get_child(0)
 	_ok(app != null and app.get_script() == SupplyAppScript, "窗口挂载的是 SupplyApp", app)
-	_ok(app != null and app.get("_grid") is GridContainer, "超市主体是 GridContainer 网格")
+	_ok(app != null and app.get("_grid") is GridContainer, "军需处主体是 GridContainer 网格")
 	if app != null:
 		var tabs: Variant = app.get("_tabs")
 		_ok(tabs is Dictionary and (tabs as Dictionary).has("weapon") and (tabs as Dictionary).has("item") \
-				and (tabs as Dictionary).has("throwable") and (tabs as Dictionary).has("support"), "超市有武器/物品/手雷/支援标记物 4 个分区")
+				and (tabs as Dictionary).has("throwable") and (tabs as Dictionary).has("support") \
+				and (tabs as Dictionary).has("attachment") and (tabs as Dictionary).has("optic") \
+				and (tabs as Dictionary).has("ammo"), "军需处有武器/物品/手雷/支援/配件/瞄具/弹药 7 个分区")
 	desktop.close_app()
 	await get_tree().process_frame
 	desktop.queue_free()
@@ -262,7 +264,7 @@ func _test_supermarket() -> void:
 		tray_grid = _find_named(tray, "TrayGrid") as GridContainer
 	_ok(tray_grid != null and tray_grid.columns >= 2, "结算背包内也是网格布局", tray_grid.columns if tray_grid != null else null)
 	var tabs: Dictionary = _app.get("_tabs")
-	_ok(tabs.has("weapon") and tabs.has("item") and tabs.has("throwable") and tabs.has("support"), "超市 4 个分区标签齐全", str(tabs.keys()))
+	_ok(tabs.has("weapon") and tabs.has("item") and tabs.has("throwable") and tabs.has("support") and tabs.has("attachment") and tabs.has("optic") and tabs.has("ammo"), "军需处 7 个分区标签齐全", str(tabs.keys()))
 
 	# ---------- 武器：点击买断 ----------
 	_check_grid_style("weapon", "武器")
@@ -471,10 +473,10 @@ func _test_armory_shell() -> void:
 	shell.setup(self)
 	await get_tree().process_frame
 	_ok(shell.get_script() == ArmoryAppScript, "ArmoryAppScript 保留为兼容壳")
-	_ok(String(shell.get("_category")) == "weapon", "旧军械库入口默认落在超市武器分区", shell.get("_category"))
+	_ok(String(shell.get("_category")) == "weapon", "旧军械库入口默认落在军需处武器分区", shell.get("_category"))
 	var g: Variant = shell.get("_grid")
 	_ok(g is GridContainer and (g as GridContainer).get_child_count() > 0 and bool((g as GridContainer).get_meta("darkzone_grid", false)), "军械库兼容入口渲染同一暗区武器网格")
-	_ok(shell.has_method("purchase") and shell.has_method("_entries"), "兼容壳复用超市购买逻辑")
+	_ok(shell.has_method("purchase") and shell.has_method("_entries"), "兼容壳复用军需处购买逻辑")
 	shell.queue_free()
 	await get_tree().process_frame
 

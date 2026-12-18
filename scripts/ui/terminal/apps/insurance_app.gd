@@ -1,6 +1,7 @@
 extends "res://scripts/ui/terminal/terminal_app.gd"
 
-## INS：出战前买本局的保单。每局最多两张，第 10 张主线合同之后才在桌面上出现。
+## INS：出战前买本局的保单。现金合同险每局最多两张；装备返还险另限一张，
+## 第 10 张主线合同之后才在桌面上出现。
 ## 选择存在 GameState.insurance_ids，部署台随整备费一起扣，结算时自动理赔。
 
 const TacticalUIScript := preload("res://scripts/ui/tactical_ui.gd")
@@ -23,6 +24,7 @@ static func policy_formula(id: String, basis: Dictionary, streak_mult: float, pr
 	var deposit := int(basis.get("deposit", 0))
 	var gear := int(basis.get("gear_value", 0))
 	var pay := int(basis.get("pay", 0))
+	var equipment := int(basis.get("equipment_value", 0))
 	var lines: Array[String] = []
 	if def.has("flat"):
 		lines.append("保费：固定 $%d × 折扣 ×%.2f = $%d" % [int(def.get("flat", 0)), streak_mult, premium])
@@ -35,6 +37,8 @@ static func policy_formula(id: String, basis: Dictionary, streak_mult: float, pr
 				lines.append("保费：受保物资 $%d × %s × 折扣 ×%.2f = $%d" % [gear, rate_pct, streak_mult, premium])
 			"contract":
 				lines.append("保费：预计佣金 $%d × %s × 折扣 ×%.2f = $%d" % [pay, rate_pct, streak_mult, premium])
+			"equipment":
+				lines.append("保费：被保枪械+配件 $%d × %s × 折扣 ×%.2f = $%d" % [equipment, rate_pct, streak_mult, premium])
 			_:
 				lines.append("保费：$%d" % premium)
 	match id:
@@ -57,6 +61,9 @@ static func policy_formula(id: String, basis: Dictionary, streak_mult: float, pr
 			lines.append("带伤返回赔付：治疗费 × %s，单局上限 $%d（超过上限按 $%d 封顶）" % [
 				_pct(float(def.get("claim_rate", 0.0))),
 				int(def.get("claim_cap", 0)), int(def.get("claim_cap", 0))])
+		"equipment":
+			lines.append("阵亡返还：被保枪械与配件原物延迟 %d 局送回物资库（不折现、每局限 %d 件）" % [
+				InsuranceScript.EQUIPMENT_RETURN_DELAY, InsuranceScript.EQUIPMENT_ITEM_CAP])
 	return "\n".join(lines)
 
 
@@ -89,15 +96,24 @@ func _refresh() -> void:
 		_head.text = "未开放"
 		return
 
-	_head.text = "本局保单 %d / %d　｜　合计保费 $%d" % [
-		GameState.insurance_ids.size(), int(quote.get("max", 2)),
+	var cash_count := 0
+	var eq_count := 0
+	for raw_id in GameState.insurance_ids:
+		if String(raw_id) == "equipment":
+			eq_count += 1
+		else:
+			cash_count += 1
+	_head.text = "现金险 %d / %d　｜　装备返还险 %d / %d　｜　合计保费 $%d" % [
+		cash_count, int(quote.get("max", 2)),
+		eq_count, int(quote.get("equipment_max", 1)),
 		int(quote.get("total", 0))]
 
 	var basis_line := Label.new()
 	basis_line.name = "InsuranceBasisLine"
-	basis_line.text = "押金 $%d　｜　受保物资 $%d　｜　预计佣金 $%d\n连续存活 %d 局　｜　无理赔折扣 ×%.2f（每局 -%d%%，最低 ×%.2f）" % [
+	basis_line.text = "押金 $%d　｜　受保物资 $%d　｜　预计佣金 $%d　｜　被保枪械+配件 $%d\n连续存活 %d 局　｜　无理赔折扣 ×%.2f（每局 -%d%%，最低 ×%.2f）" % [
 		int(basis.get("deposit", 0)), int(basis.get("gear_value", 0)),
-		int(basis.get("pay", 0)), int(quote.get("streak", 0)),
+		int(basis.get("pay", 0)), int(basis.get("equipment_value", 0)),
+		int(quote.get("streak", 0)),
 		float(quote.get("streak_mult", 1.0)),
 		int(round(InsuranceScript.STREAK_STEP * 100.0)), float(InsuranceScript.STREAK_FLOOR)]
 	basis_line.add_theme_font_size_override("font_size", TacticalUIScript.FONT_SM)

@@ -180,6 +180,31 @@ const DATA := [
 			{"name": "4× 镜", "zoom": 4.0, "reticle": "cross", "model": "scope", "sight_dy": -0.030, "dz": -0.05},
 		],
 	},
+	# ---- 塔科夫扩编（2026-12）：与 items.gd ATTACHMENTS 的 optic 条目同 id ----
+	{
+		"id": "reddot_open",
+		"name": "开放式微型红点",
+		"kind": "reflex",
+		"zoom": 1.0,
+		"sight_height": 0.078,
+		"window_pos": Vector3(0.0, 0.092, -0.05),
+		"window_radius": 0.017,
+		"reticle": "dot",
+		"hidden_gun": false,
+	},
+	{
+		"id": "lpvo_1_8",
+		"name": "1-8× 低倍率可变镜",
+		"kind": "scope",
+		"zoom": 4.0,
+		"zoom_min": 1.0,
+		"zoom_max": 8.0,
+		"sight_height": 0.108,
+		"window_pos": Vector3(0.0, 0.118, -0.06),
+		"window_radius": 0.027,
+		"reticle": "mil_cross",
+		"hidden_gun": false,
+	},
 ]
 
 

@@ -1588,16 +1588,19 @@ func _insurance_basis() -> Dictionary:
 	return {"deposit": deposit, "gear_value": _estimate_gear_value(), "pay": pay}
 
 
-## 四张保单当前报价：items 里每条都带 premium 与是否已选。
+## 六张保单当前报价：items 里每条都带 premium 与是否已选。
+## equipment_value（被保枪械+配件估值）并入 basis，装备返还险按它计费。
 func insurance_quote() -> Dictionary:
 	var basis := _insurance_basis()
+	basis["equipment_value"] = _equipment_insured_value()
 	var streak := int(career.insurance_streak)
 	var items: Array = []
 	var total := 0
 	for raw in InsuranceScript.POLICIES:
 		var id := String(raw.get("id", ""))
 		var amount := InsuranceScript.premium(id, int(basis["deposit"]),
-			int(basis["gear_value"]), int(basis["pay"]), streak)
+			int(basis["gear_value"]), int(basis["pay"]), streak,
+			int(basis["equipment_value"]))
 		var selected := insurance_ids.has(id)
 		items.append({
 			"id": id, "name": String(raw.get("name", id)),
@@ -1610,6 +1613,8 @@ func insurance_quote() -> Dictionary:
 		"items": items, "total": total, "unlocked": insurance_unlocked(),
 		"max": InsuranceScript.MAX_PER_RUN, "streak": streak,
 		"streak_mult": InsuranceScript.streak_mult(streak), "basis": basis,
+		"equipment_max": InsuranceScript.EQUIPMENT_MAX_PER_RUN,
+		"equipment_items": _equipment_insured_items(),
 	}
 
 
@@ -1640,14 +1645,28 @@ func deploy_total_cost() -> int:
 
 
 ## 选 / 取消一张保单。返回 false = 没解锁、超上限或未知 id。
+## 现金合同险沿用 MAX_PER_RUN=2；装备返还险单独限 EQUIPMENT_MAX_PER_RUN=1，
+## 不占现金险名额（两类各算各的）。
 func insurance_toggle(id: String) -> bool:
 	if not InsuranceScript.has(id) or not insurance_unlocked():
 		return false
 	if insurance_ids.has(id):
 		insurance_ids.erase(id)
 		return true
-	if insurance_ids.size() >= InsuranceScript.MAX_PER_RUN:
-		return false
+	if id == "equipment":
+		var eq_count := 0
+		for raw_id in insurance_ids:
+			if String(raw_id) == "equipment":
+				eq_count += 1
+		if eq_count >= InsuranceScript.EQUIPMENT_MAX_PER_RUN:
+			return false
+	else:
+		var cash_count := 0
+		for raw_id in insurance_ids:
+			if String(raw_id) != "equipment":
+				cash_count += 1
+		if cash_count >= InsuranceScript.MAX_PER_RUN:
+			return false
 	insurance_ids.append(id)
 	return true
 
@@ -1656,6 +1675,126 @@ func insurance_clear() -> void:
 	insurance_ids.clear()
 	career_insurance_premium = 0
 	career_gear_value = 0
+
+
+# ---- 装备返还险（塔科夫式）：阵亡后延迟 1 局原物返还 ----
+# 队列独立于 save_system/career_state 存档，落在 user://insurance_return.json。
+# 旧存档没有这份文件时按空队列处理，不影响任何旧字段。
+const INSURANCE_RETURN_PATH := "user://insurance_return.json"
+## 待返还队列：[{due_in: int, items: [{id, kind}]}]。due_in 每结算一局减 1，到 0 入库。
+var insurance_returns: Array = []
+
+
+## 被保标的估值：出击枪械按买断价、已装配件按标价（原厂 0 价件不计）。
+func _equipment_insured_value() -> int:
+	var total := 0
+	for raw_wid in deployed_weapon_ids:
+		total += weapon_price_of(String(raw_wid))
+	for raw_wid in deployed_weapon_ids:
+		var map: Dictionary = attachments_by_weapon.get(String(raw_wid), {})
+		for slot in map:
+			var aid := String(map[slot])
+			if aid == "":
+				continue
+			total += maxi(0, int(Items.attachment(aid).get("price", 0)))
+	return maxi(total, 0)
+
+
+## 被保物品清单：枪 + 各枪已装的付费配件（去重），截断到 EQUIPMENT_ITEM_CAP。
+func _equipment_insured_items() -> Array:
+	var out: Array = []
+	var seen: Dictionary = {}
+	for raw_wid in deployed_weapon_ids:
+		var wid := String(raw_wid)
+		if not seen.has(wid):
+			seen[wid] = true
+			out.append({"id": wid, "kind": "weapon"})
+		var map: Dictionary = attachments_by_weapon.get(wid, {})
+		for slot in map:
+			var aid := String(map[slot])
+			if aid == "" or seen.has(aid):
+				continue
+			if int(Items.attachment(aid).get("price", 0)) <= 0:
+				continue
+			seen[aid] = true
+			out.append({"id": aid, "kind": "attachment"})
+	if out.size() > InsuranceScript.EQUIPMENT_ITEM_CAP:
+		out.resize(InsuranceScript.EQUIPMENT_ITEM_CAP)
+	return out
+
+
+func _load_insurance_returns() -> void:
+	insurance_returns = []
+	if not FileAccess.file_exists(INSURANCE_RETURN_PATH):
+		return
+	var f := FileAccess.open(INSURANCE_RETURN_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	var arr: Variant = (parsed as Dictionary).get("returns", [])
+	if typeof(arr) != TYPE_ARRAY:
+		return
+	for raw in (arr as Array):
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var e: Dictionary = raw
+		var items: Array = []
+		for raw_item in (e.get("items", []) as Array):
+			if typeof(raw_item) != TYPE_DICTIONARY:
+				continue
+			var it: Dictionary = raw_item
+			var iid := String(it.get("id", ""))
+			if iid != "":
+				items.append({"id": iid, "kind": String(it.get("kind", "attachment"))})
+		if not items.is_empty():
+			insurance_returns.append({"due_in": maxi(0, int(e.get("due_in", 0))), "items": items})
+
+
+func _save_insurance_returns() -> void:
+	if skip_save_load or DisplayServer.get_name() == "headless":
+		return
+	var f := FileAccess.open(INSURANCE_RETURN_PATH, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify({"version": 1, "returns": insurance_returns}))
+	f.close()
+
+
+## 每次合同结算调用：队列倒计时减 1，到期的原物入物资库（库存计数）。
+## 返回本次实际入库的件数，供结算面板显示。
+func insurance_tick_returns() -> int:
+	if insurance_returns.is_empty():
+		_load_insurance_returns()
+	var delivered := 0
+	var kept: Array = []
+	for raw in insurance_returns:
+		var e: Dictionary = raw
+		var due := int(e.get("due_in", 0)) - 1
+		if due > 0:
+			e["due_in"] = due
+			kept.append(e)
+			continue
+		for raw_item in (e.get("items", []) as Array):
+			var it: Dictionary = raw_item
+			var iid := String(it.get("id", ""))
+			if iid == "":
+				continue
+			if String(it.get("kind", "")) == "weapon":
+				# 枪不是库存堆叠物：返还 = 恢复买断权（部署台重新可选）。
+				if WEAPON_IDS.has(iid) and not owned_weapons.has(iid):
+					owned_weapons.append(iid)
+					_save_armory()
+			else:
+				add_item(iid, 1)
+				if not equipped_attachments.has(iid):
+					equipped_attachments.append(iid)
+			delivered += 1
+	insurance_returns = kept
+	_save_insurance_returns()
+	return delivered
 
 
 func career_active() -> bool:
@@ -1835,6 +1974,21 @@ func career_settle(cleared: bool, setup_fee := -1, rating := "", stats: Dictiona
 		if claim > 0:
 			earn(claim)
 			out["insurance_claim"] = claim
+		# 装备返还险：被保枪械/配件不折现，延迟 EQUIPMENT_RETURN_DELAY 局原物送回物资库。
+		if insurance_ids.has("equipment"):
+			var insured := _equipment_insured_items()
+			if not insured.is_empty():
+				# 本局结算末尾还会 tick 一次（无论生死都推进），入队时多算一局，
+				# 保证「延迟 N 局」= 第 N 次后续结算才到货，而不是阵亡当局就返还。
+				insurance_returns.append({
+					"due_in": InsuranceScript.EQUIPMENT_RETURN_DELAY + 1,
+					"items": insured,
+				})
+				_save_insurance_returns()
+				out["insurance"].append({"id": "equipment",
+					"name": InsuranceScript.policy_name("equipment"), "amount": 0,
+					"return_items": insured.size(),
+					"return_delay": InsuranceScript.EQUIPMENT_RETURN_DELAY})
 		career.insurance_streak = 0
 	var bill := career.settle_bill_if_due(credits)
 	if bill > 0:
@@ -1856,6 +2010,8 @@ func career_settle(cleared: bool, setup_fee := -1, rating := "", stats: Dictiona
 		if String(out["ending"]) != "" and career.ending == "":
 			career.ending = String(out["ending"])
 			career.save()
+	# 装备返还队列倒计时：无论本局生死都推进一局；到期的原物此刻入物资库。
+	out["insurance_returned"] = insurance_tick_returns()
 	# 带伤回基地：结算面板和大厅都读这两行。
 	out["injuries"] = career.injuries.duplicate(true)
 	out["medical_cover"] = career.medical_cover
@@ -4570,7 +4726,9 @@ func equip_attachment(weapon_id: String, slot: String, attachment_id: String) ->
 	if WeaponDefs.is_special(weapon_id):
 		return false
 	if attachment_id == "" or attachment_id == "none":
+		var old_id := get_attachment(weapon_id, slot)
 		_clear_slot(weapon_id, slot)
+		_return_attachment_to_stock(old_id)
 		return true
 
 	var valid := false
@@ -4583,7 +4741,13 @@ func equip_attachment(weapon_id: String, slot: String, attachment_id: String) ->
 	# 枪型兼容性：霰弹枪不装 mag，手枪不装枪托/握把等，统一由 Items 裁决。
 	if not Items.attachment_allowed(attachment_id, weapon_id, slot):
 		return false
+	var prev_id := get_attachment(weapon_id, slot)
 	_set_slot(weapon_id, slot, attachment_id)
+	# 塔科夫语义：装上枪的配件离开库存（有实体件才扣）；被替换下来的付费旧件回库存。
+	if item_count(attachment_id) > 0:
+		remove_item(attachment_id, 1)
+	if prev_id != attachment_id:
+		_return_attachment_to_stock(prev_id)
 	return true
 
 
@@ -4598,13 +4762,15 @@ func can_carry_optic(id: String) -> bool:
 	return owned_attachment(id)
 
 
-## 部署台/空投拾取时把瞄具放进背包。已带过返回 true，超过上限返回 false。
+## 部署台/空投拾取时把瞄具放进背包。已带过返回 true。
+## 塔科夫语义：库存里有实体件（item_count>0）时按实体携带，不受旧 3 件上限约束；
+## 没有实体件的旧存档/预设通道仍走 CARRIED_OPTIC_LIMIT 兜底。
 func carry_optic(id: String) -> bool:
 	if not can_carry_optic(id):
 		return false
 	if carried_optics.has(id):
 		return true
-	if carried_optics.size() >= CARRIED_OPTIC_LIMIT:
+	if item_count(id) <= 0 and carried_optics.size() >= CARRIED_OPTIC_LIMIT:
 		return false
 	carried_optics.append(id)
 	return true
@@ -4627,7 +4793,10 @@ func stash_optic(id: String) -> void:
 		return
 	if not equipped_attachments.has(id):
 		equipped_attachments.append(id)
-	if not carried_optics.has(id) and carried_optics.size() < CARRIED_OPTIC_LIMIT:
+	# 拆下来的镜回到库存实体；equip_attachment 的替换路径已回过一次时不重复加。
+	if item_count(id) <= 0:
+		add_item(id, 1)
+	if not carried_optics.has(id) and (item_count(id) > 0 or carried_optics.size() < CARRIED_OPTIC_LIMIT):
 		carried_optics.append(id)
 
 
@@ -4636,8 +4805,10 @@ func sanitize_carried_optics() -> void:
 	var kept: Array[String] = []
 	for raw_id in carried_optics:
 		var id := String(raw_id)
-		if can_carry_optic(id) and not kept.has(id) \
-				and kept.size() < CARRIED_OPTIC_LIMIT:
+		if not can_carry_optic(id) or kept.has(id):
+			continue
+		# 有库存实体件的按实体保留；纯名单通道的仍受旧上限约束。
+		if item_count(id) > 0 or kept.size() < CARRIED_OPTIC_LIMIT:
 			kept.append(id)
 	carried_optics = kept
 
@@ -4655,6 +4826,20 @@ func _clear_slot(weapon_id: String, slot: String) -> void:
 		attachments_by_weapon[weapon_id] = map
 
 
+## 从枪上拆下的付费配件回到库存实体（原厂默认件/免费机瞄不回包）。
+## 买断权保留在 equipped_attachments；库存件数才是背包里那张卡的真相。
+func _return_attachment_to_stock(id: String) -> void:
+	if id == "":
+		return
+	var a := Items.attachment(id)
+	if a.is_empty() or int(a.get("price", 0)) <= 0:
+		return
+	var slot := String(a.get("slot", ""))
+	if id == Items.default_attachment(slot):
+		return
+	add_item(id, 1)
+
+
 ## 通用购买入口。经济未启用时 spend() 直接放行且不扣款。
 func buy_item(id: String) -> bool:
 	if id == "":
@@ -4665,6 +4850,9 @@ func buy_item(id: String) -> bool:
 	# 配件与装备是买断制，重复点击不应重复计费。
 	if Items.is_attachment(id) and owned_attachment(id):
 		return true
+	# 升级树门禁：未解锁的配件不允许买断（不扣款）。armory_active / 无树节点照常放行。
+	if Items.is_attachment(id) and not bool(tree_gate("attachment", id)["ok"]):
+		return false
 	if Items.is_gear(id) and item_count(id) > 0:
 		return true
 	# 护甲/头盔只在配置台里选择，费用统一由 charge_deployment() 按最终配装收取。

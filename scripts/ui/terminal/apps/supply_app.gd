@@ -1,7 +1,8 @@
 extends "res://scripts/ui/terminal/terminal_app.gd"
 
-## 超市（DARK ZONE MARKET）：暗区网格货架。
-## 四个分区：武器买断 / 医疗物资进背包 / 手雷买断并占携带位 / 支援标记物占携带位。
+## 军需处（QUARTERMASTER）：暗区网格货架。
+## 七个分区：武器买断 / 医疗物资进背包 / 手雷买断并占携带位 / 支援标记物占携带位 /
+## 配件买断进库存 / 瞄具买断进库存 / 弹药按盒进库存。
 ## 扣款与拥有状态全部走 GameState 现成入口，这里只管展示与交互：
 ## 点击商品格，或把商品格拖进右侧「结算背包」都能购买。
 
@@ -14,6 +15,9 @@ const CATEGORIES := [
 	{"id": "item", "name": "物品"},
 	{"id": "throwable", "name": "手雷"},
 	{"id": "support", "name": "支援标记物"},
+	{"id": "attachment", "name": "配件"},
+	{"id": "optic", "name": "瞄具"},
+	{"id": "ammo", "name": "弹药"},
 ]
 const GRID_COLUMNS := 3
 const SLOT_SIZE := Vector2(196, 132)
@@ -291,13 +295,13 @@ func _build_header() -> void:
 	head.add_child(titles)
 
 	var title := Label.new()
-	title.text = "超市 · DARK ZONE MARKET"
+	title.text = "军需处 · QUARTERMASTER"
 	title.add_theme_font_size_override("font_size", TacticalUIScript.FONT_MD)
 	title.add_theme_color_override("font_color", TacticalUIScript.ACCENT)
 	titles.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "暗区军需与补给 · 点击货格或拖进右侧背包购买"
+	sub.text = "军需处 · 点击货格或拖进右侧背包购买"
 	sub.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
 	sub.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
 	titles.add_child(sub)
@@ -436,7 +440,7 @@ func _build_body() -> void:
 	col.add_child(_limits)
 
 	var foot := Label.new()
-	foot.text = "武器：买断后可在部署台装配。\n物品：付款后直接进入背包。\n手雷 / 支援标记物：占本局携带位，达到上限即停售。"
+	foot.text = "武器：买断后可在部署台装配。\n物品：付款后直接进入背包。\n手雷 / 支援标记物：占本局携带位，达到上限即停售。\n配件 / 瞄具：买断制，购入后进背包网格，可拖到枪卡上安装。\n弹药：按盒（30 发）购入，口径须与枪械匹配。"
 	foot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	foot.add_theme_font_size_override("font_size", TacticalUIScript.FONT_XS)
 	foot.add_theme_color_override("font_color", TacticalUIScript.TEXT_DIM)
@@ -581,6 +585,54 @@ func _entries(category: String) -> Array[Dictionary]:
 					"price": GameState.support_price(sid),
 					"owned": owned, "status": status, "can_buy": can_buy, "action": action, "tip": tip,
 				})
+		"attachment", "optic":
+			# 配件/瞄具买断制：首次购入记买断权并进库存；已买断后按标价补一件实体。
+			var want_slot := "optic" if category == "optic" else ""
+			for raw_a in ItemsScript.all_attachments():
+				var adef: Dictionary = raw_a
+				var aid := String(adef.get("id", ""))
+				var aslot := String(adef.get("slot", ""))
+				var aprice := int(adef.get("price", 0))
+				if aprice <= 0 or aid == ItemsScript.default_attachment(aslot):
+					continue
+				if category == "optic" and aslot != "optic":
+					continue
+				if category == "attachment" and aslot == "optic":
+					continue
+				var aowned := GameState.owned_attachment(aid)
+				var gate: Dictionary = GameState.tree_gate("attachment", aid)
+				var unlocked := bool(gate.get("ok", true))
+				var held := GameState.item_count(aid)
+				var can_buy := unlocked
+				var action := "买断" if not aowned else "补购"
+				var status := "已买断" if aowned else "在售"
+				var tip := "买断后进背包网格，可拖到枪卡上安装。"
+				if not unlocked:
+					action = "未解锁"
+					status = "未解锁"
+					tip = String(gate.get("text", "升级树尚未解锁"))
+				out.append({
+					"cat": category, "id": aid, "code": "OPT" if category == "optic" else "ATT",
+					"name": String(adef.get("name", aid)),
+					"sub": "%s · 库存 %d" % [String(ItemsScript.SLOT_NAME.get(aslot, aslot)), held],
+					"price": aprice,
+					"owned": aowned, "status": status, "can_buy": can_buy, "action": action, "tip": tip,
+				})
+		"ammo":
+			# 弹药按盒（30 发）出售，单价沿用部署整备价 AMMO_DEPLOY_PRICE。
+			for raw_ammo in ItemsScript.all_ammo_defs():
+				var mdef: Dictionary = raw_ammo
+				var mid := String(mdef.get("id", ""))
+				var cal := String(mdef.get("caliber_id", ""))
+				var held := GameState.item_count(mid)
+				out.append({
+					"cat": "ammo", "id": mid, "code": "AMO",
+					"name": String(mdef.get("name", mid)),
+					"sub": "%s · 库存 %d 发" % [String(ItemsScript.CALIBER_LABELS.get(cal, cal)), held],
+					"price": GameState.AMMO_DEPLOY_PRICE,
+					"owned": false, "status": "在售", "can_buy": true, "action": "购买",
+					"tip": "一盒 30 发，付款后直接进入背包；口径须与枪械匹配。",
+				})
 	return out
 
 
@@ -625,6 +677,10 @@ func _attempt_purchase(entry: Dictionary) -> bool:
 			ok = _buy_throwable(id, price)
 		"support":
 			ok = _buy_support(id, price)
+		"attachment", "optic":
+			ok = _buy_attachment(id, price)
+		"ammo":
+			ok = _buy_ammo_box(id, price)
 	if not ok:
 		_last_error = "购买失败：余额不足或未满足购买条件（%s）" % display_name
 		_set_feed(_last_error, TacticalUIScript.DANGER)
@@ -676,6 +732,28 @@ func _buy_support(id: String, price: int) -> bool:
 		if GameState.economy_enabled and not GameState.infinite_funds:
 			GameState.credits += price
 		return false
+	GameState.persist_progress()
+	return true
+
+
+## 配件/瞄具：首次走 buy_item() 买断（含升级树门禁）；已买断后按标价补一件库存实体。
+func _buy_attachment(id: String, price: int) -> bool:
+	if not GameState.owned_attachment(id):
+		return GameState.buy_item(id)
+	if not GameState.spend(price):
+		return false
+	GameState.add_item(id, 1)
+	GameState.persist_progress()
+	return true
+
+
+## 弹药按盒出售：一盒 30 发，扣一次整备价，直接进库存。
+func _buy_ammo_box(id: String, price: int) -> bool:
+	if not ItemsScript.is_ammo(id):
+		return false
+	if not GameState.spend(price):
+		return false
+	GameState.add_item(id, 30)
 	GameState.persist_progress()
 	return true
 
