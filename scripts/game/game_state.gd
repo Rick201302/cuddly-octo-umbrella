@@ -3336,7 +3336,7 @@ func buy_support(id: String) -> bool:
 ## ---- 本局携带枚数（按弹种分别计数）----
 ## 每种标记弹各记一份；合计受胸挂限制：无 1 / 轻 4 / 重 8。
 ## 多带一枚，移速、体力回复、体力上限按同一比例下降。
-const SUPPORT_CARRY_BY_RIG := {"rig_none": 1, "rig_recon": 3, "rig_light": 4, "rig_assault": 6, "rig_breacher": 8, "rig_medic": 4, "rig_heavy": 8}
+const SUPPORT_CARRY_BY_RIG := {"rig_none": 1, "rig_light": 4, "rig_assault": 6, "rig_heavy": 8}
 const SUPPORT_CARRY_LOAD_STEP := 0.04
 const SUPPORT_CARRY_LOAD_FLOOR := 0.62
 ## 本局携带：id → 枚数。部署台改，进图后由 Player 复制一份倒计数。
