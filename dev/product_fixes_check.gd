@@ -328,7 +328,7 @@ func _check_insurance_ui() -> void:
 	_check(int(quote.get("streak", -1)) == 5, "quote.streak=5")
 	_check(is_equal_approx(float(quote.get("streak_mult", 0.0)), 0.90), "quote.streak_mult=0.90", str(quote.get("streak_mult")))
 	var head := app.get("_head") as Label
-	_check(head != null and head.text.contains("本局保单 2 / 2") and head.text.contains("合计保费 $%d" % int(quote.get("total", -1))), "保险头部显示保单数与合计保费", head.text if head != null else "<null>")
+	_check(head != null and head.text.contains("现金险 2 / 2") and head.text.contains("装备返还险 0 / 1") and head.text.contains("合计保费 $%d" % int(quote.get("total", -1))), "保险头部显示现金/装备保单数与合计保费", head.text if head != null else "<null>")
 	var basis_line := app.find_child("InsuranceBasisLine", true, false) as Label
 	var basis_text := basis_line.text if basis_line != null else "<null>"
 	_check(basis_line != null and basis_text.contains("连续存活 5 局") and basis_text.contains("无理赔折扣 ×0.90") and basis_text.contains("每局 -2%") and basis_text.contains("最低 ×0.60"), "保险折扣说明含连续存活/折扣/最低六折", basis_text)
@@ -449,7 +449,8 @@ func _check_mail_faction() -> void:
 	GameState.career_pending = false
 	var plan_row: Dictionary = CareerContractsScript.contract_at(7727, 5)
 	var plan_ok: bool = GameState.career_plan(plan_row)
-	_check(plan_ok and String(plan_row.get("faction_id", "")) == slot5_expected and String(GameState.career_contract.get("faction_id", "")) == slot5_expected, "career_plan 写回合同 faction_id", str(plan_row.get("faction_id", "")))
+	# career_plan 内部 duplicate 可写副本（contract_at 返回只读表），写回落在 GameState.career_contract，不回写调用方字典。
+	_check(plan_ok and String(GameState.career_contract.get("faction_id", "")) == slot5_expected, "career_plan 写回本局合同 faction_id", str(GameState.career_contract.get("faction_id", "")))
 
 func _summary_row_value(kids: Array, index: int) -> String:
 	if index < 0 or index >= kids.size():

@@ -1474,7 +1474,7 @@ func career_plan(contract: Dictionary) -> bool:
 		var act := clampi(CareerContractsScript.act_of(slot), 0, CAREER_ACT_FACTIONS.size() - 1)
 		faction_id = String(CAREER_ACT_FACTIONS[act])
 		boss_wars = false
-	# 写回合同（含调用方传入的那份），供部署台 / 测试确认这一单的派系。
+	# 写回本局合同副本，供部署台 / 测试确认这一单的派系；调用方传入的只读表不回写。
 	contract["faction_id"] = faction_id
 	career_contract["faction_id"] = faction_id
 	return true
