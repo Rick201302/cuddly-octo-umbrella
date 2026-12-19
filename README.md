@@ -10,8 +10,8 @@
 - 任务目标 13 种，敌人 13 兵种、6 派系；生涯 60 张合同，战役 4 章。
 - 已含真实外部 GLB 模型、WAV/OGG/MP3 音频与霞鹜文楷字体；不再是“纯程序化、无外部素材”。
 - `project.godot` 声明的引擎特性为 Godot 4.7、Forward Plus；本机实际用 4.8 引擎运行，不擅自改工程特性版本。
-- 最近一轮（2026-12-19）：军需处武器/装具统一按份购买实物（每次增一份，阵亡/任务失败只失带进场那一件，战备库备件保留），终端移除重复的 PERMIT 许可图标，升级树 TREE 与门禁数据保留；基地军火库只配装不能购买，普通部署台与终端军需处仍可购买。武器页改枪台右侧独立滚动详情随悬停/点选切换，候选只读、编辑位高亮，性能与 3D 预览在首屏，面板按真实控制器重算；可一键还原原厂，付费配件回库存。修复额外购买的开局护具读档丢失。配装菜单此前已完成仓库搜索/五类筛选/密排整理/六个护具槽/真实参数检视，不新增胸挂预设。更早的枪械/建筑/音乐/人物/Boss/地图资产升级见总览 2.1、2.2、4.6。
-- 真实引擎生涯代表集 4/4（第 2、6、10、60 张，seed=7727）通过，不代表全量 60 张；GLB 结构校验 77/77、临街构件审查 14/14、程序化音乐与 DLC 离线校验器及 40 项自测为此前专项记录。以上均为 headless/离线验证，不是图形实机试玩或真人操作手感验收，人物仍是风格化程序化模型、非商业 AAA。统一回归默认 28 套于 2026-12-19 全过（pass=28 fail=0 timeout=0 total=354.43s exit=0；`lint` 165 脚本 0 失败、`career_check` 与 `career_live` 代表集 4/4 复跑通过；退出时引擎资源清理提示见总览 2.2），详见总览 2.2。
+- 最近一轮（2026-12-19 晚）：配装网格升级塔科夫式拖放体验——仓库与出战盘共用绿/红落点预览、随抓取位置对齐的上层浮框；同盘取放/旋转与单件邻物原子互换，跨盘保留旋转落位，冲突时拒绝并保留原物。生涯终端军需处升级采购工作台——多词搜索、八类货架与装具二级筛选、悬停/点选详情、右侧待购清单；加购/调整不扣款，确认购买才逐项重验权限/余额/库存并结算，部分失败保留余量。同日此前已完成：军需处武器/装具按份实物术语（普通部署台与军需处可购买，基地军火库只配装）、终端保留 TREE 并移除重复 PERMIT 图标、改枪台详情与真实参数、护具读档/配装守恒修复；配装原六护具槽、真实检视、不新增胸挂预设。更早的枪械/建筑/音乐/人物/Boss/地图资产升级见总览 2.1、2.2、4.6。
+- 真实引擎生涯代表集 4/4（第 2、6、10、60 张，seed=7727）通过，不代表全量 60 张；GLB 结构校验 77/77、临街构件审查 14/14、程序化音乐与 DLC 离线校验器及 40 项自测为此前专项记录。以上均为 headless/离线验证，不是图形实机试玩或真人操作手感验收，人物仍是风格化程序化模型、非商业 AAA。统一回归默认 29 套于 2026-12-19 17:02 批全过（pass=29 fail=0 timeout=0 total=378.53s exit=0；`lint` 165 脚本 0 失败、`loadout_menu_check` 78/78、`supply_app_check` 288/288、`shop_check` 140/140、`mcode_supply_gear_check` 42/42、`career_live` 代表集 4/4；退出时引擎资源清理提示见总览 2.2），详见总览 2.2。
 
 ## 运行与校验
 
@@ -20,7 +20,7 @@
 在项目根执行：
 
 ```powershell
-# 默认真实引擎回归 28 套：lint、dlc_check、ai_behavior_check、ai_tactics_check、ai_command_check、building_kit_check、facade_layout_check、music_check、character_rig_check、loadout_check、career_tree_check、medical_menu_check、weapon_grid_check、shop_check、deploy_grid_check、aa12_check、training_check、tree_graph_check、upgrade_tree_check、tarkov_loadout_check、loadout_menu_check、insurance_gear_check、mcode_supply_gear_check、gear_conservation_check、weapon_bench_check、product_fixes_check、career_check、career_live
+# 默认真实引擎回归 29 套：lint、dlc_check、ai_behavior_check、ai_tactics_check、ai_command_check、building_kit_check、facade_layout_check、music_check、character_rig_check、loadout_check、career_tree_check、medical_menu_check、weapon_grid_check、shop_check、deploy_grid_check、aa12_check、training_check、tree_graph_check、upgrade_tree_check、tarkov_loadout_check、loadout_menu_check、insurance_gear_check、mcode_supply_gear_check、supply_app_check、gear_conservation_check、weapon_bench_check、product_fixes_check、career_check、career_live
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1
 # 单独跑完整冒烟等（日志写到 TEMP，超限自动终止子进程；-Suite all 跑全部）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dev\run_regression.ps1 -Suite smoke
