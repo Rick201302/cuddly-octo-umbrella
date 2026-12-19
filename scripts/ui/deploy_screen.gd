@@ -1315,6 +1315,9 @@ var _grid_card_names: Dictionary = {}
 var _weapon_grid_open := true
 ## 仓库网格实例（与出战盘 _grid_view 成对，跨盘拖拽在两者之间结算）。
 var _stash_view = null
+## 拖拽浮框挂在本层顶部，不随仓库滚动区裁剪；预览由源/目标盘共享同一抓取偏移。
+var _grid_drag_overlay: Control = null
+var _stash_notice := ""
 var _stash_info_label: Label = null
 var _weapon_page_scroll: ScrollContainer = null
 var _slot_row_host: VBoxContainer = null
@@ -1490,10 +1493,41 @@ func _ensure_stash_view() -> Control:
 	_stash_view.name = "StashGrid"
 	_stash_view.cell_size = 48.0
 	_stash_view.external_drop_handler = Callable(self, "_on_stash_external_drop")
+	_stash_view.cancel_on_external_reject = true
+	_stash_view.external_preview_handler = Callable(self, "_drag_preview_for").bind(false)
+	_stash_view.set_overlay_host(_drag_overlay_host())
+	_stash_view.layout_changed.connect(_on_stash_layout_changed)
+	_stash_view.feedback.connect(_on_stash_feedback)
 	_stash_view.card_activated.connect(_on_stash_card_activated)
 	_stash_view.card_focused.connect(_on_grid_card_focused)
 	_stash_view.card_hovered.connect(_on_grid_card_hovered)
 	return _stash_view
+
+
+func _drag_overlay_host() -> Control:
+	if _grid_drag_overlay != null and is_instance_valid(_grid_drag_overlay):
+		return _grid_drag_overlay
+	_grid_drag_overlay = Control.new()
+	_grid_drag_overlay.name = "GridDragOverlay"
+	_grid_drag_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_grid_drag_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_grid_drag_overlay)
+	return _grid_drag_overlay
+
+
+func _on_stash_layout_changed() -> void:
+	_refresh_item_inspector()
+
+
+func _on_stash_feedback(text: String) -> void:
+	_stash_notice = text
+	_refresh_stash_board()
+
+
+func _refresh_drag_previews() -> void:
+	for view in [_stash_view, _grid_view]:
+		if view != null and is_instance_valid(view) and view.has_method("refresh_preview"):
+			view.refresh_preview()
 
 
 func _refresh_all_grids() -> void:
@@ -2016,66 +2050,204 @@ func _on_stash_card_activated(key: String) -> void:
 		_carry_deployable_from_stash(key.get_slice(":", 2), Vector2i(-1, -1))
 
 
-## 仓库卡拖到出战盘：先命中护具槽（严格校验部位），再命中胸挂网格。
-func _on_stash_external_drop(key: String, _rot: int, global_pos: Vector2) -> bool:
+## 给双盘选择目标枪位；实际装备与拖入预览共用，避免绿色预览落在 A 槽、松手却换去 B 槽。
+func _stash_weapon_slot(wid: String) -> String:
+	var def := WeaponDefs.by_id(wid)
+	if def == null:
+		return ""
+	if def.slot == "sidearm":
+		return "sidearm"
+	if _weapon_slot == "large1" or _weapon_slot == "large2":
+		return _weapon_slot
+	if String(_loadout_ids.get("large1", "")) == "":
+		return "large1"
+	if String(_loadout_ids.get("large2", "")) == "":
+		return "large2"
+	return "large1"
+
+
+func _drop_refuse(reason: String) -> void:
+	_grid_notice = reason
+	_update_grid_labels()
+
+
+## 仓库 → 出战盘的只读落点预检，同时供绿/红预览与落盘前验证使用。
+## ok 只代表形状 / 权限 / 容量都通过；真正写入仍由 _equip_* / _carry_* 在成功后刷新。
+func _stash_drop_plan(key: String, rot: int, cell: Vector2i) -> Dictionary:
+	var fail := {"ok": false, "reason": "这里放不下这件物品"}
+	if _grid_view == null or not is_instance_valid(_grid_view) or cell.x < 0 or cell.y < 0:
+		return fail
+	var model = _grid_view.model()
+	var kind := ""
+	var wid := ""
+	var bw := 1
+	var bh := 1
+	var ignore := ""
+	var out: Dictionary = {}
+	if key.begins_with("stash:w:"):
+		wid = key.get_slice(":", 2)
+		var def := WeaponDefs.by_id(wid)
+		if def == null or not GameState.weapon_available(wid) or not GameState.match_weapon_allowed(wid):
+			return fail
+		var slot := _stash_weapon_slot(wid)
+		if slot == "":
+			return fail
+		var copies := GameState.weapon_copies(wid)
+		if copies < 999:
+			var used := 0
+			for raw_slot in SLOT_KEYS:
+				var s := String(raw_slot)
+				if s != slot and String(_loadout_ids.get(s, "")) == wid:
+					used += 1
+			if used >= copies:
+				fail["reason"] = "没有多余实物"
+				return fail
+		var gsz := _grid_gun_size(def)
+		kind = "weapon"
+		bw = gsz.x
+		bh = gsz.y
+		var old_gun := "gun:%s:%s" % [slot, String(_loadout_ids.get(slot, ""))]
+		ignore = old_gun if String(_loadout_ids.get(slot, "")) != "" else ""
+		out = {"slot": slot, "final_key": "gun:%s:%s" % [slot, wid]}
+	elif key.begins_with("stash:g:"):
+		fail["reason"] = "护具请拖到右侧的对应装备槽"
+		return fail
+	elif key.begins_with("stash:t:"):
+		wid = key.get_slice(":", 2)
+		if not GameState.throwable_available(wid):
+			return fail
+		if _throwable_total() >= GameState.max_throwables():
+			fail["reason"] = "投掷物携带已满"
+			return fail
+		kind = model.item_kind(wid)
+		var tsz: Vector2i = model.item_base_size(wid)
+		bw = tsz.x
+		bh = tsz.y
+		ignore = wid if not model.piece(wid).is_empty() else ""
+		out = {"final_key": wid}
+	elif key.begins_with("stash:m:"):
+		wid = key.get_slice(":", 2)
+		if not GameState.medical_available(wid):
+			return fail
+		var cur := int(GameState.deployed_medical.get(wid, 0))
+		if cur >= GameState.medical_stack_max(wid) or not GameState.can_take_medical(wid):
+			fail["reason"] = "医疗携带已满"
+			return fail
+		kind = model.item_kind(wid)
+		var msz: Vector2i = model.item_base_size(wid)
+		bw = msz.x
+		bh = msz.y
+		ignore = wid if not model.piece(wid).is_empty() else ""
+		out = {"final_key": wid}
+	elif key.begins_with("stash:s:"):
+		wid = key.get_slice(":", 2)
+		if not GameState.support_available(wid):
+			return fail
+		kind = "general"
+		ignore = "supp:%s" % wid if not model.piece("supp:%s" % wid).is_empty() else ""
+		out = {"final_key": "supp:%s" % wid}
+	elif key.begins_with("stash:e:"):
+		wid = key.get_slice(":", 2)
+		if not GearDefs.is_equipment(wid) or not GameState.gear_available(wid):
+			return fail
+		kind = "equipment"
+		var esz := _gear_grid_size(wid)
+		bw = esz.x
+		bh = esz.y
+		ignore = "equip:%s" % wid if not model.piece("equip:%s" % wid).is_empty() else ""
+		out = {"final_key": "equip:%s" % wid}
+	elif key.begins_with("stash:p:"):
+		wid = key.get_slice(":", 2)
+		if not GearDefs.is_deployable(wid) or not GameState.gear_available(wid):
+			return fail
+		kind = "deployable"
+		var dsz := _gear_grid_size(wid)
+		bw = dsz.x
+		bh = dsz.y
+		ignore = "dep:%s" % wid if not model.piece("dep:%s" % wid).is_empty() else ""
+		out = {"final_key": "dep:%s" % wid}
+	else:
+		return fail
+	var ok_shape: bool = model.can_place_spec(kind, bw, bh, cell, rot, ignore)
+	if not ok_shape:
+		fail["reason"] = "这个格位放不下：需要完整落在可用的分区内，且不与其他物品重叠"
+		return fail
+	out["ok"] = true
+	out["kind"] = kind
+	out["id"] = wid
+	out["bw"] = bw
+	out["bh"] = bh
+	out["reason"] = ""
+	return out
+
+
+## 目标盘（仓库或出战盘）实时预览：只读，不改变库存或布局。
+func _drag_preview_for(target: Control, stash_target: bool, global_pos_override: Vector2 = Vector2(-1.0, -1.0)) -> Dictionary:
+	var src = _grid_view if stash_target else _stash_view
+	if src == null or not is_instance_valid(src) or target == null or not is_instance_valid(target) \
+			or not src.is_dragging() or not target.is_inside_tree():
+		return {"active": false}
+	var info: Dictionary = src.active_drag_info()
+	if info.is_empty():
+		return {"active": false}
+	var pointer: Vector2 = src.get_global_mouse_position() if not global_pos_override.is_finite() or global_pos_override.x < 0.0 or global_pos_override.y < 0.0 else global_pos_override
+	var cell: Vector2i = target.target_cell_for_drag(pointer, Vector2(info.get("grab", Vector2.ZERO)))
+	if cell.x < 0 or cell.y < 0:
+		return {"active": false}
+	var plan: Dictionary = _return_to_stash_plan(String(info["key"]), int(info["rot"]), cell) if stash_target \
+		else _stash_drop_plan(String(info["key"]), int(info["rot"]), cell)
+	return {"active": true, "cell": cell, "dims": info["dims"], "ok": bool(plan.get("ok", false)), "external": true}
+
+
+## 仓库卡拖到出战盘：先命中护具槽（严格校验部位），再按抓取点落到胸挂格。
+func _on_stash_external_drop(key: String, rot: int, global_pos: Vector2) -> bool:
 	if key.begins_with("stash:g:"):
 		var role := _gear_slot_at(global_pos)
 		if role != "":
 			return _on_gear_slot_dropped(role, key.get_slice(":", 2))
 	if _grid_view == null or not is_instance_valid(_grid_view):
 		return false
-	if not _grid_view.contains_global(global_pos):
-		return false
-	var cell: Vector2i = _grid_view.cell_at_global(global_pos)
+	var grab := Vector2.ZERO
+	if _stash_view != null and is_instance_valid(_stash_view) and _stash_view.is_dragging():
+		grab = Vector2(_stash_view.active_drag_info().get("grab", Vector2.ZERO))
+	var cell: Vector2i = _grid_view.target_cell_for_global(global_pos, grab)
 	if cell.x < 0 or cell.y < 0:
 		return false
+	var plan := _stash_drop_plan(key, rot, cell)
+	if not bool(plan.get("ok", false)):
+		_drop_refuse(String(plan.get("reason", "这里放不下这件物品")))
+		_grid_view.feedback.emit(_grid_notice)
+		return false
 	if key.begins_with("stash:w:"):
-		return _equip_weapon_from_stash(key.get_slice(":", 2), cell)
+		return _equip_weapon_from_stash(key.get_slice(":", 2), cell, rot)
 	if key.begins_with("stash:g:"):
 		return _equip_gear_from_stash(key.get_slice(":", 2))
 	if key.begins_with("stash:t:"):
-		return _carry_throwable_from_stash(key.get_slice(":", 2), cell)
+		return _carry_throwable_from_stash(key.get_slice(":", 2), cell, rot)
 	if key.begins_with("stash:m:"):
-		return _carry_medical_from_stash(key.get_slice(":", 2), cell)
+		return _carry_medical_from_stash(key.get_slice(":", 2), cell, rot)
 	if key.begins_with("stash:s:"):
-		return _carry_support_from_stash(key.get_slice(":", 2), cell)
+		return _carry_support_from_stash(key.get_slice(":", 2), cell, rot)
 	if key.begins_with("stash:e:"):
-		return _equip_equipment_from_stash(key.get_slice(":", 2), cell)
+		return _equip_equipment_from_stash(key.get_slice(":", 2), cell, rot)
 	if key.begins_with("stash:p:"):
-		return _carry_deployable_from_stash(key.get_slice(":", 2), cell)
+		return _carry_deployable_from_stash(key.get_slice(":", 2), cell, rot)
 	return false
 
 
-func _equip_weapon_from_stash(wid: String, target_cell: Vector2i) -> bool:
+func _equip_weapon_from_stash(wid: String, target_cell: Vector2i, rot: int = 0) -> bool:
 	if not GameState.weapon_available(wid) or not GameState.match_weapon_allowed(wid):
 		return false
 	var def := WeaponDefs.by_id(wid)
 	if def == null:
 		return false
-	var slot := ""
-	if def.slot == "sidearm":
-		slot = "sidearm"
-	elif _weapon_slot == "large1" or _weapon_slot == "large2":
-		slot = _weapon_slot
-	elif String(_loadout_ids.get("large1", "")) == "":
-		slot = "large1"
-	elif String(_loadout_ids.get("large2", "")) == "":
-		slot = "large2"
-	else:
-		slot = "large1"
-	# 实物份数：其它槽位已占用同款且没有多余实物时拒绝。
-	var copies := GameState.weapon_copies(wid)
-	if copies < 999:
-		var used := 0
-		for raw_slot in SLOT_KEYS:
-			var s := String(raw_slot)
-			if s == slot:
-				continue
-			if String(_loadout_ids.get(s, "")) == wid:
-				used += 1
-		if used >= copies:
-			_grid_notice = "没有多余实物"
-			_update_grid_labels()
+	var slot := _stash_weapon_slot(wid)
+	if slot == "":
+		return false
+	if target_cell.x >= 0:
+		var plan := _stash_drop_plan("stash:w:" + wid + ":0", rot, target_cell)
+		if not bool(plan.get("ok", false)) or String(plan.get("slot", "")) != slot:
+			_drop_refuse(String(plan.get("reason", "这里放不下这件物品")))
 			return false
 	var unchanged := String(_loadout_ids.get(slot, "")) == wid
 	if not unchanged:
@@ -2088,11 +2260,8 @@ func _equip_weapon_from_stash(wid: String, target_cell: Vector2i) -> bool:
 		_weapon_slot = slot
 		_refresh_slot_row()
 		_refresh_all_grids()
-	if target_cell.x >= 0 and _grid_view != null and is_instance_valid(_grid_view):
-		var gkey := "gun:%s:%s" % [slot, wid]
-		if _grid_view.model().can_place(gkey, target_cell, 0, gkey):
-			_grid_view.model().place(gkey, target_cell, 0)
-			_grid_view.rebuild()
+	if target_cell.x >= 0:
+		_place_grid_key_at("gun:%s:%s" % [slot, wid], target_cell, rot)
 	return true
 
 
@@ -2138,23 +2307,33 @@ func _equip_gear_from_stash(gid: String, expected_role: String = "") -> bool:
 
 
 ## 拖入/点选仓库的投掷物卡：携带数 +1（受胸挂投掷上限约束）。
-func _carry_throwable_from_stash(tid: String, cell: Vector2i) -> bool:
+func _carry_throwable_from_stash(tid: String, cell: Vector2i, rot: int = 0) -> bool:
 	if not GameState.throwable_available(tid):
 		return false
-	if _throwable_total() >= GameState.max_throwables():
+	if cell.x >= 0:
+		var plan := _stash_drop_plan("stash:t:" + tid + ":0", rot, cell)
+		if not bool(plan.get("ok", false)):
+			_drop_refuse(String(plan.get("reason", "这里放不下这件物品")))
+			return false
+	elif _throwable_total() >= GameState.max_throwables():
 		_grid_notice = "投掷物携带已满"
 		_update_grid_labels()
 		return false
 	GameState.deployed_throwables[tid] = int(GameState.deployed_throwables.get(tid, 0)) + 1
 	_rebuild_content()
-	_place_grid_key_at(tid, cell)
+	_place_grid_key_at(tid, cell, rot)
 	return true
 
 
 ## 拖入/点选仓库的医疗卡：携带数 +1（受单件上限与胸挂医疗容量约束）。
-func _carry_medical_from_stash(mid: String, cell: Vector2i) -> bool:
+func _carry_medical_from_stash(mid: String, cell: Vector2i, rot: int = 0) -> bool:
 	if not GameState.medical_available(mid):
 		return false
+	if cell.x >= 0:
+		var plan := _stash_drop_plan("stash:m:" + mid + ":0", rot, cell)
+		if not bool(plan.get("ok", false)):
+			_drop_refuse(String(plan.get("reason", "这里放不下这件物品")))
+			return false
 	var cur := int(GameState.deployed_medical.get(mid, 0))
 	if cur >= GameState.medical_stack_max(mid) or not GameState.can_take_medical(mid) \
 			or not GameState.set_medical_count(mid, cur + 1):
@@ -2162,54 +2341,76 @@ func _carry_medical_from_stash(mid: String, cell: Vector2i) -> bool:
 		_update_grid_labels()
 		return false
 	_rebuild_content()
-	_place_grid_key_at(mid, cell)
+	_place_grid_key_at(mid, cell, rot)
 	return true
 
 
 ## 拖入/点选仓库的支援标记弹卡：该弹种携带数 +1（共用胸挂配额）。
-func _carry_support_from_stash(sid: String, cell: Vector2i) -> bool:
+func _carry_support_from_stash(sid: String, cell: Vector2i, rot: int = 0) -> bool:
 	if not GameState.support_available(sid):
 		return false
-	if not GameState.bump_support_carry(sid, 1):
+	if cell.x >= 0:
+		var plan := _stash_drop_plan("stash:s:" + sid + ":0", rot, cell)
+		if not bool(plan.get("ok", false)):
+			_drop_refuse(String(plan.get("reason", "这里放不下这件物品")))
+			return false
+	elif not GameState.bump_support_carry(sid, 1):
 		_grid_notice = "支援弹携带已满"
 		_update_grid_labels()
 		return false
 	_rebuild_content()
-	_place_grid_key_at("supp:%s" % sid, cell)
+	_place_grid_key_at("supp:%s" % sid, cell, rot)
 	return true
 
 
 ## 拖入/点选仓库的手持道具卡：装备为当前手持道具。
-func _equip_equipment_from_stash(id: String, cell: Vector2i) -> bool:
+func _equip_equipment_from_stash(id: String, cell: Vector2i, rot: int = 0) -> bool:
 	if not GearDefs.is_equipment(id) or not GameState.gear_available(id):
 		return false
+	if cell.x >= 0:
+		var plan := _stash_drop_plan("stash:e:" + id + ":0", rot, cell)
+		if not bool(plan.get("ok", false)):
+			_drop_refuse(String(plan.get("reason", "这里放不下这件物品")))
+			return false
 	GameState.equipped_equipment = id
 	GameState.sync_carried_gear()
 	_rebuild_content()
-	_place_grid_key_at("equip:%s" % id, cell)
+	_place_grid_key_at("equip:%s" % id, cell, rot)
 	return true
 
 
 ## 拖入/点选仓库的部署物卡：换成携带这一类部署物（按上限带满）。
-func _carry_deployable_from_stash(id: String, cell: Vector2i) -> bool:
+func _carry_deployable_from_stash(id: String, cell: Vector2i, rot: int = 0) -> bool:
 	if not GearDefs.is_deployable(id) or not GameState.gear_available(id):
 		return false
+	if cell.x >= 0:
+		var plan := _stash_drop_plan("stash:p:" + id + ":0", rot, cell)
+		if not bool(plan.get("ok", false)):
+			_drop_refuse(String(plan.get("reason", "这里放不下这件物品")))
+			return false
 	if not GameState.carried_deployables.has(id) or not GameState.carry_deployables:
 		GameState.toggle_carried_deployable(id)
 	_rebuild_content()
-	_place_grid_key_at("dep:%s" % id, cell)
+	_place_grid_key_at("dep:%s" % id, cell, rot)
 	return true
 
 
 ## 把新加入的卡落到鼠标指向的格位（能放才放；放不下就由模型自动排到空位）。
-func _place_grid_key_at(key: String, target_cell: Vector2i) -> void:
+func _place_grid_key_at(key: String, target_cell: Vector2i, rot: int = 0) -> void:
 	if target_cell.x < 0 or target_cell.y < 0:
 		return
 	if _grid_view == null or not is_instance_valid(_grid_view):
 		return
-	if _grid_view.model().can_place(key, target_cell, 0, key):
-		_grid_view.model().place(key, target_cell, 0)
-		_grid_view.rebuild()
+	var model = _grid_view.model()
+	if model.piece(key).is_empty():
+		if not model.can_place(key, target_cell, rot):
+			return
+		model.place(key, target_cell, rot)
+	else:
+		var moved: Dictionary = model.move_or_swap(key, target_cell, rot)
+		if not bool(moved.get("ok", false)):
+			return
+	_grid_view.rebuild()
 
 
 ## 消耗品在网格里的占地（与 InventoryModel.item_base_size 的医疗/投掷物口径一致）。
@@ -2258,6 +2459,9 @@ func _ensure_grid_view() -> Control:
 	_grid_view = InventoryGridViewScript.new()
 	_grid_view.name = "DeployGrid"
 	_grid_view.cell_size = 48.0
+	_grid_view.external_drop_handler = Callable(self, "_on_deploy_external_drop")
+	_grid_view.external_preview_handler = Callable(self, "_drag_preview_for").bind(true)
+	_grid_view.set_overlay_host(_drag_overlay_host())
 	_grid_view.layout_changed.connect(_on_grid_layout_changed)
 	_grid_view.feedback.connect(_on_grid_feedback)
 	_grid_view.card_activated.connect(_on_grid_card_activated)
@@ -2336,6 +2540,173 @@ func _grid_gun_size(def: WeaponDef) -> Vector2i:
 	if def.model_style == "sniper":
 		return Vector2i(4, 2)
 	return Vector2i(3, 1)
+
+
+## 出战盘里的物品回到仓库时使用的仓库卡前缀。
+func _stash_key_prefix_for_source(key: String) -> String:
+	if key.begins_with("gun:"):
+		return "stash:w:%s:" % key.get_slice(":", 2)
+	if key.begins_with("supp:"):
+		return "stash:s:%s:" % key.get_slice(":", 1)
+	if key.begins_with("equip:"):
+		return "stash:e:%s:" % key.get_slice(":", 1)
+	if key.begins_with("dep:"):
+		return "stash:p:%s:" % key.get_slice(":", 1)
+	if GameState.THROWABLE_IDS.has(key):
+		return "stash:t:%s:" % key
+	if GameState.MEDICAL_IDS.has(key):
+		return "stash:m:%s:" % key
+	return ""
+
+
+func _return_to_stash_plan(key: String, rot: int, cell: Vector2i) -> Dictionary:
+	var fail := {"ok": false, "reason": "仓库里这个格位放不下这件物品"}
+	if _stash_view == null or not is_instance_valid(_stash_view) or cell.x < 0 or cell.y < 0:
+		return fail
+	var model = _stash_view.model()
+	var kind := ""
+	var bw := 1
+	var bh := 1
+	var ignore := ""
+	if key.begins_with("gun:"):
+		var def := WeaponDefs.by_id(key.get_slice(":", 2))
+		if def == null or String(_loadout_ids.get(key.get_slice(":", 1), "")) != String(def.id):
+			return fail
+		var gsz := _grid_gun_size(def)
+		kind = "weapon"
+		bw = gsz.x
+		bh = gsz.y
+	elif key.begins_with("supp:"):
+		if GameState.support_carry_count(key.get_slice(":", 1)) <= 0:
+			return fail
+		kind = "general"
+	elif key.begins_with("equip:"):
+		if String(GameState.equipped_equipment) != key.get_slice(":", 1):
+			return fail
+		var esz := _gear_grid_size(key.get_slice(":", 1))
+		kind = "equipment"
+		bw = esz.x
+		bh = esz.y
+	elif key.begins_with("dep:"):
+		if not GameState.carried_deployables.has(key.get_slice(":", 1)):
+			return fail
+		var dsz := _gear_grid_size(key.get_slice(":", 1))
+		kind = "deployable"
+		bw = dsz.x
+		bh = dsz.y
+	elif GameState.THROWABLE_IDS.has(key):
+		if int(GameState.deployed_throwables.get(key, 0)) <= 0:
+			return fail
+		kind = model.item_kind(key)
+		var tsz: Vector2i = model.item_base_size(key)
+		bw = tsz.x
+		bh = tsz.y
+	elif GameState.MEDICAL_IDS.has(key):
+		if int(GameState.deployed_medical.get(key, 0)) <= 0:
+			return fail
+		kind = model.item_kind(key)
+		var msz: Vector2i = model.item_base_size(key)
+		bw = msz.x
+		bh = msz.y
+	else:
+		return fail
+	if key.begins_with("supp:") or key.begins_with("equip:") or key.begins_with("dep:") \
+			or GameState.THROWABLE_IDS.has(key) or GameState.MEDICAL_IDS.has(key):
+		# 这些卡在仓库里始终由同一 key 表示数量变化；先让开自己的旧格再判断目标。
+		for raw in model.placed_keys() + model.unfit_keys():
+			if String(raw).begins_with(_stash_key_prefix_for_source(key)):
+				ignore = String(raw)
+				break
+	if not model.can_place_spec(kind, bw, bh, cell, rot, ignore):
+		return fail
+	return {"ok": true, "reason": ""}
+
+
+## 出战盘 → 仓库：撤回的是“携带状态”，买断的实物仍在；先确认目标格可容纳再修改携带。
+func _move_grid_piece_to_stash(key: String, rot: int, cell: Vector2i) -> bool:
+	if _grid_view == null or not is_instance_valid(_grid_view) or _stash_view == null or not is_instance_valid(_stash_view):
+		return false
+	var plan := _return_to_stash_plan(key, rot, cell)
+	if not bool(plan.get("ok", false)):
+		_stash_notice = String(plan.get("reason", "仓库里这个格位放不下这件物品"))
+		_stash_view.feedback.emit(_stash_notice)
+		return false
+	if _grid_view.model().piece(key).is_empty():
+		return false
+	var before: Array = []
+	for raw in _stash_view.model().placed_keys():
+		before.append(String(raw))
+	var prefix := _stash_key_prefix_for_source(key)
+	if prefix == "":
+		return false
+	if key.begins_with("gun:"):
+		var slot := key.get_slice(":", 1)
+		_loadout_ids[slot] = ""
+		_selected_attach_slot[slot] = ""
+		_sync_deployed_weapons()
+	elif key.begins_with("supp:"):
+		GameState.bump_support_carry(key.get_slice(":", 1), -1)
+	elif key.begins_with("equip:"):
+		GameState.equipped_equipment = ""
+		GameState.sync_carried_gear()
+	elif key.begins_with("dep:"):
+		var did := key.get_slice(":", 1)
+		if GameState.carried_deployables.has(did):
+			GameState.toggle_carried_deployable(did)
+	elif GameState.THROWABLE_IDS.has(key):
+		var left_t := maxi(0, int(GameState.deployed_throwables.get(key, 0)) - 1)
+		if left_t <= 0:
+			GameState.deployed_throwables.erase(key)
+		else:
+			GameState.deployed_throwables[key] = left_t
+	elif GameState.MEDICAL_IDS.has(key):
+		GameState.set_medical_count(key, maxi(0, int(GameState.deployed_medical.get(key, 0)) - 1))
+	else:
+		return false
+	_refresh_all_grids()
+	var tkey := ""
+	var candidates: Array = _stash_view.model().placed_keys() + _stash_view.model().unfit_keys()
+	# 新增加的仓库卡（枪 / 手持 / 部署物）优先；数量型卡沿用原来的那张。
+	for raw in candidates:
+		if String(raw).begins_with(prefix) and not before.has(String(raw)):
+			tkey = String(raw)
+			break
+	if tkey == "":
+		for raw in candidates:
+			if String(raw).begins_with(prefix):
+				tkey = String(raw)
+				break
+	if tkey == "":
+		_stash_notice = "已撤回携带"
+		_stash_view.feedback.emit(_stash_notice)
+		return true
+	var moved: Dictionary = _stash_view.model().move_or_swap(tkey, cell, rot)
+	if bool(moved.get("ok", false)):
+		_stash_notice = ""
+		_inspect_selected = tkey
+		_stash_view.rebuild()
+		_refresh_item_inspector()
+	else:
+		_stash_notice = "已撤回携带，原目标格被占用，先放在空位"
+		_stash_view.feedback.emit(_stash_notice)
+	return true
+
+
+## 出战盘拖出：在仓库范围内给落点预览；拒收时退回原位，真正拖到盘外仍按旧语义收回。
+func _on_deploy_external_drop(key: String, rot: int, global_pos: Vector2) -> Variant:
+	if _stash_view == null or not is_instance_valid(_stash_view) or not _stash_view.is_inside_tree():
+		return false
+	if not _stash_view.contains_global(global_pos):
+		return false
+	var grab := Vector2.ZERO
+	if _grid_view != null and is_instance_valid(_grid_view) and _grid_view.is_dragging():
+		grab = Vector2(_grid_view.active_drag_info().get("grab", Vector2.ZERO))
+	var cell: Vector2i = _stash_view.target_cell_for_global(global_pos, grab)
+	if cell.x < 0 or cell.y < 0:
+		return {"cancel": true, "reason": "拖到仓库的格子里"}
+	if _move_grid_piece_to_stash(key, rot, cell):
+		return true
+	return {"cancel": true, "reason": _stash_notice if _stash_notice != "" else "仓库里这个格位放不下这件物品"}
 
 
 ## 三个枪位里可用且不为空的枪，作为 kind=weapon 的 extra 进网格。
@@ -6279,6 +6650,8 @@ func _on_faction(id: String) -> void:
 ## 旧存档里的 fmj/ap/hp 会在这里按口径解析成真实弹种，不会带进战斗。
 func _process(_delta: float) -> void:
 	_sync_current_ammo()
+	if (_stash_view != null and is_instance_valid(_stash_view) and _stash_view.is_dragging()) or (_grid_view != null and is_instance_valid(_grid_view) and _grid_view.is_dragging()):
+		_refresh_drag_previews()
 
 
 func _sync_current_ammo() -> void:

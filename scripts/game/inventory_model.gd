@@ -715,12 +715,31 @@ func can_place(key: String, cell: Vector2i, rot: int = 0, ignore_key: String = "
 	var want := _wanted(k)
 	if want.is_empty():
 		return false
+	var ignore := _norm_key(ignore_key) if ignore_key != "" else k
+	return _can_place_shape(String(want.get("kind", "general")), int(want.get("base_w", 1)),
+		int(want.get("base_h", 1)), cell, rot, [ignore])
+
+
+## 只按类别 / 旋转尺寸预检一个候选落格，不写入模型。跨盘拖拽先在这里确认能否精确放下，
+## 避免先扣携带数、再由 reconcile 悄悄塞到另一个格。
+func can_place_spec(kind: String, base_w: int, base_h: int, cell: Vector2i, rot: int = 0,
+		ignore_key: String = "") -> bool:
+	if base_w <= 0 or base_h <= 0:
+		return false
+	var ignored: Array = []
+	if ignore_key != "":
+		ignored.append(_norm_key(ignore_key))
+	return _can_place_shape(kind, base_w, base_h, cell, rot, ignored)
+
+
+func _can_place_shape(kind: String, base_w: int, base_h: int, cell: Vector2i, rot: int,
+		ignored: Array) -> bool:
 	var zone := _zone_at(cell)
 	if zone.is_empty():
 		return false
-	if not _kind_allowed(zone, String(want.get("kind", "general"))):
+	if not _kind_allowed(zone, kind):
 		return false
-	var dims := _dims_for(int(want.get("base_w", 1)), int(want.get("base_h", 1)), rot)
+	var dims := _dims_for(base_w, base_h, rot)
 	var size := grid_size()
 	if cell.x < 0 or cell.y < 0 or cell.x + dims.x > size.x or cell.y + dims.y > size.y:
 		return false
@@ -731,13 +750,87 @@ func can_place(key: String, cell: Vector2i, rot: int = 0, ignore_key: String = "
 	var zh := int(zone.get("h", 0))
 	if cell.x < zx or cell.y < zy or cell.x + dims.x > zx + zw or cell.y + dims.y > zy + zh:
 		return false
-	var ignore := _norm_key(ignore_key) if ignore_key != "" else k
-	var used := _occupancy(ignore)
+	var used: Dictionary = {}
+	for pk in _pieces.keys():
+		var key := String(pk)
+		if ignored.has(key):
+			continue
+		var p: Dictionary = _pieces[pk]
+		var pc: Vector2i = p.get("cell", Vector2i.ZERO)
+		for dy in range(int(p.get("h", 1))):
+			for dx in range(int(p.get("w", 1))):
+				used[Vector2i(pc.x + dx, pc.y + dy)] = key
 	for dy in range(dims.y):
 		for dx in range(dims.x):
 			if used.has(Vector2i(cell.x + dx, cell.y + dy)):
 				return false
 	return true
+
+
+## 单事务换位 / 旋转，可与恰好一件占位物品互换；多件阻挡或两件新占位互相重叠时不推挤、不拆散。
+## 返回 {ok, swapped, swapped_key, reason}；失败时所有卡片的坐标、旋转与占位完全不变。
+func move_or_swap(key: String, cell: Vector2i, rot: int = 0, commit: bool = true) -> Dictionary:
+	var k := _norm_key(key)
+	var want := _wanted(k)
+	if want.is_empty() or not _pieces.has(k):
+		return {"ok": false, "swapped": false, "swapped_key": "", "reason": "missing"}
+	var old: Dictionary = _pieces[k]
+	var old_cell: Vector2i = old.get("cell", Vector2i.ZERO)
+	var r := posmod(rot, 2)
+	var kind := String(want.get("kind", "general"))
+	var bw := int(want.get("base_w", 1))
+	var bh := int(want.get("base_h", 1))
+	var dims := _dims_for(bw, bh, r)
+	var blockers: Array = []
+	for dy in range(dims.y):
+		for dx in range(dims.x):
+			var at := Vector2i(cell.x + dx, cell.y + dy)
+			for pk in _pieces.keys():
+				if String(pk) == k:
+					continue
+				var p: Dictionary = _pieces[pk]
+				var pc: Vector2i = p.get("cell", Vector2i.ZERO)
+				if at.x >= pc.x and at.y >= pc.y and at.x < pc.x + int(p.get("w", 1)) and at.y < pc.y + int(p.get("h", 1)):
+					if not blockers.has(pk):
+						blockers.append(pk)
+	if blockers.size() > 1:
+		return {"ok": false, "swapped": false, "swapped_key": "", "reason": "occupied_multiple"}
+	var other := String(blockers[0]) if blockers.size() == 1 else ""
+	var ignored: Array = [k]
+	if other != "":
+		ignored.append(other)
+	# 先放行恰好一件目标占位，再分别校验两件物品的几何、分区与旋转是否都适配。
+	if not _can_place_shape(kind, bw, bh, cell, r, ignored):
+		return {"ok": false, "swapped": false, "swapped_key": "", "reason": "blocked"}
+	var swapped := other != ""
+	if swapped:
+		var op: Dictionary = _pieces[other]
+		var owant := _wanted(other)
+		if owant.is_empty():
+			return {"ok": false, "swapped": false, "swapped_key": "", "reason": "swap_no_fit"}
+		var other_rot := posmod(int(op.get("rot", 0)), 2)
+		var other_dims := _dims_for(int(owant.get("base_w", 1)), int(owant.get("base_h", 1)), other_rot)
+		# 换位必须同时检查两件物品的新矩形：例如原地旋转扩大后占到的邻格，不能把邻物换进自身新占地。
+		var overlap := old_cell.x < cell.x + dims.x and old_cell.x + other_dims.x > cell.x and old_cell.y < cell.y + dims.y and old_cell.y + other_dims.y > cell.y
+		if overlap or not _can_place_shape(String(owant.get("kind", "general")),
+				int(owant.get("base_w", 1)), int(owant.get("base_h", 1)), old_cell, other_rot, ignored):
+			return {"ok": false, "swapped": false, "swapped_key": "", "reason": "swap_no_fit"}
+	if not commit:
+		return {"ok": true, "swapped": swapped, "swapped_key": other, "reason": ""}
+	var new_self: Dictionary = old.duplicate(true)
+	for f in ["w", "h"]:
+		new_self[f] = dims.x if f == "w" else dims.y
+	new_self["base_w"] = bw
+	new_self["base_h"] = bh
+	new_self["cell"] = cell
+	new_self["rot"] = r
+	if swapped:
+		var moved_other: Dictionary = (_pieces[other] as Dictionary).duplicate(true)
+		moved_other["cell"] = old_cell
+		_pieces[other] = moved_other
+	_pieces[k] = new_self
+	_stash.erase(k)
+	return {"ok": true, "swapped": swapped, "swapped_key": other, "reason": ""}
 
 
 func place(key: String, cell: Vector2i, rot: int = 0) -> bool:

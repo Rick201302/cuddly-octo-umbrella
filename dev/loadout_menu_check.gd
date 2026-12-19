@@ -1,5 +1,7 @@
 extends Node3D
 
+const InventoryModelScript := preload("res://scripts/game/inventory_model.gd")
+
 ## 配装菜单：搜索/筛选只影响显示、可逆密排整理、护具槽拖放门禁、物品检视与单/双击输入。
 ## 全程使用真实 InventoryGridView/DeployScreen，skip_save_load=true 不写玩家存档。
 
@@ -62,6 +64,15 @@ func _cards_by_position(view: Variant) -> Array:
 		return String(a["key"]) < String(b["key"])
 	)
 	return rows
+
+
+func _drag_pointer(view: Variant, cell: Vector2i, grab: Vector2) -> Vector2:
+	var rect: Rect2 = view._grid_global_rect()
+	var size_cells: Vector2i = view.grid_cell_size()
+	if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+		return Vector2.ZERO
+	var scale := rect.size.x / (float(size_cells.x) * float(view.cell_size))
+	return rect.position + (Vector2(cell) * float(view.cell_size) + grab) * scale
 
 
 func _ready() -> void:
@@ -361,6 +372,140 @@ func _ready() -> void:
 	var med_info: Dictionary = ds.call("_inspect_item", {"id": "medkit", "kind": "consumable"})
 	var med_def := Items.consumable("medkit")
 	_expect("医疗检视显示效果说明和重量", String(med_info.get("title", "")) == String(med_def.name) and String(med_info.get("meta", "")).find("重量 %.2f kg" % float(med_def.weight)) >= 0 and String(med_info.get("desc", "")) == String(med_def.desc), str(med_info))
+
+	# ---- H. 拖拽升级：浮框不被滚动裁切、预览在卡片上层、精确抓取/旋转、原子换位与跨盘拒收回弹 ----
+	await get_tree().process_frame
+	stash = ds._stash_view
+	grid = ds._grid_view
+	var overlay: Control = ds._grid_drag_overlay
+	_expect("双盘拖拽浮框挂全场景顶层而非滚动裁切区", overlay != null and is_instance_valid(overlay) and stash._ghost.get_parent() == overlay and grid._ghost.get_parent() == overlay and overlay.z_index == 0, str(stash._ghost.get_parent()))
+	_expect("双盘放置预览层均在卡片上方且不拦截鼠标", stash._preview_layer.get_parent() == stash._grid and grid._preview_layer.get_parent() == grid._grid and stash._preview_layer.get_index() == stash._grid.get_child_count() - 1 and grid._preview_layer.get_index() == grid._grid.get_child_count() - 1 and stash._preview_layer.mouse_filter == Control.MOUSE_FILTER_IGNORE)
+	var one_by_one: Array = []
+	for raw in stash.placed_keys():
+		var k := String(raw)
+		var card: Dictionary = stash.card_for(k)
+		if int(card.get("base_w", 1)) == 1 and int(card.get("base_h", 1)) == 1 and int(card.get("rot", 0)) == 0:
+			one_by_one.append(k)
+	_expect("仓库具备两件单格物品验证同盘换位", one_by_one.size() >= 2, str(one_by_one))
+	var swap_a := String(one_by_one[0])
+	var swap_b := String(one_by_one[1])
+	var a_cell: Vector2i = stash.piece(swap_a).get("cell", Vector2i.ZERO)
+	var b_cell: Vector2i = stash.piece(swap_b).get("cell", Vector2i.ZERO)
+	var inventory_before_swap: Array = GameState.owned_weapons.duplicate()
+	var gear_before_swap: Array = GameState.owned_gear.duplicate()
+	var a_node: Control = stash.card_node(swap_a)
+	stash._press_key = swap_a
+	stash._press_pos = a_node.position + Vector2(7, 5)
+	stash.begin_drag(swap_a)
+	var drag_info: Dictionary = stash.active_drag_info()
+	_expect("从按压处抓起：记录真实抓取偏移而非强行圆心", Vector2(drag_info.get("grab", Vector2.ZERO)).is_equal_approx(Vector2(7, 5)) and stash.is_dragging() and String(drag_info.get("key", "")) == swap_a, str(drag_info))
+	_expect("拖动时浮框显示且已移出原滚动父子链", stash._ghost.visible and stash._ghost.get_parent() == overlay)
+	var swapped: bool = stash.finish_drag_at(b_cell)
+	_expect("同盘落在一件占位物上原子互换位置", swapped and stash.piece(swap_a).get("cell", Vector2i(-1, -1)) == b_cell and stash.piece(swap_b).get("cell", Vector2i(-1, -1)) == a_cell and not stash.is_dragging(), "swapped=%s dragging=%s key=%s a=%s b=%s cells=%s/%s notice=%s" % [str(swapped), str(stash.is_dragging()), String(stash.drag_key()), swap_a, swap_b, str(a_cell), str(b_cell), String(stash._last_feedback)])
+
+	# 旋转换位边界：扩大后的新占地不能与换到旧位的邻物重叠；能错开时旋转互换完整保留两件物品。
+	var edge_model = InventoryModelScript.new()
+	edge_model.set_extras([{"key": "edge_a", "id": "edge_a", "kind": "weapon", "base_w": 2, "base_h": 1}, {"key": "edge_b", "id": "edge_b", "kind": "general", "base_w": 1, "base_h": 1}])
+	edge_model.reconcile("rig_assault")
+	edge_model._pieces.clear()
+	edge_model._stash.clear()
+	_expect("旋转换位模型摆入横向武器与脚下邻物", edge_model.place("edge_a", Vector2i(1, 2), 0) and edge_model.place("edge_b", Vector2i(1, 3), 0), "%s / %s" % [str(edge_model.piece("edge_a")), str(edge_model.piece("edge_b"))])
+	var before_edge: Dictionary = edge_model._pieces.duplicate(true)
+	var bad_rot: Dictionary = edge_model.move_or_swap("edge_a", Vector2i(1, 2), 1)
+	_expect("原地旋转会压到邻物时拒绝且两件占位、旋转全部不变", not bool(bad_rot.get("ok", true)) and String(bad_rot.get("reason", "")) == "swap_no_fit" and edge_model._pieces == before_edge, "%s / %s" % [str(bad_rot), str(edge_model.piece("edge_a"))])
+	_expect("邻物移到旋转后右侧不重叠的占位", edge_model.place("edge_b", Vector2i(5, 2), 0), str(edge_model.piece("edge_b")))
+	var good_rot: Dictionary = edge_model.move_or_swap("edge_a", Vector2i(5, 2), 1)
+	_expect("旋转换位错开后互换成功：武器 1×2 落目标、邻物回旧位", bool(good_rot.get("ok", false)) and bool(good_rot.get("swapped", false)) and String(good_rot.get("swapped_key", "")) == "edge_b" and edge_model.piece("edge_a").get("cell", Vector2i(-1, -1)) == Vector2i(5, 2) and int(edge_model.piece("edge_a").get("rot", -1)) == 1 and int(edge_model.piece("edge_a").get("w", 0)) == 1 and int(edge_model.piece("edge_a").get("h", 0)) == 2 and edge_model.piece("edge_b").get("cell", Vector2i(-1, -1)) == Vector2i(1, 2), "%s / %s / %s" % [str(good_rot), str(edge_model.piece("edge_a")), str(edge_model.piece("edge_b"))])
+	_expect("交换仅移动卡片不改变实物持有", GameState.owned_weapons == inventory_before_swap and GameState.owned_gear == gear_before_swap)
+	_expect("拖放结束浮框隐藏", not stash._ghost.visible)
+
+	var gun_key := "stash:w:ak74:0"
+	_expect("仓库中有未装备的 AK-74 可用于跨盘验证", stash.card_for(gun_key).size() > 0, str(stash.placed_keys()))
+	stash.begin_drag(gun_key)
+	if stash.drag_rot() == 0:
+		stash.rotate_drag()
+	var rot: int = stash.drag_rot()
+	var info2: Dictionary = stash.active_drag_info()
+	var dims: Vector2i = info2.get("dims", Vector2i.ZERO)
+	var grab: Vector2 = info2.get("grab", Vector2.ZERO)
+	var expected_slot: String = ds._stash_weapon_slot("ak74")
+	var target_ok := Vector2i(-1, -1)
+	var target_bad := Vector2i(-1, -1)
+	for gy in grid.model().grid_size().y:
+		for gx in grid.model().grid_size().x:
+			var q := Vector2i(gx, gy)
+			if bool(ds._stash_drop_plan(gun_key, rot, q).get("ok", false)):
+				if target_ok.x < 0:
+					target_ok = q
+			elif target_bad.x < 0:
+				target_bad = q
+	_expect("旋转后的武器有可落格也有会拒收的隔断格", target_ok.x >= 0 and target_bad.x >= 0 and dims.x != dims.y, "%s %s %s" % [str(target_ok), str(target_bad), str(dims)])
+	var ptr_ok := _drag_pointer(grid, target_ok, grab)
+	var ptr_bad := _drag_pointer(grid, target_bad, grab)
+	var prev_ok: Dictionary = ds._drag_preview_for(grid, false, ptr_ok)
+	var prev_bad: Dictionary = ds._drag_preview_for(grid, false, ptr_bad)
+	_expect("跨盘绿色预览复用实际抓取偏移和旋转尺寸", bool(prev_ok.get("active", false)) and bool(prev_ok.get("ok", false)) and bool(prev_ok.get("external", false)) and Vector2i(prev_ok.get("cell", Vector2i(-1, -1))) == target_ok and Vector2i(prev_ok.get("dims", Vector2i.ZERO)) == dims, str(prev_ok))
+	_expect("跨盘非法隔断显示红框而不是假可放", bool(prev_bad.get("active", false)) and not bool(prev_bad.get("ok", true)) and Vector2i(prev_bad.get("cell", Vector2i(-1, -1))) == target_bad, str(prev_bad))
+	var credits_before_cross := int(GameState.credits)
+	var equipped_ok: bool = stash.finish_drag_at(Vector2i(-1, -1), ptr_ok)
+	_expect("武器按松手指针精确落在预览格且保持旋转", equipped_ok and String(ds._loadout_ids.get(expected_slot, "")) == "ak74" and not grid.piece("gun:%s:ak74" % expected_slot).is_empty() and grid.piece("gun:%s:ak74" % expected_slot).get("cell", Vector2i(-1, -1)) == target_ok and posmod(int(grid.piece("gun:%s:ak74" % expected_slot).get("rot", 0)), 2) == rot, "%s / %s / %s / rot=%d dims=%s" % [str(equipped_ok), str(ds._loadout_ids), str(grid.piece("gun:%s:ak74" % expected_slot)), rot, str(dims)])
+	_expect("跨盘装备不消费实物、不扣款", int(GameState.credits) == credits_before_cross and GameState.weapon_copies("ak74") == 2 and not grid.piece("gun:%s:ak74" % expected_slot).is_empty(), "%d / %d" % [int(GameState.credits), GameState.weapon_copies("ak74")])
+	await get_tree().process_frame
+	stash = ds._stash_view
+	grid = ds._grid_view
+	var gun_in_grid := "gun:%s:ak74" % expected_slot
+	var gun_cell_in_grid: Vector2i = grid.piece(gun_in_grid).get("cell", Vector2i.ZERO)
+	grid.begin_drag(gun_in_grid)
+	var back_rot: int = grid.drag_rot()
+	var back_target := Vector2i(-1, -1)
+	for sy in stash.model().grid_size().y:
+		for sx in stash.model().grid_size().x:
+			if back_target.x < 0 and bool(ds._return_to_stash_plan(gun_in_grid, back_rot, Vector2i(sx, sy)).get("ok", false)):
+				back_target = Vector2i(sx, sy)
+	_expect("出战武器可找到回仓的合法空位", back_target.x >= 0, str(back_rot))
+	var gun_stash_ptr := _drag_pointer(stash, back_target, grid.active_drag_info().get("grab", Vector2.ZERO))
+	var prev_back: Dictionary = ds._drag_preview_for(stash, true, gun_stash_ptr)
+	_expect("仓库对拖入的武器显示同款绿色预览", bool(prev_back.get("active", false)) and bool(prev_back.get("ok", false)) and Vector2i(prev_back.get("cell", Vector2i(-1, -1))) == back_target, str(prev_back))
+	var owned_before_back: Array = GameState.owned_weapons.duplicate()
+	var back_ok: bool = grid.finish_drag_at(Vector2i(-1, -1), gun_stash_ptr)
+	await get_tree().process_frame
+	stash = ds._stash_view
+	grid = ds._grid_view
+	var back_key := ""
+	for raw in stash.placed_keys():
+		if String(raw).begins_with("stash:w:ak74:") and String(raw) != "stash:w:ak74:0":
+			back_key = String(raw)
+	_expect("把出战武器拖回仓库：槽位清空、实物保留且落在指定格并保留旋转", back_ok and String(ds._loadout_ids.get(expected_slot, "")) == "" and grid.piece(gun_in_grid).is_empty() and GameState.owned_weapons == owned_before_back and back_key != "" and stash.piece(back_key).get("cell", Vector2i(-1, -1)) == back_target and posmod(int(stash.piece(back_key).get("rot", 0)), 2) == back_rot, "%s / %s / key=%s / %s" % [str(back_ok), str(ds._loadout_ids), back_key, str(stash.piece(back_key))])
+	_expect("出战盘未丢未携行的旧位置被清理", not grid.is_dragging() and not grid._ghost.visible and not stash.is_dragging() and not stash._ghost.visible)
+
+	# 出战盘 → 仓库被占格拒收：必须退回原位，仍算携带，不能从两盘同时消失。
+	if grid.piece("grenade").is_empty():
+		# 若本机布局使破片未在盘上，先按生产入口携带一次。
+		ds._on_stash_card_activated("stash:t:grenade:0")
+		await get_tree().process_frame
+		grid = ds._grid_view
+		stash = ds._stash_view
+	var grenade_cell: Vector2i = grid.piece("grenade").get("cell", Vector2i(-1, -1))
+	var carried_t := int(GameState.deployed_throwables.get("grenade", 0))
+	var blocker_cell := Vector2i(-1, -1)
+	for raw in stash.placed_keys():
+		var kk := String(raw)
+		if not kk.begins_with("stash:t:grenade:"):
+			blocker_cell = stash.piece(kk).get("cell", Vector2i(-1, -1))
+			break
+	var blocker_store_key := ""
+	for raw in stash.placed_keys():
+		if stash.piece(String(raw)).get("cell", Vector2i(-1, -1)) == blocker_cell and not String(raw).begins_with("stash:t:grenade:"):
+			blocker_store_key = String(raw)
+			break
+	_expect("已携带破片在盘上且仓库有其它占位物用于拒收", grenade_cell.x >= 0 and carried_t > 0 and blocker_cell.x >= 0 and blocker_store_key != "", "%s / %d / %s" % [str(grenade_cell), carried_t, str(blocker_cell)])
+	grid.begin_drag("grenade")
+	var bad_ptr := _drag_pointer(stash, blocker_cell, grid.active_drag_info().get("grab", Vector2.ZERO))
+	var bad_prev: Dictionary = ds._drag_preview_for(stash, true, bad_ptr)
+	_expect("拖向仓库已占格显示红框", bool(bad_prev.get("active", false)) and not bool(bad_prev.get("ok", true)), str(bad_prev))
+	var rejected: bool = grid.finish_drag_at(Vector2i(-1, -1), bad_ptr)
+	_expect("仓库拒收后出战盘物品退回原位且携带数不变", not rejected and grid.piece("grenade").get("cell", Vector2i(-1, -1)) == grenade_cell and int(GameState.deployed_throwables.get("grenade", 0)) == carried_t and stash.piece(blocker_store_key).get("cell", Vector2i(-1, -1)) == blocker_cell, "%s / %s / %d" % [str(rejected), str(grid.piece("grenade")), int(GameState.deployed_throwables.get("grenade", 0))])
+	_expect("拒收后双盘均退出拖拽并给出可读反馈", not grid.is_dragging() and not grid._ghost.visible and not stash.is_dragging() and String(ds._stash_notice).find("放不下") >= 0, String(ds._stash_notice))
 
 	ds.queue_free()
 	await get_tree().process_frame

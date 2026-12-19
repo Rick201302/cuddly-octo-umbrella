@@ -39,7 +39,15 @@ var _model = InventoryModelScript.new()
 var cell_size := CELL_DEFAULT
 ## 拖出本网格松手时的外部落点回调：(key, rot, global_pos) -> bool，true = 外部已接收。
 var external_drop_handler := Callable()
+## 外部目标盘每帧查询的拖入预览：(target_view) -> {active, cell, ok, dims}。
+## 与真正落盘共用源盘抓取偏移；目标盘只负责把框画在卡片上层。
+var external_preview_handler := Callable()
+## 外部拒收时是否保留原位。仓库必须为 true（卡是库存的映射，不是可丢弃的携带件）。
+var cancel_on_external_reject := false
+## 浮框挂点（配装台顶层的全场景 Control）：不在滚动区里，拖到仓库滚动区外也看得见。
+var overlay_host: Control = null
 var _grid: Control = null
+var _preview_layer: Control = null
 var _ghost: ColorRect = null
 var _ghost_label: Label = null
 var _cols := 5
@@ -57,6 +65,7 @@ var _selected_key := ""
 var _hover_key := ""
 var _press_key := ""
 var _press_pos := Vector2.ZERO
+var _drag_grab := Vector2.ZERO
 var _dragging := false
 var _drag_key := ""
 var _drag_rot := 0
@@ -96,6 +105,9 @@ func set_state(rig: String, counts: Dictionary, extras: Array, names: Dictionary
 func rebuild() -> void:
 	_build_nodes()
 	for ch in _grid.get_children():
+		# 预览层是跨 rebuild 常驻的绘制层，不是卡片；必须保留到重新排到最上方。
+		if ch == _preview_layer:
+			continue
 		_grid.remove_child(ch)
 		ch.queue_free()
 	_cards.clear()
@@ -147,17 +159,28 @@ func rebuild() -> void:
 		_selected_key = ""
 	if not _cards.has(_hover_key):
 		_hover_key = ""
+	if _preview_layer != null and is_instance_valid(_preview_layer):
+		_grid.move_child(_preview_layer, _grid.get_child_count() - 1)
+		_preview_layer.position = Vector2.ZERO
+		_preview_layer.size = Vector2(grid_w, grid_h)
+		_preview_layer.queue_redraw()
 	_grid.queue_redraw()
 	_ghost.visible = _dragging
 	_refresh_selected()
 
 ## 开始拖某张卡（鼠标拖动超过阈值时走这里；测试可直接调用后 finish_drag_at）。
 func begin_drag(key: String) -> void:
+	var from_press := _press_key == key
 	if _press_key != "":
 		_press_key = ""
 	var card := card_for(key)
 	if card.is_empty():
 		return
+	var card_node_ref := card_node(key)
+	if from_press and card_node_ref != null:
+		_drag_grab = (_press_pos - card_node_ref.position).clamp(Vector2.ZERO, card_node_ref.size)
+	elif card_node_ref != null:
+		_drag_grab = card_node_ref.size * 0.5
 	_dragging = true
 	_drag_key = key
 	_drag_rot = int(card.get("rot", 0)) % 2
@@ -166,6 +189,8 @@ func begin_drag(key: String) -> void:
 	_selected_key = key
 	_ghost.visible = true
 	_refresh_ghost()
+	if _preview_layer != null and is_instance_valid(_preview_layer):
+		_preview_layer.queue_redraw()
 	_grid.queue_redraw()
 	_refresh_selected()
 
@@ -173,11 +198,16 @@ func rotate_drag() -> void:
 	if not _dragging or _drag_base_w == _drag_base_h:
 		return
 	_drag_rot = 1 - posmod(_drag_rot, 2)
+	var new_size := Vector2(_drag_dims()) * cell_size
+	_drag_grab = _drag_grab.clamp(Vector2.ZERO, new_size - Vector2.ONE)
 	_refresh_ghost()
+	if _preview_layer != null and is_instance_valid(_preview_layer):
+		_preview_layer.queue_redraw()
 	_grid.queue_redraw()
 
 ## 在指定格位放下当前拖拽的卡。格位非法（含 (-1,-1) 出界）视为拖出网格 = 收回不携带。
-func finish_drag_at(cell: Vector2i) -> bool:
+## pointer_override 仅供无窗口回归注入松手位置；缺省始终读取真实鼠标。
+func finish_drag_at(cell: Vector2i, pointer_override: Vector2 = Vector2(-1.0, -1.0)) -> bool:
 	if not _dragging:
 		return false
 	var key := _drag_key
@@ -186,17 +216,35 @@ func finish_drag_at(cell: Vector2i) -> bool:
 	var accepted := false
 	var note := ""
 	if in_grid:
-		if _model.can_place(key, cell, rot, key) and _model.place(key, cell, rot):
+		var moved: Dictionary = _model.move_or_swap(key, cell, rot)
+		if bool(moved.get("ok", false)):
 			accepted = true
+			note = "已与相邻物品交换位置" if bool(moved.get("swapped", false)) else ""
 		else:
 			note = "放不下（越界 / 跨隔断 / 类别不符 / 重叠），已退回原位"
 	else:
 		# 跨网格拖拽：松手在本网格外（仓库 / 出战盘另一方）时先交给宿主判定。
-		if external_drop_handler.is_valid() and bool(external_drop_handler.call(key, rot, get_global_mouse_position())):
-			_last_feedback = ""
-			_end_drag_state()
-			layout_changed.emit()
-			return true
+		if external_drop_handler.is_valid():
+			var pointer: Vector2 = get_global_mouse_position() if pointer_override.x < 0.0 or pointer_override.y < 0.0 else pointer_override
+			var ext_result: Variant = external_drop_handler.call(key, rot, pointer)
+			if typeof(ext_result) == TYPE_DICTIONARY and bool((ext_result as Dictionary).get("cancel", false)):
+				_last_feedback = String((ext_result as Dictionary).get("reason", "目标格放不下，已退回原位"))
+				_end_drag_state()
+				rebuild()
+				feedback.emit(_last_feedback)
+				return false
+			if typeof(ext_result) != TYPE_DICTIONARY and bool(ext_result):
+				_last_feedback = ""
+				_end_drag_state()
+				layout_changed.emit()
+				return true
+			if cancel_on_external_reject:
+				# 外部拒收（落错盘 / 占位不合法）是取消，不是把仓库卡收进不可见的暂存集合。
+				_last_feedback = "该位置不能接收这件物品，已退回原位"
+				_end_drag_state()
+				rebuild()
+				feedback.emit(_last_feedback)
+				return false
 		var card_name := String(card_for(key).get("name", key))
 		if _model.unplace_to_stash(key):
 			accepted = true
@@ -237,8 +285,56 @@ func cell_at_global(global_pos: Vector2) -> Vector2i:
 func is_dragging() -> bool:
 	return _dragging
 
+func drag_key() -> String:
+	return _drag_key
+
+func drag_rot() -> int:
+	return _drag_rot % 2
+
 func drag_dims() -> Vector2i:
 	return _drag_dims()
+
+## 当前鼠标按「抓取偏移」在指定盘上对应的格；跨盘落点和绿/红预览共用此坐标。
+func target_cell_for_global(global_pos: Vector2, grab_override: Vector2 = Vector2(-1.0, -1.0)) -> Vector2i:
+	var rect := _grid_global_rect()
+	if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+		return Vector2i(-1, -1)
+	var scale_x := rect.size.x / (float(_cols) * cell_size)
+	var scale_y := rect.size.y / (float(_rows) * cell_size)
+	if scale_x <= 0.0 or scale_y <= 0.0:
+		return Vector2i(-1, -1)
+	var grab := grab_override if grab_override.x >= 0.0 and grab_override.y >= 0.0 else (_drag_grab if _dragging else Vector2.ZERO)
+	var local := (global_pos - rect.position) / Vector2(scale_x, scale_y) - grab
+	if local.x < 0.0 or local.y < 0.0 or local.x >= float(_cols) * cell_size or local.y >= float(_rows) * cell_size:
+		return Vector2i(-1, -1)
+	return Vector2i(int(local.x / cell_size), int(local.y / cell_size))
+
+## 目标盘把全局指针按源盘抓取偏移换算成落点格；预览与落盘共用。
+func target_cell_for_drag(global_pos: Vector2, grab: Vector2) -> Vector2i:
+	return target_cell_for_global(global_pos, grab)
+
+func refresh_preview() -> void:
+	if _preview_layer != null and is_instance_valid(_preview_layer):
+		_preview_layer.queue_redraw()
+
+## 拖拽中的源盘给外部目标盘只读查询的实时信息。
+func active_drag_info() -> Dictionary:
+	if not _dragging:
+		return {}
+	return {"key": _drag_key, "rot": _drag_rot % 2, "dims": _drag_dims(),
+		"base_w": _drag_base_w, "base_h": _drag_base_h, "grab": _drag_grab, "scale": cell_size}
+
+## 本盘此刻应画的预览框（源盘自己的落点，或别的盘拖进来的外部落点）。
+func preview_state() -> Dictionary:
+	if external_preview_handler.is_valid():
+		var ext: Variant = external_preview_handler.call(self)
+		if typeof(ext) == TYPE_DICTIONARY and bool((ext as Dictionary).get("active", false)):
+			return ext
+	if _dragging:
+		var cell := _cell_at_pointer()
+		if cell.x >= 0 and cell.y >= 0:
+			return {"active": true, "cell": cell, "dims": _drag_dims(), "ok": _can_drop_at(cell), "external": false}
+	return {"active": false}
 
 func placed_keys() -> Array:
 	return _model.placed_keys()
@@ -300,6 +396,7 @@ func _build_nodes() -> void:
 	_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ghost.visible = false
 	add_child(_ghost)
+	_ensure_ghost_overlay()
 	_ghost_label = Label.new()
 	_ghost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ghost_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -307,6 +404,25 @@ func _build_nodes() -> void:
 	_ghost_label.add_theme_font_size_override("font_size", 11)
 	_ghost_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_PRIMARY)
 	_ghost.add_child(_ghost_label)
+	_preview_layer = Control.new()
+	_preview_layer.name = "DragPreviewLayer"
+	_preview_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_layer.draw.connect(_draw_preview)
+	_grid.add_child(_preview_layer)
+
+func _ensure_ghost_overlay() -> void:
+	if _ghost == null or overlay_host == null or not is_instance_valid(overlay_host) or _ghost.get_parent() == overlay_host:
+		return
+	if _ghost.get_parent() != null:
+		_ghost.get_parent().remove_child(_ghost)
+	overlay_host.add_child(_ghost)
+	_ghost.name = "GridDragGhost"
+	_ghost.z_index = 100
+	_ghost.visible = _dragging
+
+func set_overlay_host(host: Control) -> void:
+	overlay_host = host
+	_ensure_ghost_overlay()
 
 func _want_for(key: String) -> Dictionary:
 	if _extra_spec.has(key):
@@ -417,21 +533,27 @@ func _draw_grid() -> void:
 		_grid.draw_string(font, Vector2(0.0, float(_rows) * cell_size + TRAY_TOP + 14.0),
 			"未摆下", HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
 			Color(0.85, 0.45, 0.35, 1.0))
-	if not _dragging:
+
+## 预览在独立子层绘制，排在所有卡片之后，不会被占用格上的卡盖住。
+func _draw_preview() -> void:
+	if _preview_layer == null or not is_instance_valid(_preview_layer):
 		return
-	var cell := _cell_at_pointer()
-	if cell.x < 0 or cell.y < 0:
+	var state := preview_state()
+	if not bool(state.get("active", false)):
 		return
-	var dims := _drag_dims()
+	var cell: Vector2i = state.get("cell", Vector2i(-1, -1))
+	if cell.x < 0 or cell.y < 0 or cell.x >= _cols or cell.y >= _rows:
+		return
+	var dims: Vector2i = state.get("dims", _drag_dims())
 	var preview := Rect2(float(cell.x) * cell_size, float(cell.y) * cell_size,
 		float(dims.x) * cell_size, float(dims.y) * cell_size)
 	var fill := Color(0.85, 0.30, 0.30, 0.22)
 	var edge := Color(0.85, 0.30, 0.30, 0.85)
-	if _can_drop_at(cell):
+	if bool(state.get("ok", false)):
 		fill = Color(0.35, 0.75, 0.45, 0.20)
 		edge = Color(0.35, 0.75, 0.45, 0.85)
-	_grid.draw_rect(preview, fill)
-	_grid.draw_rect(preview.grow(-0.5), edge, false, 1.5)
+	_preview_layer.draw_rect(preview, fill)
+	_preview_layer.draw_rect(preview.grow(-0.5), edge, false, 1.5)
 
 func _fit_text(font: Font, text: String, font_size: int, max_width: float) -> String:
 	if text == "":
@@ -486,7 +608,9 @@ func _input(event: InputEvent) -> void:
 		return
 	if _dragging:
 		if event is InputEventMouseMotion:
-			_ghost.position = get_local_mouse_position() - _ghost.size * 0.5
+			_refresh_ghost()
+			if _preview_layer != null and is_instance_valid(_preview_layer):
+				_preview_layer.queue_redraw()
 			_grid.queue_redraw()
 		elif event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
@@ -526,7 +650,20 @@ func _refresh_ghost() -> void:
 		_ghost_label.position = Vector2.ZERO
 		_ghost_label.size = _ghost.size
 		_ghost_label.text = String(card_for(_drag_key).get("name", ""))
-	_ghost.position = get_local_mouse_position() - _ghost.size * 0.5
+	if overlay_host != null and is_instance_valid(overlay_host) and _ghost.get_parent() == overlay_host:
+		var pointer := get_global_mouse_position()
+		var rect := _grid_global_rect()
+		var cell := target_cell_for_global(pointer)
+		var snapped := false
+		if rect.size.x > 0.0 and rect.size.y > 0.0 and cell.x >= 0 and cell.y >= 0:
+			var sx := rect.size.x / (float(_cols) * cell_size)
+			snapped = true
+			pointer = rect.position + (Vector2(cell) * cell_size - _drag_grab) * sx
+		if not snapped:
+			pointer -= _drag_grab * (rect.size.x / (float(_cols) * cell_size) if rect.size.x > 0.0 else 1.0)
+		_ghost.position = overlay_host.get_global_transform_with_canvas().affine_inverse() * pointer
+	else:
+		_ghost.position = _grid.position + Vector2(_cell_at_pointer()) * cell_size - _drag_grab if _cell_at_pointer().x >= 0 else get_local_mouse_position() - _drag_grab
 
 func _drag_dims() -> Vector2i:
 	if posmod(_drag_rot, 2) == 1:
@@ -536,7 +673,8 @@ func _drag_dims() -> Vector2i:
 func _cell_at_pointer() -> Vector2i:
 	if _grid == null or not _grid.is_inside_tree():
 		return Vector2i(-1, -1)
-	var local := _grid.get_local_mouse_position()
+	var local := get_global_mouse_position() - _grid_global_rect().position
+	local = local - (_drag_grab if _dragging else Vector2.ZERO)
 	if local.x < 0.0 or local.y < 0.0 or local.x >= float(_cols) * cell_size or local.y >= float(_rows) * cell_size:
 		return Vector2i(-1, -1)
 	return Vector2i(int(local.x / cell_size), int(local.y / cell_size))
