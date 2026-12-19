@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://dev/supply_app_check.gd" id="1_supplyapp"]
+
+[node name="SupplyAppCheck" type="Node"]
+script = ExtResource("1_supplyapp")

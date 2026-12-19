@@ -1,6 +1,6 @@
 extends Node
 
-## 军需处「装具」分区自检（mcode）：分区标签 / 装具货格数量与字段 / 二级筛选 / 门禁 / 买断扣款。
+## 军需处「装具」分区自检（mcode）：分区标签 / 装具货格数量与字段 / 二级筛选 / 门禁 / 待购确认与买断扣款。
 ## 运行：godot --headless --path <repo> res://dev/mcode_supply_gear_check.tscn
 
 const SupplyAppScript := preload("res://scripts/ui/terminal/apps/supply_app.gd")
@@ -90,6 +90,28 @@ func _gear_row_visible() -> bool:
 	return row is Control and (row as Control).visible
 
 
+func _find_named(node: Node, target: String) -> Node:
+	if node == null:
+		return null
+	if node.name == target:
+		return node
+	for c in node.get_children():
+		var hit := _find_named(c, target)
+		if hit != null:
+			return hit
+	return null
+
+
+func _find_gear_slot(id: String) -> Control:
+	var grid: Variant = _app.get("_grid")
+	if grid is Node:
+		for c in (grid as Node).get_children():
+			if c is Control and String(c.get_meta("slot_category", "")) == "gear" \
+					and String(c.get_meta("slot_id", "")) == id:
+				return c as Control
+	return null
+
+
 func _run() -> void:
 	_prepare()
 	_host = Control.new()
@@ -162,6 +184,43 @@ func _run() -> void:
 	_app.call("_set_category", "weapon")
 	await get_tree().process_frame
 	_ok(not _gear_row_visible(), "切到武器分区隐藏装具筛选条")
+
+	# ---------- 新采购交互：单击只选中，按钮加入待购不扣款，确认后才扣款 ----------
+	_app.call("_set_category", "gear")
+	await get_tree().process_frame
+	var cart_pick := {}
+	for raw_c in _app.call("_entries", "gear"):
+		var c: Dictionary = raw_c
+		if bool(c.get("can_buy", false)):
+			cart_pick = c
+			break
+	_ok(not cart_pick.is_empty(), "存在可加入待购的装具用于交互断言")
+	if not cart_pick.is_empty():
+		var cid := String(cart_pick.get("id", ""))
+		var cprice := int(cart_pick.get("price", 0))
+		var copies_c := GameState.gear_copies(cid)
+		var credits_c := GameState.credits
+		var cslot := _find_gear_slot(cid)
+		_ok(cslot != null, "找到可购买的装具货格 %s" % cid)
+		if cslot != null:
+			_app.call("_on_slot_focus", cslot)
+			await get_tree().process_frame
+			var detail_name: Variant = _app.get("_detail_name")
+			_ok(GameState.credits == credits_c and GameState.gear_copies(cid) == copies_c, "单击装具货格只选中不扣款不增实物", GameState.credits)
+			_ok(detail_name is Label and (detail_name as Label).text == String(cart_pick.get("name", "")), "右侧详情显示选中的装具名称", (detail_name as Label).text if detail_name is Label else detail_name)
+			var add_btn := _find_named(cslot, "BuyButton") as Button
+			_ok(add_btn != null and not add_btn.disabled and add_btn.text == "加入待购", "装具货格按钮为可点的「加入待购」", add_btn.text if add_btn != null else "")
+			if add_btn != null:
+				add_btn.emit_signal("pressed")
+				await get_tree().process_frame
+				_ok(GameState.credits == credits_c and GameState.gear_copies(cid) == copies_c and int(_app.call("cart_qty", "gear", cid)) == 1, "装具加入待购不扣款不增实物", _app.call("cart_qty", "gear", cid))
+				var confirm_btn := _find_named(_app.get("_tray"), "ConfirmPurchaseButton") as Button
+				_ok(confirm_btn != null and not confirm_btn.disabled and confirm_btn.text.find("确认购买") >= 0, "待购非空时确认购买按钮可用", confirm_btn.text if confirm_btn != null else "")
+				if confirm_btn != null:
+					confirm_btn.emit_signal("pressed")
+					await get_tree().process_frame
+				_ok(GameState.gear_copies(cid) == copies_c + 1 and GameState.credits == credits_c - cprice, "确认购买后装具实物 +1 并扣标价", "copies=%d credits=%d→%d" % [GameState.gear_copies(cid), credits_c, GameState.credits])
+				_ok(int(_app.call("cart_qty", "gear", cid)) == 0, "确认后成功装具条目移出待购")
 
 	# ---------- 门禁：未解锁不能买 ----------
 	_app.call("_set_category", "gear")

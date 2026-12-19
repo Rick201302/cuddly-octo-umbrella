@@ -1,7 +1,7 @@
 extends Node
 
 ## 军需处（RAVEN 终端 supply App）自检：
-## 入口命名、四分区暗区网格渲染、点击/拖拽购买、扣 credits、实物库存与携带上限。
+## 入口命名、暗区网格渲染、单击选中、按钮/拖拽加入待购、确认后扣款、实物库存与携带上限。
 ## 运行：godot --headless --path <repo> res://dev/shop_check.tscn
 
 const SupplyAppScript := preload("res://scripts/ui/terminal/apps/supply_app.gd")
@@ -258,46 +258,65 @@ func _test_supermarket() -> void:
 	await get_tree().process_frame
 	_ok(String(_app.get_meta("app_id", "")) == "supply", "SupplyApp 标记 app_id=supply")
 	var tray: Control = _app.get("_tray")
-	_ok(tray != null and bool(tray.get_meta("supply_drop_target", false)), "结算背包是拖拽落点")
-	var tray_grid: GridContainer = null
-	if tray != null:
-		tray_grid = _find_named(tray, "TrayGrid") as GridContainer
-	_ok(tray_grid != null and tray_grid.columns >= 2, "结算背包内也是网格布局", tray_grid.columns if tray_grid != null else null)
+	_ok(tray != null and bool(tray.get_meta("supply_drop_target", false)), "采购栏是拖拽落点")
+	var cart_list := _find_named(tray, "CartList") as VBoxContainer
+	var confirm_btn := _find_named(tray, "ConfirmPurchaseButton") as Button
+	var detail_name_lbl := _find_named(tray, "DetailNameLabel") as Label
+	_ok(cart_list != null and confirm_btn != null and detail_name_lbl != null, "右栏是真实待购清单与选中详情")
+	_ok(confirm_btn != null and confirm_btn.disabled, "初始待购为空，确认购买按钮禁用")
+	_ok(int(_app.call("cart_total_price")) == 0, "初始待购总价为 0", _app.call("cart_total_price"))
 	var tabs: Dictionary = _app.get("_tabs")
 	_ok(tabs.has("weapon") and tabs.has("item") and tabs.has("throwable") and tabs.has("support") and tabs.has("attachment") and tabs.has("optic") and tabs.has("ammo"), "军需处 7 个分区标签齐全", str(tabs.keys()))
 
-	# ---------- 武器：点击购买实物 ----------
+	# ---------- 武器：单击只选中；按钮加入待购不扣款；确认购买才扣款 ----------
 	_check_grid_style("weapon", "武器")
 	var price_ak := GameState.weapon_price_of("ak74")
 	_ok(price_ak > 0 and GameState.weapon_unlocked("ak74") and not GameState.weapon_owned("ak74"), "ak74 已解锁、未拥有、有标价", price_ak)
 	var slot_ak := _find_slot(_app, "weapon", "ak74")
 	_ok(slot_ak != null, "武器分区有 ak74 货格")
 	if slot_ak != null:
+		var credits_start := GameState.credits
+		_app.call("_on_slot_focus", slot_ak)
+		await get_tree().process_frame
+		var detail_name := _find_named(_app.get("_tray"), "DetailNameLabel") as Label
+		_ok(GameState.credits == credits_start and not GameState.weapon_owned("ak74"), "单击武器货格只选中不扣款", GameState.credits)
+		_ok(detail_name != null and detail_name.text != "" and not detail_name.text.begins_with("未选中"), "右侧详情显示选中的武器名称", detail_name.text if detail_name != null else "")
 		var buy := _buy_button(slot_ak)
-		_ok(buy != null and not buy.disabled and buy.text == "购买", "ak74 货格显示可点的「购买」", buy.text if buy != null else "")
+		_ok(buy != null and not buy.disabled and buy.text == "加入待购", "ak74 货格显示可点的「加入待购」", buy.text if buy != null else "")
 		if buy != null:
 			var before := GameState.credits
 			buy.emit_signal("pressed")
 			await get_tree().process_frame
-			_ok(GameState.weapon_owned("ak74") and GameState.owned_weapons.has("ak74"), "点击购买后 ak74 进入已拥有武器", GameState.owned_weapons)
-			_ok(GameState.credits == before - price_ak, "购买 ak74 扣 credits %d" % price_ak, before - GameState.credits)
+			_ok(int(_app.call("cart_qty", "weapon", "ak74")) == 1, "点货格按钮加入待购 1 件", _app.call("cart_qty", "weapon", "ak74"))
+			_ok(GameState.credits == before and not GameState.weapon_owned("ak74"), "加入待购不扣款不发货", GameState.credits)
+			var confirm_btn2 := _find_named(_app.get("_tray"), "ConfirmPurchaseButton") as Button
+			_ok(confirm_btn2 != null and not confirm_btn2.disabled and confirm_btn2.text.find("确认购买") >= 0, "待购非空时确认购买按钮可用", confirm_btn2.text if confirm_btn2 != null else "")
+			if confirm_btn2 != null:
+				confirm_btn2.emit_signal("pressed")
+				await get_tree().process_frame
+			_ok(GameState.weapon_owned("ak74") and GameState.owned_weapons.has("ak74"), "确认购买后 ak74 进入已拥有武器", GameState.owned_weapons)
+			_ok(GameState.credits == before - price_ak, "确认购买 ak74 扣 credits %d" % price_ak, before - GameState.credits)
 			var lp: Dictionary = _app.get("_last_purchase")
-			_ok(String(lp.get("cat", "")) == "weapon" and int(lp.get("price", -1)) == price_ak and int(lp.get("spent", -1)) == price_ak, "_last_purchase 记录 ak74 购买扣款", lp)
+			var lp_items: Array = lp.get("items", [])
+			var lp_item: Dictionary = lp_items[0] if not lp_items.is_empty() else {}
+			_ok(String(lp.get("mode", "")) == "cart" and int(lp.get("spent", -1)) == price_ak and String(lp_item.get("id", "")) == "ak74" and int(lp_item.get("qty", -1)) == 1, "_last_purchase 记录待购结算扣款", lp)
+			_ok(int(_app.call("cart_qty", "weapon", "ak74")) == 0, "成功后待购清单移除该条目")
 			var slot_after := _find_slot(_app, "weapon", "ak74")
 			_ok(slot_after != null and slot_after != slot_ak and slot_after.is_queued_for_deletion() == false, "购买后货架刷新出新货格")
 			if slot_after != null:
 				var buy_after := _buy_button(slot_after)
 				var st_after := _find_named(slot_after, "StatusLabel") as Label
-				_ok(buy_after != null and not buy_after.disabled and buy_after.text == "再购一把", "已拥有 ak74 按钮变为可添加备用的「再购一把」", buy_after.text if buy_after != null else "")
+				_ok(buy_after != null and not buy_after.disabled and buy_after.text == "加入待购", "已拥有 ak74 仍可加入待购补货", buy_after.text if buy_after != null else "")
 				_ok(st_after != null and st_after.text == "已拥有", "已拥有 ak74 货格状态为「已拥有」", st_after.text if st_after != null else "")
 				if buy_after != null:
 					var c_repeat := GameState.credits
 					var n_before := GameState.weapon_copies("ak74")
 					buy_after.emit_signal("pressed")
+					_app.call("confirm_cart")
 					await get_tree().process_frame
 					_ok(GameState.weapon_copies("ak74") == n_before + 1 and GameState.owned_weapons.count("ak74") == 2 and GameState.credits == c_repeat - price_ak, "再次购买新增一份实物、再扣一份标价", "copies=%d credits=%d→%d" % [GameState.weapon_copies("ak74"), c_repeat, GameState.credits])
 					var slot_repeat := _find_slot(_app, "weapon", "ak74")
-					_ok(slot_repeat != null and _buy_button(slot_repeat) != null and not _buy_button(slot_repeat).disabled and _buy_button(slot_repeat).text == "再购一把", "新增实物后可继续购买，不变成永久免费", _buy_button(slot_repeat).text if slot_repeat != null and _buy_button(slot_repeat) != null else "")
+					_ok(slot_repeat != null and _buy_button(slot_repeat) != null and not _buy_button(slot_repeat).disabled and _buy_button(slot_repeat).text == "加入待购", "新增实物后仍可继续加入待购补购", _buy_button(slot_repeat).text if slot_repeat != null and _buy_button(slot_repeat) != null else "")
 	# 未解锁武器：按钮禁用，强行调用 purchase 不扣款
 	var locked_entry := {}
 	for e in _app.call("_entries", "weapon"):
@@ -314,6 +333,8 @@ func _test_supermarket() -> void:
 		var before_l := GameState.credits
 		var ok_l: bool = _app.purchase("weapon", locked_id)
 		_ok(not ok_l and GameState.credits == before_l and not GameState.weapon_owned(locked_id), "强行买未解锁武器被拒且不扣款", "%s credits=%d" % [locked_id, GameState.credits])
+		var ok_cart_l: bool = _app.call("add_to_cart", "weapon", locked_id, 1)
+		_ok(not ok_cart_l and GameState.credits == before_l and int(_app.call("cart_qty", "weapon", locked_id)) == 0, "未解锁武器不能加入待购也不扣款", _app.get("_last_error"))
 
 	# ---------- 物品：点击购买进背包 ----------
 	_app.call("_set_category", "item")
@@ -326,10 +347,16 @@ func _test_supermarket() -> void:
 	if slot_bandage != null:
 		var buy_b := _buy_button(slot_bandage)
 		var before_b := GameState.credits
+		_app.call("_on_slot_focus", slot_bandage)
+		await get_tree().process_frame
+		_ok(GameState.credits == before_b and GameState.item_count("bandage") == 0, "单击医疗货格只选中不扣款", GameState.item_count("bandage"))
 		buy_b.emit_signal("pressed")
 		await get_tree().process_frame
-		_ok(GameState.item_count("bandage") == 1, "点击购买后 bandage 进入背包（数量 1）", GameState.item_count("bandage"))
-		_ok(GameState.credits == before_b - price_bandage, "购买 bandage 扣 credits %d" % price_bandage, before_b - GameState.credits)
+		_ok(GameState.credits == before_b and GameState.item_count("bandage") == 0 and int(_app.call("cart_qty", "item", "bandage")) == 1, "医疗加入待购不扣款不发货", _app.call("cart_qty", "item", "bandage"))
+		_app.call("confirm_cart")
+		await get_tree().process_frame
+		_ok(GameState.item_count("bandage") == 1, "确认购买后 bandage 进入背包（数量 1）", GameState.item_count("bandage"))
+		_ok(GameState.credits == before_b - price_bandage, "确认购买 bandage 扣 credits %d" % price_bandage, before_b - GameState.credits)
 		var slot_b2 := _find_slot(_app, "item", "bandage")
 		var sub_b2: Label = null
 		if slot_b2 != null:
@@ -356,14 +383,19 @@ func _test_supermarket() -> void:
 	_ok(t_cap == 4, "rig_light 手雷携带上限取自 GameState.max_throwables()=4", t_cap)
 	var slot_g := _find_slot(_app, "throwable", "grenade")
 	var buy_g := _buy_button(slot_g)
-	_ok(buy_g != null and not buy_g.disabled and buy_g.text == "买断", "grenade 货格初始为可点的「买断」", buy_g.text if buy_g != null else "")
+	var entry_g := _slot_entry(_app, "throwable", "grenade")
+	_ok(buy_g != null and not buy_g.disabled and buy_g.text == "加入待购", "grenade 货格初始可加入待购", buy_g.text if buy_g != null else "")
+	_ok(String(entry_g.get("action", "")) == "买断", "grenade 首次购买语义仍为买断", entry_g.get("action", ""))
 	var price_g := GameState.throwable_price_of("grenade")
 	_ok(price_g == 250, "grenade 单价为 250", price_g)
 	if buy_g != null:
 		var before_t := GameState.credits
 		buy_g.emit_signal("pressed")
 		await get_tree().process_frame
-		_ok(GameState.throwable_owned("grenade"), "首购 grenade 走 buy_throwable 买断", GameState.owned_throwables)
+		_ok(GameState.credits == before_t and not GameState.throwable_owned("grenade") and int(_app.call("cart_qty", "throwable", "grenade")) == 1, "手雷加入待购不扣款不占携带位", GameState.deployed_throwables)
+		_app.call("confirm_cart")
+		await get_tree().process_frame
+		_ok(GameState.throwable_owned("grenade"), "确认购买后首购 grenade 走 buy_throwable 买断", GameState.owned_throwables)
 		_ok(int(GameState.deployed_throwables.get("grenade", 0)) == 1, "首购 grenade 附 1 枚并占 1 个携带位", GameState.deployed_throwables)
 		_ok(GameState.credits == before_t - price_g, "首购 grenade 扣 credits %d" % price_g, before_t - GameState.credits)
 		var expected_t := before_t - price_g
@@ -403,21 +435,28 @@ func _test_supermarket() -> void:
 	_ok(price_ir > 0 and GameState.support_unlocked("marker_ir") and not GameState.support_owned("marker_ir"), "marker_ir 已解锁、未拥有、有标价", price_ir)
 	var slot_ir := _find_slot(_app, "support", "marker_ir")
 	var buy_ir := _buy_button(slot_ir)
-	_ok(buy_ir != null and not buy_ir.disabled and buy_ir.text == "买断", "marker_ir 货格显示可点的「买断」", buy_ir.text if buy_ir != null else "")
+	_ok(buy_ir != null and not buy_ir.disabled and buy_ir.text == "加入待购", "marker_ir 货格显示可点的「加入待购」", buy_ir.text if buy_ir != null else "")
 	if slot_ir != null:
 		var payload: Dictionary = slot_ir.call("drag_payload")
 		_ok(String(payload.get("type", "")) == "supply_item" and String(payload.get("cat", "")) == "support" and String(payload.get("id", "")) == "marker_ir", "货格拖拽负载为 supply_item/support/marker_ir", payload)
-		_ok(tray != null and bool(tray.call("_can_drop_data", Vector2.ZERO, payload)), "结算背包接受货格拖拽")
-		_ok(tray != null and not bool(tray.call("_can_drop_data", Vector2.ZERO, {"type": "other"})), "结算背包拒绝非货格拖拽")
+		_ok(tray != null and bool(tray.call("_can_drop_data", Vector2.ZERO, payload)), "采购栏接受货格拖拽")
+		_ok(tray != null and bool(tray.get("_hot")), "拖到采购栏上方时拖放区高亮")
+		_ok(tray != null and not bool(tray.call("_can_drop_data", Vector2.ZERO, {"type": "other"})), "采购栏拒绝非货格拖拽")
 		var before_s := GameState.credits
 		if tray != null:
 			tray.call("_drop_data", Vector2.ZERO, payload)
 		await get_tree().process_frame
-		_ok(GameState.support_owned("marker_ir"), "拖入结算背包后买断 marker_ir", GameState.owned_supports)
-		_ok(GameState.credits == before_s - price_ir, "拖拽买断 marker_ir 扣 credits %d" % price_ir, before_s - GameState.credits)
+		_ok(not bool(tray.get("_hot")), "拖放松手后高亮复位")
+		_ok(GameState.credits == before_s and not GameState.support_owned("marker_ir") and int(_app.call("cart_qty", "support", "marker_ir")) == 1, "拖入右栏只加入待购，不扣款不买断", _app.call("cart_qty", "support", "marker_ir"))
+		_app.call("confirm_cart")
+		await get_tree().process_frame
+		_ok(GameState.support_owned("marker_ir"), "确认购买后买断 marker_ir", GameState.owned_supports)
+		_ok(GameState.credits == before_s - price_ir, "确认购买 marker_ir 扣 credits %d" % price_ir, before_s - GameState.credits)
 		_ok(GameState.support_carry_count("marker_ir") == 1 and GameState.support_carry_total() == 1, "marker_ir 买断后占 1 个支援携带位", GameState.support_carry_by_type)
 		var lp_s: Dictionary = _app.get("_last_purchase")
-		_ok(String(lp_s.get("cat", "")) == "support" and String(lp_s.get("id", "")) == "marker_ir" and int(lp_s.get("spent", -1)) == price_ir, "拖拽购买写入 _last_purchase", lp_s)
+		var lp_s_items: Array = lp_s.get("items", [])
+		var lp_s_item: Dictionary = lp_s_items[0] if not lp_s_items.is_empty() else {}
+		_ok(String(lp_s.get("mode", "")) == "cart" and String(lp_s_item.get("cat", "")) == "support" and String(lp_s_item.get("id", "")) == "marker_ir" and int(lp_s.get("spent", -1)) == price_ir, "待购结算写入 _last_purchase", lp_s)
 		var slot_ir2 := _find_slot(_app, "support", "marker_ir")
 		var e_ir2 := _slot_entry(_app, "support", "marker_ir")
 		var st_ir2: Label = null
