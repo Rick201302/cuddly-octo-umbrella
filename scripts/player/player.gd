@@ -3200,8 +3200,9 @@ func take_hit(amount: float, part: String, ammo_id := "", armor_part := "", from
 
 	if not is_hardcore():
 		# 普通模式跳过疼痛/骨折/随机出血，护甲挡完直接进单一血条结算。
+		# 传原始部位名，让 take_damage 能复用 _is_head_part 识别头与头盔别名。
 		_bleed_roll_done = true
-		take_damage(amount, false, "")
+		take_damage(amount, false, part)
 		_bleed_roll_done = false
 		return
 
@@ -3330,10 +3331,11 @@ func take_damage(amount: float, ignore_invincible := false, zone := "") -> void:
 	if equipment != null:
 		equipment.interrupt_measure("hit")
 	if not is_hardcore():
-		# 普通模式：单一血条，不带部位倍率、失血、休克与倒地。
+		# 普通模式：单一血条，仅头部命中额外 ×0.3（最终 ×1.3），其余部位 ×1.0。
+		var hit_mult := 1.3 if _is_head_part(zone) else 1.0
 		GamepadSupport.pulse("hurt")
 		Sfx.play_hurt(clampf(amount / 60.0, 0.15, 1.0))
-		blood = maxf(0.0, blood - amount * BLOOD_PER_DAMAGE)
+		blood = maxf(0.0, blood - amount * BLOOD_PER_DAMAGE * hit_mult)
 		damage_serial += 1
 		damaged.emit(amount)
 		if blood <= 0.0:

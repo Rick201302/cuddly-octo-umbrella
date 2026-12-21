@@ -56,6 +56,35 @@ func _ready() -> void:
 			parts_ok = false
 	_expect("非硬核不伤七部位", parts_ok and is_equal_approx(player.limb_leg, Player.LIMB_MAX))
 
+	# 非硬核头部倍率：临时换成空配装绕开概率格挡；零向量来向不触发盾牌。
+	var saved_loadout: Loadout = GameState.player_loadout
+	GameState.player_loadout = Loadout.new()
+	var head_loss := 100.0 * 1.3 * Player.BLOOD_PER_DAMAGE
+	var body_loss := 100.0 * Player.BLOOD_PER_DAMAGE
+	player.blood = player.MAX_BLOOD
+	player.take_damage(100.0, false, "head")
+	_expect("非硬核直接头部命中扣 2600 血", is_equal_approx(player.MAX_BLOOD - player.blood, head_loss), player.blood)
+	player.blood = player.MAX_BLOOD
+	player.take_damage(100.0, false, "thorax")
+	_expect("非硬核直接非头部命中扣 2000 血", is_equal_approx(player.MAX_BLOOD - player.blood, body_loss), player.blood)
+	player.blood = player.MAX_BLOOD
+	player.take_damage(100.0, false, "")
+	_expect("非硬核无部位伤害扣 2000 血", is_equal_approx(player.MAX_BLOOD - player.blood, body_loss), player.blood)
+	player.blood = player.MAX_BLOOD
+	player.take_hit(100.0, "leg_l")
+	_expect("非硬核受击非头部扣 2000 血", is_equal_approx(player.MAX_BLOOD - player.blood, body_loss), player.blood)
+	player.blood = player.MAX_BLOOD
+	player.take_hit(100.0, "head")
+	_expect("非硬核受击头部扣 2600 血", is_equal_approx(player.MAX_BLOOD - player.blood, head_loss), player.blood)
+	player.blood = player.MAX_BLOOD
+	player.take_hit(100.0, "face")
+	_expect("非硬核受击面罩别名算头部", is_equal_approx(player.MAX_BLOOD - player.blood, head_loss), player.blood)
+	player.blood = player.MAX_BLOOD
+	player.take_damage(100.0, false, "face")
+	_expect("非硬核直接面罩别名算头部", is_equal_approx(player.MAX_BLOOD - player.blood, head_loss), player.blood)
+	GameState.player_loadout = saved_loadout
+	player.blood = player.MAX_BLOOD
+
 	# 终端：未解锁一律静默；debug 后 hardcore on/off 可反复调回。
 	console._on_submit("hardcore off")
 	_expect("未解锁不能关闭/开启硬核", not console._unlocked and not GameState.hardcore_mode and console._lines.is_empty())
@@ -63,6 +92,11 @@ func _ready() -> void:
 	_expect("debug 静默解锁", console._unlocked and console._lines.is_empty() and GameState.cheat_mode)
 	console._on_submit("hardcore on")
 	_expect("控制台开启硬核恢复七部位", GameState.hardcore_mode and player.is_hardcore())
+	player.blood = player.MAX_BLOOD
+	player._bleed_roll_done = true
+	player.take_damage(10.0, false, "head")
+	player._bleed_roll_done = false
+	_expect("硬核头部仍按部位倍率 2.2", is_equal_approx(player.MAX_BLOOD - player.blood, 10.0 * 2.2 * Player.BLOOD_PER_DAMAGE) and is_equal_approx(float(player.part_hp.get("head", 0.0)), Player.PART_MAX - 10.0 * 2.2), "blood=%s part=%s" % [str(player.blood), str(player.part_hp)])
 	player.blood = player.MAX_BLOOD
 	player.take_damage(50.0, false, "leg_l")
 	_expect("硬核下部位受伤", float(player.part_hp.get("leg_l", 0.0)) < Player.PART_MAX, player.part_hp)
