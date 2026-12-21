@@ -66,6 +66,15 @@ func _glb_soldier_mesh(path: String) -> Mesh:
 	inst.free()
 	return mesh
 
+func _surface_index(mi: MeshInstance3D, prefix: String) -> int:
+	if mi == null or mi.mesh == null:
+		return -1
+	for s in mi.mesh.get_surface_count():
+		var src := mi.mesh.surface_get_material(s)
+		if src != null and String(src.resource_name).begins_with(prefix):
+			return s
+	return -1
+
 func _check_assets() -> void:
 	print("FACET_CHARACTERS: assets")
 	for p in NORMAL_BODIES:
@@ -78,8 +87,11 @@ func _check_assets() -> void:
 		_check(ResourceLoader.exists(p) and load(p) is PackedScene, "暗影兵体存在并可加载 " + p.get_file())
 		var mesh := _glb_soldier_mesh(p)
 		var names := _surface_names(mesh)
-		_check(mesh != null and mesh.get_surface_count() == 6, p.get_file() + " 6 表面（含红缝发光槽）")
-		_check(_has_surface(names, "MatAccent") and _has_surface(names, "MatGoggle"), p.get_file() + " MatAccent + MatGoggle")
+		_check(mesh != null and mesh.get_surface_count() == 11, p.get_file() + " 11 表面（拟真面部 + 红缝/胸核发光槽）")
+		_check(_has_surface(names, "MatAccent") and _has_surface(names, "MatShadowSkin"), p.get_file() + " MatAccent + MatShadowSkin")
+		_check(not _has_surface(names, "MatGoggle"), p.get_file() + " 不再使用旧黑护目镜材质")
+		for face_part in ["MatShadowEye", "MatShadowIris", "MatShadowPupil", "MatShadowBrow", "MatShadowScar"]:
+			_check(_has_surface(names, face_part), p.get_file() + " 含 " + face_part)
 	_check(ResourceLoader.exists(ELITE_BOSS) and load(ELITE_BOSS) is PackedScene, "终局 Boss 专属 GLB 存在并可加载")
 	var eps := load(ELITE_BOSS) as PackedScene
 	if eps != null:
@@ -87,6 +99,9 @@ func _check_assets() -> void:
 		var bm := inst.find_child("BossMesh", true, false) as MeshInstance3D
 		var names := _surface_names(bm.mesh if bm != null else null)
 		_check(_has_surface(names, "MatBossAccent"), "终局 Boss 网格含 MatBossAccent 发光槽")
+		_check(not _has_surface(names, "MatBossMask") or _has_surface(names, "MatBossSkin"), "终局 Boss 用拟真皮肤代替旧面甲槽")
+		for face_part in ["MatBossSkin", "MatBossSocket", "MatBossEye", "MatBossIris", "MatBossScar", "MatBossGum", "MatBossTeeth"]:
+			_check(_has_surface(names, face_part), "终局 Boss 网格含 " + face_part)
 		for arm_name in ["BossUpperArm", "BossForeArm", "BossGloveR", "BossGloveL"]:
 			var node := inst.find_child(arm_name, true, false)
 			_check(node != null and node is MeshInstance3D, "终局 Boss 含手臂/手套网格 " + arm_name)
@@ -183,10 +198,16 @@ func _check_runtime() -> void:
 		var sm2 := holder2.find_child("SoldierMesh", true, false) as MeshInstance3D
 		var names2 := _surface_names(sm2.mesh if sm2 != null else null)
 		_check(sm2 != null and sm2.mesh.resource_path.find(String(d["file"])) >= 0, "%s/%s 使用暗影兵体 %s" % [d["fac"], d["kind"], d["file"]])
-		_check(sm2 != null and sm2.mesh.get_surface_count() == 6 and _has_surface(names2, "MatAccent"), "%s/%s 暗影版 6 表面、含红缝发光槽" % [d["fac"], d["kind"]])
+		_check(sm2 != null and sm2.mesh.get_surface_count() == 11 and _has_surface(names2, "MatAccent"), "%s/%s 暗影版 11 表面、含红缝发光槽" % [d["fac"], d["kind"]])
 		_check(_bone_count(holder2) == 13, "%s/%s 13 骨" % [d["fac"], d["kind"]])
-		var accent_mat := sm2.get_active_material(5) if sm2 != null and sm2.mesh.get_surface_count() == 6 else null
+		_check(_surfaces_overridden(sm2), "%s/%s 运行时材质槽全部覆写" % [d["fac"], d["kind"]])
+		var accent_idx2 := _surface_index(sm2, "MatAccent")
+		var skin_idx2 := _surface_index(sm2, "MatShadowSkin")
+		var accent_mat := sm2.get_active_material(accent_idx2) if accent_idx2 >= 0 else null
 		_check(accent_mat is StandardMaterial3D and (accent_mat as StandardMaterial3D).emission_enabled, "%s/%s 发光槽启用自发光" % [d["fac"], d["kind"]])
+		var skin_ov := sm2.get_surface_override_material(skin_idx2) if skin_idx2 >= 0 else null
+		_check(skin_ov == CharacterMaterials.shadow_skin(true), "%s/%s 皮肤槽覆写为 shadow_skin" % [d["fac"], d["kind"]])
+		_check(skin_ov is StandardMaterial3D and (skin_ov as StandardMaterial3D).albedo_texture != null and (skin_ov as StandardMaterial3D).normal_enabled, "%s/%s 暗影皮肤贴图与毛孔法线生效" % [d["fac"], d["kind"]])
 		holder2.queue_free()
 		await get_tree().process_frame
 	# --- 普通 Boss 不受影响 ---
@@ -217,6 +238,23 @@ func _check_runtime() -> void:
 				accent_idx = s
 		_check(accent_idx >= 0 and bme.get_surface_override_material(accent_idx) == accent, "终局 Boss 发光槽覆写为 boss_accent")
 		_check(accent != null and accent.emission_enabled and accent.emission.r > 0.5 and accent.emission.r > accent.emission.g * 4.0, "boss_accent 为红色自发光材质")
+		var boss_surface_expect := {
+			"MatBossSkin": CharacterMaterials.boss_skin(true),
+			"MatBossSocket": CharacterMaterials.boss_socket(),
+			"MatBossEye": CharacterMaterials.boss_eye(),
+			"MatBossIris": CharacterMaterials.boss_iris(),
+			"MatBossGum": CharacterMaterials.boss_gum(),
+			"MatBossTeeth": CharacterMaterials.boss_teeth(),
+			"MatBossScar": CharacterMaterials.boss_scar(),
+		}
+		for part_prefix in boss_surface_expect.keys():
+			var pidx := _surface_index(bme, String(part_prefix))
+			_check(pidx >= 0 and bme.get_surface_override_material(pidx) == boss_surface_expect[part_prefix], "终局 Boss %s 覆写为运行时拟真材质" % str(part_prefix))
+		var bskin := CharacterMaterials.boss_skin(true) as StandardMaterial3D
+		_check(bskin.albedo_texture != null and bskin.normal_enabled and bskin.normal_texture != null and bskin.uv1_triplanar, "Boss 皮肤贴图/毛孔法线/三平面投影已启用")
+		var beye := CharacterMaterials.boss_eye() as StandardMaterial3D
+		_check(beye.albedo_texture != null, "Boss 眼白血丝贴图已生成")
+		_check((CharacterMaterials.boss_iris() as StandardMaterial3D).emission_enabled, "Boss 虹膜为发光材质")
 	for pn in ["BossRadio", "BossBandolier", "BossAntennaL", "BossAntennaR"]:
 		_check(he.find_child(pn, true, false) == null, "终局 Boss 不叠程序化件 " + pn)
 	_check(_bone_count(he) == 7, "终局 Boss 7 骨")

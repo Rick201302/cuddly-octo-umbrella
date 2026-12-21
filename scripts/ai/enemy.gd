@@ -4128,7 +4128,8 @@ func _build_humanoid(root: Node3D, type_def: Dictionary) -> void:
 	if boss:
 		_build_boss_armor(root, upper, head, use_glb_boss or use_glb_boss_elite, use_glb_boss_elite)
 	# 终局 Boss 的装备全部烘进专属 GLB，不再叠普通兵种小件（背带/滤罐/护目镜柱）。
-	if not use_glb_boss_elite:
+	# 暗影小队的头脸装甲已在 GLB 里（露肤半脸 + 呼吸器），不再叠程序化面罩/滤罐。
+	if not use_glb_boss_elite and not bool(type_def.get("shadow_visual", false)):
 		_build_kind_gear(upper)
 	_build_rig(root, upper, _skinned_arms)
 	if use_glb_body:
@@ -4271,6 +4272,20 @@ func _attach_glb_soldier_mesh(body_color: Color, gear_color: Color,
 			soldier_mesh.set_surface_override_material(s_idx, goggle_mat)
 		elif mname.begins_with("MatMetal"):
 			soldier_mesh.set_surface_override_material(s_idx, metal_mat)
+		elif mname.begins_with("MatShadowSkin"):
+			soldier_mesh.set_surface_override_material(s_idx, CharacterMaterials.shadow_skin(true))
+		elif mname.begins_with("MatShadowEye"):
+			soldier_mesh.set_surface_override_material(s_idx, CharacterMaterials.shadow_eye())
+		elif mname.begins_with("MatShadowIris"):
+			soldier_mesh.set_surface_override_material(s_idx, CharacterMaterials.shadow_iris())
+		elif mname.begins_with("MatShadowPupil"):
+			soldier_mesh.set_surface_override_material(s_idx, CharacterMaterials.shadow_pupil())
+		elif mname.begins_with("MatShadowBrow"):
+			soldier_mesh.set_surface_override_material(s_idx, CharacterMaterials.shadow_brow())
+		elif mname.begins_with("MatShadowScar"):
+			soldier_mesh.set_surface_override_material(s_idx, CharacterMaterials.shadow_scar())
+		elif mname.begins_with("MatAccent"):
+			soldier_mesh.set_surface_override_material(s_idx, CharacterMaterials.shadow_accent())
 	inst.queue_free()
 
 
@@ -4287,6 +4302,13 @@ func _override_boss_surfaces(mi: MeshInstance3D) -> void:
 	var mask_mat := CharacterMaterials.boss_mask()
 	var accent_mat := CharacterMaterials.boss_accent()
 	var glove_mat := CharacterMaterials.glove(true)
+	var skin_mat := CharacterMaterials.boss_skin(true)
+	var socket_mat := CharacterMaterials.boss_socket()
+	var eye_mat := CharacterMaterials.boss_eye()
+	var iris_mat := CharacterMaterials.boss_iris()
+	var scar_mat := CharacterMaterials.boss_scar()
+	var gum_mat := CharacterMaterials.boss_gum()
+	var teeth_mat := CharacterMaterials.boss_teeth()
 	var mesh := mi.mesh
 	for s_idx in mesh.get_surface_count():
 		var src_mat := mesh.surface_get_material(s_idx)
@@ -4305,6 +4327,20 @@ func _override_boss_surfaces(mi: MeshInstance3D) -> void:
 			mi.set_surface_override_material(s_idx, glove_mat)
 		elif mname.begins_with("MatBossAccent") or mname.begins_with("MatAccent"):
 			mi.set_surface_override_material(s_idx, accent_mat)
+		elif mname.begins_with("MatBossSkin"):
+			mi.set_surface_override_material(s_idx, skin_mat)
+		elif mname.begins_with("MatBossSocket"):
+			mi.set_surface_override_material(s_idx, socket_mat)
+		elif mname.begins_with("MatBossEye"):
+			mi.set_surface_override_material(s_idx, eye_mat)
+		elif mname.begins_with("MatBossIris"):
+			mi.set_surface_override_material(s_idx, iris_mat)
+		elif mname.begins_with("MatBossScar"):
+			mi.set_surface_override_material(s_idx, scar_mat)
+		elif mname.begins_with("MatBossGum"):
+			mi.set_surface_override_material(s_idx, gum_mat)
+		elif mname.begins_with("MatBossTeeth"):
+			mi.set_surface_override_material(s_idx, teeth_mat)
 
 
 ## 把 Boss 的蒙皮 GLB 挂到骨架上，并按材质槽位覆写。

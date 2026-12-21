@@ -22,6 +22,7 @@ for _p in (HERE, TOOLS_DIR):
 import gen_soldier_glb as G  # noqa: E402
 import gen_characters as C  # noqa: E402
 import gen_facet_head as F  # noqa: E402
+import gen_facet_face_real as R  # noqa: E402
 
 
 def _flat(obj):
@@ -82,6 +83,14 @@ def build_materials():
         "glove": _mat("MatBossGlove", (0.055, 0.054, 0.052), 0.05, 0.70),
         "accent": _mat("MatBossAccent", (0.45, 0.025, 0.012), 0.0, 0.35,
                         emission=(0.90, 0.035, 0.012), strength=1.35),
+        "skin": R.make_mat("MatBossSkin", (0.46, 0.40, 0.34), 0.0, 0.56),
+        "eye": R.make_mat("MatBossEye", (0.62, 0.57, 0.46), 0.0, 0.22),
+        "iris": R.make_mat("MatBossIris", (0.55, 0.03, 0.012), 0.0, 0.25,
+                           emission=(0.95, 0.055, 0.018), strength=2.2),
+        "teeth": R.make_mat("MatBossTeeth", (0.56, 0.50, 0.34), 0.0, 0.46),
+        "gum": R.make_mat("MatBossGum", (0.24, 0.055, 0.050), 0.0, 0.52),
+        "socket": R.make_mat("MatBossSocket", (0.035, 0.018, 0.016), 0.0, 0.80),
+        "scar": R.make_mat("MatBossScar", (0.44, 0.24, 0.22), 0.0, 0.55),
     }
     return mats
 
@@ -268,79 +277,11 @@ def build_elite_body(m):
         add(_panel_yz("EliteSpineFin_%d" % i, fin, lambda y: -0.022, 0.044, metal))
     add(_box("EliteSpineGlow", (0.0, 0.185, 1.245), (0.026, 0.060, 0.030), accent, (0.0, 0.0, 0.0), 0.0008, 1))
 
-    # ---------- 头颈底 ----------
-    add(_loft("EliteNeck", [
-        {"t": 1.455, "u": 0.086, "v": 0.086, "w": 0.086, "sq": 0.4},
-        {"t": 1.560, "u": 0.078, "v": 0.082, "w": 0.080, "sq": 0.4},
-    ], mask, n=8))
-
-    # ---------- 折面颅盔（高位尖颅） ----------
-    add(_loft("EliteHelmet", [
-        {"t": 1.515, "u": 0.082, "v": 0.104, "w": 0.096, "sq": 0.45},
-        {"t": 1.560, "u": 0.108, "v": 0.136, "w": 0.116, "sq": 0.50},
-        {"t": 1.630, "u": 0.124, "v": 0.152, "w": 0.130, "sq": 0.55},
-        {"t": 1.700, "u": 0.128, "v": 0.154, "w": 0.132, "sq": 0.55},
-        {"t": 1.780, "u": 0.114, "v": 0.132, "w": 0.120, "sq": 0.50},
-        {"t": 1.850, "u": 0.076, "v": 0.088, "w": 0.088, "sq": 0.45},
-        {"t": 1.895, "u": 0.030, "v": 0.034, "w": 0.034, "sq": 0.30},
-    ], plate, n=10))
-
-    # ---------- 骷髅面甲：眉骨、眼窝、六只红光眼、鼻脊、颊甲、獠牙口栅 ----------
-    for sgn in (-1.0, 1.0):
-        s = int(sgn)
-        add(_box("EliteBrow_%d" % s, (sgn * 0.062, -0.150, 1.712),
-                 (0.108, 0.060, 0.040), mask, (0.0, -sgn * 18.0, sgn * 10.0), 0.008, 1))
-        add(_box("EliteEyeSocket_%d" % s, (sgn * 0.060, -0.148, 1.672),
-                 (0.092, 0.040, 0.062), mask, (0.0, -sgn * 14.0, 0.0), 0.010, 1))
-        add(F._beam("EliteEyeSlit_%d" % s,
-                    (sgn * 0.024, -0.176, 1.660), (sgn * 0.096, -0.160, 1.684),
-                    0.016, 0.014, accent))
-        add(_box("EliteEyeSubA_%d" % s, (sgn * 0.088, -0.158, 1.640),
-                 (0.032, 0.018, 0.012), accent, (0.0, -sgn * 22.0, 0.0), 0.0008, 1))
-        add(_box("EliteEyeSubB_%d" % s, (sgn * 0.060, -0.166, 1.624),
-                 (0.028, 0.018, 0.011), accent, (0.0, -sgn * 16.0, 0.0), 0.0008, 1))
-        cheek = [(sgn * 0.046, 1.648), (sgn * 0.120, 1.668), (sgn * 0.128, 1.588),
-                 (sgn * 0.088, 1.520), (sgn * 0.048, 1.556)]
-        add(F._panel_xz("EliteCheekPlate_%d" % s, cheek,
-                        lambda x: -0.172 + abs(x) * 0.34, 0.032, plate))
-        add(_box("EliteTemplePlate_%d" % s, (sgn * 0.126, 0.000, 1.650),
-                 (0.028, 0.130, 0.150), panel, (0.0, 0.0, sgn * 8.0), 0.006, 1))
-        add(_box("EliteTempleGlow_%d" % s, (sgn * 0.141, -0.020, 1.650),
-                 (0.012, 0.036, 0.060), accent, (0.0, 0.0, 0.0), 0.0008, 1))
-        # 巨大的前伸獠牙滤罐/颚角
-        add(F._flat_tube("EliteTusk_%d" % s,
-                         [(sgn * 0.100, -0.060, 1.600), (sgn * 0.152, -0.130, 1.578),
-                          (sgn * 0.170, -0.200, 1.525), (sgn * 0.150, -0.248, 1.452)],
-                         0.040, metal, sides=6, end_radius=0.006))
-        add(_box("EliteTuskCollar_%d" % s, (sgn * 0.108, -0.072, 1.600),
-                 (0.060, 0.060, 0.072), panel, (0.0, sgn * 20.0, sgn * 18.0), 0.006, 1))
-        add(_box("EliteTuskGlow_%d" % s, (sgn * 0.132, -0.112, 1.592),
-                 (0.020, 0.030, 0.020), accent, (0.0, 0.0, 0.0), 0.0008, 1))
-        # 下颌咬合齿
-        add(F._flat_tube("EliteFangOuter_%d" % s,
-                         [(sgn * 0.052, -0.160, 1.575), (sgn * 0.058, -0.178, 1.525),
-                          (sgn * 0.046, -0.170, 1.478)], 0.011, metal, sides=4, end_radius=0.002))
-        add(_box("EliteJawPlate_%d" % s, (sgn * 0.072, -0.120, 1.508),
-                 (0.052, 0.062, 0.070), plate, (0.0, sgn * 6.0, sgn * 22.0), 0.006, 1))
-
-    add(F._beam("EliteForeheadSlit", (0.0, -0.150, 1.730), (0.0, -0.138, 1.805),
-                0.020, 0.016, accent))
-    add(F._beam("EliteNoseRidge", (0.0, -0.160, 1.700), (0.0, -0.186, 1.588),
-                0.034, 0.030, metal))
-    add(F._beam("EliteNoseBridge", (0.0, -0.174, 1.610), (0.0, -0.166, 1.578),
-                0.050, 0.022, plate))
-    add(_box("EliteMawRecess", (0.0, -0.128, 1.535), (0.140, 0.070, 0.092), mask, (0.0, 0.0, 0.0), 0.012, 1))
-    add(_box("EliteMawGrate", (0.0, -0.168, 1.532), (0.102, 0.020, 0.070), plate, (0.0, 0.0, 0.0), 0.004, 1))
-    for i in range(5):
-        x = (i - 2) * 0.026
-        zb = 1.495 + (0.006 if i % 2 == 0 else 0.0)
-        zt = 1.566 - (0.008 if i % 2 else 0.0)
-        add(F._flat_tube("EliteMawTooth_%d" % i,
-                         [(x, -0.170, zb), (x * 1.06, -0.184, (zb + zt) * 0.5),
-                          (x * 1.14, -0.176, zt)], 0.009, metal, sides=4, end_radius=0.002))
-    add(_box("EliteChinBlade", (0.0, -0.150, 1.468), (0.076, 0.062, 0.060), metal, (0.0, 0.0, 0.0), 0.010, 1))
-    add(F._flat_tube("EliteChinSpike", [(0.0, -0.155, 1.462), (0.0, -0.200, 1.420),
-                                        (0.0, -0.232, 1.365)], 0.024, metal, sides=4, end_radius=0.002))
+    # ---------- 拟真头部：枯瘦苍白人皮脸 + 7 只红瞳眼睛 + 露龈尖牙（保留颞甲/獠牙滤罐/下颌甲） ----------
+    if "skin" not in m:
+        m.update(build_materials())
+    for obj in R.build_boss_face(m):
+        add(obj)
 
     # ---------- 尖冠：五片折面刃 + 双后掠角 ----------
     crown_center = [(-0.040, 1.840), (0.040, 1.840), (0.032, 2.020), (0.000, 2.200), (-0.032, 2.020)]

@@ -18,6 +18,7 @@ for _p in (HERE, TOOLS_DIR):
 
 import gen_soldier_glb as G  # noqa: E402
 import gen_facet_head as F  # noqa: E402
+import gen_facet_face_real as R  # noqa: E402
 
 # 输出名 -> (头型, 体型, 是否暗影强化)
 VARIANTS = {
@@ -172,11 +173,8 @@ def build_facet_soldier(head_style, body_style, shadow=False):
         return G.build_soldier(head_style, body_style)
 
     def shadow_head(style, mat_gear, mat_goggle, mat_metal, mat_uniform):
-        parts = base_head(style, mat_gear, mat_goggle, mat_metal, mat_uniform)
-        for obj in _shadow_head_extra(style):
-            obj["ts_rule"] = "head"
-            parts.append(obj)
-        return parts
+        # 暗影小队不再用硬壳面甲：换成高切盔 + 露肤上半脸（眉脊/眼窝/鼻梁/真眼）+ 黑色下半脸呼吸器
+        return R.build_shadow_head(style, mat_gear, mat_goggle, mat_metal, mat_uniform)
 
     def shadow_gear(mat_gear, mat_metal, mat_uniform):
         parts = base_gear(mat_gear, mat_metal, mat_uniform)

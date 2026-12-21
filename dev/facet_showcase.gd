@@ -51,7 +51,8 @@ func _ready() -> void:
 	add_child(shadow_row)
 	for i in range(SHADOWS.size()):
 		var d: Dictionary = SHADOWS[i]
-		_spawn(String(d["kind"]), BODIES_DIR + String(d["glb"]), (float(i) - 1.5) * 0.80, shadow_row, "blackfox")
+		# glb 留空：由 blackfox 的 shadow_visual 走正式 assets/characters/soldier_body_shadow_*.glb。
+		_spawn(String(d["kind"]), "", (float(i) - 1.5) * 0.80, shadow_row, "blackfox")
 	await get_tree().create_timer(0.6).timeout
 	await _shot_cam("shadow_lineup.png", Vector3(0.0, 1.16, 5.35), Vector3(0.0, 1.05, 0.0), 25.0)
 	await _shot_cam("shadow_lineup_angle.png", Vector3(2.4, 1.50, 4.5), Vector3(0.0, 1.02, 0.0), 24.0)
@@ -70,7 +71,7 @@ func _ready() -> void:
 		var g := Node3D.new()
 		g.name = "Solo_" + String(d["tag"])
 		add_child(g)
-		_spawn(String(d["kind"]), BODIES_DIR + String(d["glb"]), 0.0, g, "blackfox")
+		_spawn(String(d["kind"]), "", 0.0, g, "blackfox")
 		await get_tree().create_timer(0.45).timeout
 		var target := _head_target(g)
 		_cam.fov = 9.5
@@ -81,40 +82,32 @@ func _ready() -> void:
 		_cam.look_at(target)
 		await _capture(String(d["tag"]) + "_angle.png")
 		_cam.fov = 15.0
-		_cam.position = Vector3(0.65, 1.80, 3.10)
-		_cam.look_at(Vector3(0.0, 1.42, 0.0))
+		_cam.position = target + Vector3(0.55, 0.16, 3.05)
+		_cam.look_at(target - Vector3(0.0, 0.17, 0.0))
 		await _capture(String(d["tag"]) + "_bust.png")
 		g.queue_free()
 		await get_tree().create_timer(0.2).timeout
 
-	# 4) 生涯第 60 章终局 Boss（原始 GLB 展示，游戏内组装由 enemy.gd 的精英 Boss 路径负责）
+	# 4) 生涯第 60 章终局 Boss：走 enemy.gd 的精英 Boss 组装路径（含 IK 手臂、手套与运行时材质）
 	var boss_root := Node3D.new()
 	boss_root.name = "BossElite"
 	add_child(boss_root)
-	var ps := load(BOSS_GLB) as PackedScene
-	if ps == null:
-		push_error("BOSS_ELITE load failed: " + BOSS_GLB)
-	else:
-		var inst := ps.instantiate()
-		boss_root.add_child(inst)
-		boss_root.rotation.y = PI
-		for hidden_name in ["BossUpperArm", "BossForeArm", "BossGloveR", "BossGloveL"]:
-			var h := inst.find_child(hidden_name, true, false) as Node3D
-			if h != null:
-				h.visible = false
-		await get_tree().create_timer(0.5).timeout
-		await _shot_cam("boss_elite_front.png", Vector3(0.0, 1.22, 5.30), Vector3(0.0, 1.16, 0.0), 26.0)
-		await _shot_cam("boss_elite_angle.png", Vector3(2.30, 1.48, 4.65), Vector3(0.0, 1.16, 0.0), 26.0)
-		await _shot_cam("boss_elite_angle_left.png", Vector3(-2.30, 1.48, 4.65), Vector3(0.0, 1.16, 0.0), 26.0)
-		await _shot_cam("boss_elite_side.png", Vector3(4.85, 1.30, 0.25), Vector3(0.0, 1.18, 0.0), 26.0)
-		await _shot_cam("boss_elite_back.png", Vector3(1.65, 1.52, -4.95), Vector3(0.0, 1.18, 0.0), 27.0)
-		await _shot_cam("boss_elite_head.png", Vector3(0.0, 1.78, 2.25), Vector3(0.0, 1.76, 0.0), 18.0)
-		await _shot_cam("boss_elite_head_angle.png", Vector3(1.05, 1.84, 1.95), Vector3(0.0, 1.74, 0.0), 18.0)
-		# 暗调压光：只留冷色轮廓和红色发光，突出压迫感
-		_set_mood(true)
-		await _shot_cam("boss_elite_dark.png", Vector3(1.35, 1.55, 4.20), Vector3(0.0, 1.28, 0.0), 30.0)
-		_set_mood(false)
-		boss_root.queue_free()
+	_spawn("boss", "", 0.0, boss_root, "shadow_final")
+	await get_tree().create_timer(0.8).timeout
+	var bh := _head_target(boss_root)
+	print("FACET_SHOWCASE: boss head_target=%s" % str(bh))
+	await _shot_cam("boss_elite_front.png", Vector3(0.0, bh.y * 0.66, 7.4), Vector3(0.0, bh.y * 0.58, 0.0), 26.0)
+	await _shot_cam("boss_elite_angle.png", Vector3(2.9, bh.y * 0.70, 6.7), Vector3(0.0, bh.y * 0.58, 0.0), 26.0)
+	await _shot_cam("boss_elite_angle_left.png", Vector3(-2.9, bh.y * 0.70, 6.7), Vector3(0.0, bh.y * 0.58, 0.0), 26.0)
+	await _shot_cam("boss_elite_side.png", Vector3(6.6, bh.y * 0.64, 0.4), Vector3(0.0, bh.y * 0.58, 0.0), 26.0)
+	await _shot_cam("boss_elite_back.png", Vector3(2.2, bh.y * 0.72, -6.9), Vector3(0.0, bh.y * 0.58, 0.0), 27.0)
+	await _shot_cam("boss_elite_head.png", bh + Vector3(0.0, 0.02, 2.65), bh, 14.0)
+	await _shot_cam("boss_elite_head_angle.png", bh + Vector3(1.50, 0.10, 2.35), bh, 14.0)
+	# 暗调压光：冷轮廓光 + 红色发光核心，突出压迫感
+	_set_mood(true)
+	await _shot_cam("boss_elite_dark.png", bh + Vector3(1.55, 0.15, 3.4), bh - Vector3(0.0, 0.30, 0.0), 28.0)
+	_set_mood(false)
+	boss_root.queue_free()
 
 	print("FACET_SHOWCASE: DONE")
 	get_tree().quit(0)
@@ -206,7 +199,8 @@ func _spawn(kind: String, glb: String, x: float, parent: Node3D, faction: String
 	parent.add_child(holder)
 	holder.position = Vector3(x, 0.0, 0.0)
 	holder.rotation.y = PI
-	var type_def: Dictionary = FactionsScript.apply_modifiers(faction, EnemyTypesScript.by_kind(kind)).duplicate(true)
+	var is_elite_boss := faction == "shadow_final" and kind == "boss"
+	var type_def: Dictionary = FactionsScript.apply_modifiers(faction, EnemyTypesScript.by_kind(kind, is_elite_boss)).duplicate(true)
 	if glb != "":
 		type_def["body_glb"] = glb
 	var agent = EnemyAgentScript.new()

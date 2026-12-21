@@ -328,3 +328,247 @@ static func boss_lens() -> StandardMaterial3D:
 static func boss_accent() -> StandardMaterial3D:
 	return _make("boss_accent", Color(0.62, 0.035, 0.018), 0.10, 0.35,
 		null, 0.0, 0.0, 0.0, false, 2.2)
+
+# ============================================================ 拟真皮肤 / 眼牙材质
+## 暗影小队与终局 Boss 的面部材质：运行时生成可平铺的色斑贴图、毛孔法线与血丝眼白，
+## 不依赖 GLB 内嵌贴图（GLB 里的材质会被这里按槽位覆写）。
+
+## 整数哈希 → 0..1（确定性，保证每次进游戏贴图一致）。
+static func _hash01(x: int, y: int, seed: int) -> float:
+	var n := (x * 374761393 + y * 668265263 + seed * 1442695041) & 0x7fffffff
+	n = ((n ^ (n >> 13)) * 1274126177) & 0x7fffffff
+	n = (n ^ (n >> 16)) & 0x7fffffff
+	return float(n) / 2147483647.0
+
+
+## 可平铺的 2D 值噪声，u/v ∈ [0,1)，freq 为整数周期。返回 -1..1。
+static func _vnoise2(u: float, v: float, freq: int, seed: int) -> float:
+	var x := fposmod(u, 1.0) * freq
+	var y := fposmod(v, 1.0) * freq
+	var x0 := floori(x)
+	var y0 := floori(y)
+	var tx := x - x0
+	var ty := y - y0
+	tx = tx * tx * (3.0 - 2.0 * tx)
+	ty = ty * ty * (3.0 - 2.0 * ty)
+	var xa := posmod(x0, freq)
+	var xb := posmod(x0 + 1, freq)
+	var ya := posmod(y0, freq)
+	var yb := posmod(y0 + 1, freq)
+	var a := _hash01(xa, ya, seed)
+	var b := _hash01(xb, ya, seed)
+	var c := _hash01(xa, yb, seed)
+	var d := _hash01(xb, yb, seed)
+	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), ty) * 2.0 - 1.0
+
+
+static func _fbm2(u: float, v: float, freq: int, octaves: int, seed: int, gain: float = 0.5) -> float:
+	var total := 0.0
+	var amp := 1.0
+	var norm := 0.0
+	for i in octaves:
+		total += _vnoise2(u, v, freq << i, seed + i * 17) * amp
+		norm += amp
+		amp *= gain
+	return total / maxf(norm, 0.0001)
+
+
+## 皮肤综合贴图：大块血色/淤色斑驳 + 细毛孔明暗 + 稀疏雀斑。256×256，可无缝平铺。
+static func skin_texture(key: String, base: Color, pale: bool) -> ImageTexture:
+	var ck := "skin_tex_" + key
+	if _tex_cache.has(ck):
+		return _tex_cache[ck] as ImageTexture
+	const SIZE := 256
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGB8)
+	var dark := Color(base.r * 0.74, base.g * 0.72, base.b * 0.70)
+	var light := Color(minf(base.r * 1.11, 1.0), minf(base.g * 1.10, 1.0), minf(base.b * 1.08, 1.0))
+	var warm := Color(base.r * 1.10, base.g * 0.80, base.b * 0.74)
+	var cool := Color(base.r * 0.80, base.g * 0.86, base.b * 0.90)
+	for y in SIZE:
+		var v := float(y) / SIZE
+		for x in SIZE:
+			var u := float(x) / SIZE
+			var n_big := _fbm2(u, v, 3, 3, 4101, 0.55)
+			var n_mid := _fbm2(u, v, 7, 2, 5237, 0.55)
+			var n_pore := _fbm2(u, v, 40, 2, 6619, 0.5)
+			var n_spot := _vnoise2(u, v, 72, 7307)
+			var col := base
+			if n_big >= 0.0:
+				col = col.lerp(light, clampf(n_big * 0.62, 0.0, 0.55))
+			else:
+				col = col.lerp(dark, clampf(-n_big * 0.72, 0.0, 0.55))
+			if pale:
+				col = col.lerp(cool, clampf(n_mid * 0.55 + 0.18, 0.0, 0.55) * 0.86)
+				col = col.lerp(warm, clampf(-n_mid * 0.5, 0.0, 0.4) * 0.28)
+			else:
+				col = col.lerp(warm, clampf(n_mid * 0.55 + 0.16, 0.0, 0.5) * 0.24)
+				col = col.lerp(cool, clampf(-n_mid * 0.45, 0.0, 0.4) * 0.14)
+			# 细毛孔：一明一暗的微对比（压低幅度，避免橘皮脸）
+			if n_pore >= 0.0:
+				col = col.lightened(n_pore * 0.028)
+			else:
+				col = col.darkened(-n_pore * 0.045)
+			# 雀斑 / 老年斑 / 污点：稀疏小点，别盖满整张脸
+			if n_spot > 0.82:
+				col = col.darkened((n_spot - 0.82) * 0.38)
+			elif n_spot < -0.88:
+				col = col.darkened((-n_spot - 0.88) * 0.24)
+			img.set_pixel(x, y, Color(clampf(col.r, 0.0, 1.0), clampf(col.g, 0.0, 1.0), clampf(col.b, 0.0, 1.0)))
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[ck] = tex
+	return tex
+
+
+## 毛孔/细纹法线：128×128 高度场求中心差分。
+static func skin_pore_normal() -> ImageTexture:
+	if _tex_cache.has("skin_pore_n"):
+		return _tex_cache["skin_pore_n"] as ImageTexture
+	const SIZE := 128
+	var height := PackedFloat32Array()
+	height.resize(SIZE * SIZE)
+	for y in SIZE:
+		var v := float(y) / SIZE
+		for x in SIZE:
+			var u := float(x) / SIZE
+			height[y * SIZE + x] = _fbm2(u, v, 24, 2, 8101, 0.55) * 0.62 + _vnoise2(u, v, 56, 9203) * 0.38
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGB8)
+	const STRENGTH := 2.1
+	for y in SIZE:
+		var yu := posmod(y - 1, SIZE)
+		var yd := posmod(y + 1, SIZE)
+		for x in SIZE:
+			var xl := posmod(x - 1, SIZE)
+			var xr := posmod(x + 1, SIZE)
+			var nx := (height[y * SIZE + xl] - height[y * SIZE + xr]) * STRENGTH
+			var ny := (height[yu * SIZE + x] - height[yd * SIZE + x]) * STRENGTH
+			var inv := 1.0 / sqrt(nx * nx + ny * ny + 1.0)
+			img.set_pixel(x, y, Color(nx * inv * 0.5 + 0.5, ny * inv * 0.5 + 0.5, inv * 0.5 + 0.5))
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache["skin_pore_n"] = tex
+	return tex
+
+
+## 眼白贴图：泛黄/泛红基底 + 血丝网。
+static func eye_texture(key: String, sclera: Color, redness: float, vein: Color) -> ImageTexture:
+	var ck := "eye_tex_" + key
+	if _tex_cache.has(ck):
+		return _tex_cache[ck] as ImageTexture
+	const SIZE := 160
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGB8)
+	for y in SIZE:
+		var v := float(y) / SIZE
+		for x in SIZE:
+			var u := float(x) / SIZE
+			var n_base := _fbm2(u, v, 3, 2, 11213, 0.55)
+			var col := sclera.lerp(sclera.darkened(0.17), clampf(n_base * 0.5 + 0.25, 0.0, 1.0))
+			# 脊状噪声的过零点形成细长分叉血丝
+			var r1 := absf(_fbm2(u, v, 4, 2, 12289, 0.55))
+			var r2 := absf(_fbm2(u, v, 7, 2, 13327, 0.55))
+			var v1 := clampf(1.0 - r1 * 22.0, 0.0, 1.0)
+			var v2 := clampf(1.0 - r2 * 30.0, 0.0, 1.0) * 0.55
+			var vein_a := clampf(maxf(v1, v2) * redness, 0.0, 0.85)
+			col = col.lerp(vein, vein_a)
+			img.set_pixel(x, y, Color(clampf(col.r, 0.0, 1.0), clampf(col.g, 0.0, 1.0), clampf(col.b, 0.0, 1.0)))
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[ck] = tex
+	return tex
+
+
+static func _skin_material(key: String, base: Color, pale: bool, vertex_ao: bool,
+		roughness: float = 0.72, pore_scale: float = 11.0) -> StandardMaterial3D:
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1, 1, 1)
+	mat.albedo_texture = skin_texture(key, base, pale)
+	mat.metallic = 0.0
+	mat.metallic_specular = 0.42
+	mat.roughness = roughness
+	mat.roughness_texture = rough_noise()
+	mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	mat.normal_enabled = true
+	mat.normal_texture = skin_pore_normal()
+	mat.normal_scale = 0.32 if pale else 0.20
+	mat.uv1_triplanar = true
+	mat.uv1_triplanar_sharpness = 1.6
+	mat.uv1_scale = Vector3(pore_scale, pore_scale, pore_scale)
+	if vertex_ao:
+		mat.vertex_color_use_as_albedo = true
+	_mat_cache[key] = mat
+	return mat
+
+
+## 暗影小队：风霜感小麦色人皮，真正露出的上半脸。
+static func shadow_skin(vertex_ao: bool = false) -> StandardMaterial3D:
+	return _skin_material("shadow_skin_%s" % str(vertex_ao), Color(0.43, 0.32, 0.25), false, vertex_ao, 0.74, 17.0)
+
+
+static func shadow_eye() -> StandardMaterial3D:
+	if _mat_cache.has("shadow_eye"):
+		return _mat_cache["shadow_eye"]
+	var mat := _make("shadow_eye", Color(1, 1, 1), 0.0, 0.16, null, 0.0, 0.0, 0.0, false, 0.0)
+	mat.albedo_texture = eye_texture("shadow", Color(0.80, 0.76, 0.70), 0.38, Color(0.56, 0.14, 0.11))
+	mat.uv1_triplanar = true
+	mat.uv1_triplanar_sharpness = 1.6
+	mat.uv1_scale = Vector3(38.0, 38.0, 38.0)
+	return mat
+
+
+static func shadow_iris() -> StandardMaterial3D:
+	return _make("shadow_iris", Color(0.27, 0.14, 0.050), 0.0, 0.15, null, 0.0, 0.0, 0.0, false, 0.0)
+
+
+static func shadow_pupil() -> StandardMaterial3D:
+	return _make("shadow_pupil", Color(0.010, 0.008, 0.007), 0.0, 0.12, null, 0.0, 0.0, 0.0, false, 0.0)
+
+
+static func shadow_brow() -> StandardMaterial3D:
+	return _make("shadow_brow", Color(0.040, 0.032, 0.025), 0.0, 0.94, leather_normal(), 0.25, 0.10, 12.0, false, 0.0)
+
+
+static func shadow_scar() -> StandardMaterial3D:
+	return _make("shadow_scar", Color(0.58, 0.35, 0.30), 0.0, 0.50, skin_pore_normal(), 0.35, 0.12, 14.0, false, 0.0)
+
+
+## 暗影小队装备上的暗红微光：胸核红菱形、护目镜缝隙。比 Boss 弱一档。
+static func shadow_accent() -> StandardMaterial3D:
+	return _make("shadow_accent", Color(0.55, 0.028, 0.016), 0.12, 0.35, null, 0.0, 0.0, 0.0, false, 1.55)
+
+
+## 终局 Boss：病态苍灰的人皮，血管淤斑更重、更干。
+static func boss_skin(vertex_ao: bool = false) -> StandardMaterial3D:
+	return _skin_material("boss_skin_%s" % str(vertex_ao), Color(0.55, 0.51, 0.465), true, vertex_ao, 0.80, 15.0)
+
+
+static func boss_eye() -> StandardMaterial3D:
+	if _mat_cache.has("boss_eye"):
+		return _mat_cache["boss_eye"]
+	var mat := _make("boss_eye", Color(1, 1, 1), 0.0, 0.14, null, 0.0, 0.0, 0.0, false, 0.0)
+	mat.albedo_texture = eye_texture("boss", Color(0.66, 0.59, 0.43), 0.72, Color(0.50, 0.075, 0.055))
+	mat.uv1_triplanar = true
+	mat.uv1_triplanar_sharpness = 1.6
+	mat.uv1_scale = Vector3(42.0, 42.0, 42.0)
+	return mat
+
+
+static func boss_iris() -> StandardMaterial3D:
+	return _make("boss_iris", Color(0.92, 0.065, 0.020), 0.0, 0.20, null, 0.0, 0.0, 0.0, false, 2.4)
+
+
+static func boss_teeth() -> StandardMaterial3D:
+	return _make("boss_teeth", Color(0.64, 0.56, 0.37), 0.0, 0.40, leather_normal(), 0.28, 0.18, 10.0, true, 0.0)
+
+
+static func boss_gum() -> StandardMaterial3D:
+	return _make("boss_gum", Color(0.30, 0.045, 0.040), 0.0, 0.34, leather_normal(), 0.26, 0.12, 9.0, true, 0.0)
+
+
+static func boss_socket() -> StandardMaterial3D:
+	return _make("boss_socket", Color(0.030, 0.014, 0.012), 0.0, 0.74, leather_normal(), 0.30, 0.10, 7.0, false, 0.0)
+
+
+static func boss_scar() -> StandardMaterial3D:
+	return _make("boss_scar", Color(0.52, 0.32, 0.28), 0.0, 0.48, skin_pore_normal(), 0.42, 0.14, 9.0, true, 0.0)
