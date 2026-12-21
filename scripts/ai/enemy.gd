@@ -4301,7 +4301,7 @@ func _override_boss_surfaces(mi: MeshInstance3D) -> void:
 	var metal_mat := CharacterMaterials.metal()
 	var mask_mat := CharacterMaterials.boss_mask()
 	var accent_mat := CharacterMaterials.boss_accent()
-	var glove_mat := CharacterMaterials.glove(true)
+	var glove_mat := CharacterMaterials.glove(0.0, true)
 	var skin_mat := CharacterMaterials.boss_skin(true)
 	var socket_mat := CharacterMaterials.boss_socket()
 	var eye_mat := CharacterMaterials.boss_eye()

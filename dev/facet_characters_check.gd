@@ -1,6 +1,6 @@
 extends Node
 ## 折面全兵种 / 暗影小队 / 生涯终局 Boss（第 60 章）的视觉契约检查。
-## 覆盖：兵种→兵体映射、暗影视觉替换、终局 Boss 专属 GLB 与发光材质、程序化部件不叠件、手臂/手套实例。
+## 覆盖：兵种→兵体映射、暗影视觉替换、终局 Boss 专属 GLB（写实防毒面具 + 战术头盔 + 纯盔甲，无发光/旧脸部槽）、程序化部件不叠件、手臂/手套实例。
 
 const EnemyAgentScript := preload("res://scripts/ai/enemy.gd")
 const EnemyTypesScript := preload("res://scripts/ai/enemy_types.gd")
@@ -75,6 +75,47 @@ func _surface_index(mi: MeshInstance3D, prefix: String) -> int:
 			return s
 	return -1
 
+func _mesh_triangles(mesh: Mesh) -> int:
+	if mesh == null:
+		return 0
+	var total := 0
+	for s in mesh.get_surface_count():
+		var arrays := mesh.surface_get_arrays(s)
+		var idx = arrays[Mesh.ARRAY_INDEX]
+		if idx != null and idx.size() >= 3:
+			total += int(idx.size() / 3)
+		else:
+			var verts = arrays[Mesh.ARRAY_VERTEX]
+			if verts != null:
+				total += int(verts.size() / 3)
+	return total
+
+## 头部脸部窗口（本地坐标：y 1.60..1.78，|x| <= 0.085，|z| >= 0.02 的前后脸区域）内的顶点按材质归类。
+## mask_like = 面罩橡胶 / 镜片金属压圈与螺钉 / 滤罐金属盖；cloth = 内层头套布料；plate = 盔壳与护甲板。
+func _face_region_coverage(mesh: Mesh) -> Dictionary:
+	var out := {"mask_like": 0, "cloth": 0, "plate": 0, "other": 0}
+	if mesh == null:
+		return out
+	for s in mesh.get_surface_count():
+		var src := mesh.surface_get_material(s)
+		var nm := String(src.resource_name) if src != null else ""
+		var arrays := mesh.surface_get_arrays(s)
+		var verts = arrays[Mesh.ARRAY_VERTEX]
+		if verts == null:
+			continue
+		for v in verts:
+			var p: Vector3 = v
+			if abs(p.x) <= 0.085 and p.y >= 1.60 and p.y <= 1.78 and abs(p.z) >= 0.02:
+				if nm.begins_with("MatBossMask") or nm.begins_with("MatBossMetal"):
+					out["mask_like"] += 1
+				elif nm.begins_with("MatBossCloth"):
+					out["cloth"] += 1
+				elif nm.begins_with("MatBossPlate") or nm.begins_with("MatBossPanel"):
+					out["plate"] += 1
+				else:
+					out["other"] += 1
+	return out
+
 func _check_assets() -> void:
 	print("FACET_CHARACTERS: assets")
 	for p in NORMAL_BODIES:
@@ -96,13 +137,38 @@ func _check_assets() -> void:
 		var inst := eps.instantiate()
 		var bm := inst.find_child("BossMesh", true, false) as MeshInstance3D
 		var names := _surface_names(bm.mesh if bm != null else null)
-		_check(_has_surface(names, "MatBossAccent"), "终局 Boss 网格含 MatBossAccent 发光槽")
-		_check(not _has_surface(names, "MatBossMask") or _has_surface(names, "MatBossSkin"), "终局 Boss 用拟真皮肤代替旧面甲槽")
-		for face_part in ["MatBossSkin", "MatBossSocket", "MatBossEye", "MatBossIris", "MatBossScar", "MatBossGum", "MatBossTeeth"]:
-			_check(_has_surface(names, face_part), "终局 Boss 网格含 " + face_part)
+		_check(bm != null and bm.mesh != null, "终局 Boss 含 BossMesh 蒙皮网格")
+		_check(_has_surface(names, "MatBossMask"), "终局 Boss 含真实防毒面具槽 MatBossMask")
+		_check(_has_surface(names, "MatBossPlate") and _has_surface(names, "MatBossMetal") and _has_surface(names, "MatBossPanel") and _has_surface(names, "MatBossCloth"), "终局 Boss 盔甲/内衬槽齐全（Plate/Metal/Panel/Cloth）")
+		_check(not _has_surface(names, "MatBossAccent"), "终局 Boss 不再含 MatBossAccent 发光槽")
+		_check(not _has_surface(names, "MatBossSkin") and not _has_surface(names, "MatBossSocket") and not _has_surface(names, "MatBossEye") and not _has_surface(names, "MatBossIris") and not _has_surface(names, "MatBossScar") and not _has_surface(names, "MatBossGum") and not _has_surface(names, "MatBossTeeth") and not _has_surface(names, "MatAccent"), "终局 Boss 无皮肤/眼/牙/疤/发光等旧脸部槽")
+		var allowed := ["MatBossCloth", "MatBossPanel", "MatBossPlate", "MatBossMetal", "MatBossMask", "MatBossGlove"]
+		var all_allowed := names.size() > 0
+		for n in names:
+			var ok_n := false
+			for ap in allowed:
+				if String(n).begins_with(ap):
+					ok_n = true
+			if not ok_n:
+				all_allowed = false
+		_check(all_allowed, "终局 Boss 所有表面只使用运行时已覆写的 6 个槽位（Cloth/Panel/Plate/Metal/Mask/Glove，均无自发光覆写）")
+		var face_cov := _face_region_coverage(bm.mesh if bm != null else null)
+		_check(int(face_cov["mask_like"]) >= 60, "防毒面具/镜片/滤罐顶点覆盖脸部区域（窗口内面罩类顶点 %d）" % int(face_cov["mask_like"]))
+		_check(int(face_cov["cloth"]) == 0, "脸部窗口内无内层布料顶点（%d）" % int(face_cov["cloth"]))
+		var tris_total := _mesh_triangles(bm.mesh if bm != null else null)
 		for arm_name in ["BossUpperArm", "BossForeArm", "BossGloveR", "BossGloveL"]:
 			var node := inst.find_child(arm_name, true, false)
 			_check(node != null and node is MeshInstance3D, "终局 Boss 含手臂/手套网格 " + arm_name)
+			if node != null and node is MeshInstance3D:
+				var amesh: Mesh = (node as MeshInstance3D).mesh
+				tris_total += _mesh_triangles(amesh)
+				var anames := _surface_names(amesh)
+				_check(not _has_surface(anames, "MatBossAccent") and not _has_surface(anames, "MatBossSkin"), arm_name + " 无发光/皮肤槽")
+		_check(tris_total > 15000 and tris_total <= 40000, "终局 Boss 总三角面预算合理（%d 面）" % tris_total)
+		if bm != null and bm.mesh != null:
+			var ea := bm.mesh.get_aabb()
+			_check(ea.size.x > 0.55 and ea.size.x < 0.95, "终局 Boss 肩宽合规（%.2f m）" % ea.size.x)
+			_check(ea.size.y > 1.85 and ea.size.y < 2.05, "终局 Boss 身高保持高大（%.2f m）" % ea.size.y)
 		inst.free()
 
 func _check_mapping() -> void:
@@ -216,54 +282,51 @@ func _check_runtime() -> void:
 	_check(_bone_count(hn) == 7, "普通 Boss 7 骨")
 	hn.queue_free()
 	await get_tree().process_frame
-	# --- 生涯第 60 章终局 Boss ---
+	# --- 生涯第 60 章终局 Boss：写实防毒面具 + 战术头盔 + 纯盔甲，无发光/旧脸部材质 ---
 	var re := _build_holder("boss", "shadow_final", true)
 	var he: Node3D = re["holder"]
-	var accent := CharacterMaterials.boss_accent() as StandardMaterial3D
 	var bme := he.find_child("BossMesh", true, false) as MeshInstance3D
 	var enames := _surface_names(bme.mesh if bme != null else null)
 	_check(bool((re["def"] as Dictionary).get("elite_boss", false)), "shadow_final 的 Boss 标记 elite_boss")
 	_check(bme != null and bme.mesh.resource_path.find("boss_body_elite.glb") >= 0, "终局 Boss 使用 boss_body_elite.glb")
-	_check(_has_surface(enames, "MatBossAccent"), "终局 Boss 含 MatBossAccent 表面")
+	_check(_has_surface(enames, "MatBossMask") and not _has_surface(enames, "MatBossAccent"), "终局 Boss 使用 MatBossMask 全遮脸面罩，且不再使用 MatBossAccent")
 	_check(bme != null and bme.mesh.resource_path.find("boss_body.glb") == -1, "终局 Boss 未退回普通 Boss 网格")
 	if bme != null and bme.mesh != null:
 		var elite_aabb := bme.mesh.get_aabb()
-		_check(elite_aabb.size.x < 0.95, "终局 Boss 已移除翼状肩刺（主体宽 %.2f m）" % elite_aabb.size.x)
-	if bme != null:
-		var accent_idx := -1
-		for s in bme.mesh.get_surface_count():
-			var src := bme.mesh.surface_get_material(s)
-			if src != null and String(src.resource_name).begins_with("MatBossAccent"):
-				accent_idx = s
-		_check(accent_idx >= 0 and bme.get_surface_override_material(accent_idx) == accent, "终局 Boss 发光槽覆写为 boss_accent")
-		_check(accent != null and accent.emission_enabled and accent.emission.r > 0.5 and accent.emission.r > accent.emission.g * 4.0, "boss_accent 为红色自发光材质")
-		var boss_surface_expect := {
-			"MatBossSkin": CharacterMaterials.boss_skin(true),
-			"MatBossSocket": CharacterMaterials.boss_socket(),
-			"MatBossEye": CharacterMaterials.boss_eye(),
-			"MatBossIris": CharacterMaterials.boss_iris(),
-			"MatBossGum": CharacterMaterials.boss_gum(),
-			"MatBossTeeth": CharacterMaterials.boss_teeth(),
-			"MatBossScar": CharacterMaterials.boss_scar(),
+		_check(elite_aabb.size.x < 0.95, "终局 Boss 无翼状肩刺/宽大装饰（主体宽 %.2f m）" % elite_aabb.size.x)
+		_check(elite_aabb.size.y > 1.85 and elite_aabb.size.y < 2.05, "终局 Boss 保持高大厚重（%.2f m）" % elite_aabb.size.y)
+		var expect_slots := {
+			"MatBossCloth": CharacterMaterials.boss_cloth(true),
+			"MatBossPanel": CharacterMaterials.boss_panel(),
+			"MatBossPlate": CharacterMaterials.boss_plate(),
+			"MatBossMetal": CharacterMaterials.metal(),
+			"MatBossMask": CharacterMaterials.boss_mask(),
+			"MatBossGlove": CharacterMaterials.glove(0.0, true),
 		}
-		for part_prefix in boss_surface_expect.keys():
+		for part_prefix in expect_slots.keys():
 			var pidx := _surface_index(bme, String(part_prefix))
-			_check(pidx >= 0 and bme.get_surface_override_material(pidx) == boss_surface_expect[part_prefix], "终局 Boss %s 覆写为运行时拟真材质" % str(part_prefix))
-		var bskin := CharacterMaterials.boss_skin(true) as StandardMaterial3D
-		_check(bskin.albedo_texture != null and bskin.normal_enabled and bskin.normal_texture != null and bskin.uv1_triplanar, "Boss 皮肤贴图/毛孔法线/三平面投影已启用")
-		var beye := CharacterMaterials.boss_eye() as StandardMaterial3D
-		_check(beye.albedo_texture != null, "Boss 眼白血丝贴图已生成")
-		_check((CharacterMaterials.boss_iris() as StandardMaterial3D).emission_enabled, "Boss 虹膜为发光材质")
+			if pidx >= 0:
+				_check(bme.get_surface_override_material(pidx) == expect_slots[part_prefix], "终局 Boss %s 覆写为运行时材质" % str(part_prefix))
+		for dead_prefix in ["MatBossAccent", "MatBossSkin", "MatBossSocket", "MatBossEye", "MatBossIris", "MatBossScar", "MatBossGum", "MatBossTeeth"]:
+			_check(_surface_index(bme, String(dead_prefix)) < 0, "终局 Boss 已移除旧槽 " + str(dead_prefix))
+		var emissive_surfs := 0
+		for s in bme.mesh.get_surface_count():
+			var am := bme.get_active_material(s) as StandardMaterial3D
+			if am != null and am.emission_enabled:
+				emissive_surfs += 1
+		_check(emissive_surfs == 0, "终局 Boss 身体网格无任何自发光表面")
+		var cov := _face_region_coverage(bme.mesh)
+		_check(int(cov["mask_like"]) >= 60, "运行时网格：防毒面具/镜片/滤罐覆盖脸部区域（%d 顶点）" % int(cov["mask_like"]))
 	for pn in ["BossRadio", "BossBandolier", "BossAntennaL", "BossAntennaR"]:
 		_check(he.find_child(pn, true, false) == null, "终局 Boss 不叠程序化件 " + pn)
 	_check(_bone_count(he) == 7, "终局 Boss 7 骨")
-	# 手臂 / 手套使用专属网格并保留发光表面
+	# 手臂 / 手套使用专属网格：逐表面覆写、无发光、无皮肤槽
 	var arm_cache: Dictionary = EnemyAgentScript._boss_elite_arm_meshes
 	var glove_cache: Dictionary = EnemyAgentScript._boss_elite_glove_meshes
 	_check(arm_cache.has("BossUpperArm") and arm_cache.has("BossForeArm"), "终局手臂网格已收集")
 	_check(glove_cache.has("BossGloveR") and glove_cache.has("BossGloveL"), "终局手套网格已收集")
 	var counts := {"upper": 0, "fore": 0, "gloveR": 0, "gloveL": 0}
-	var accent_arms := 0
+	var emissive_arms := 0
 	for n in he.find_children("*", "MeshInstance3D", true, false):
 		var mi := n as MeshInstance3D
 		if mi == bme or mi.mesh == null:
@@ -280,16 +343,18 @@ func _check_runtime() -> void:
 			continue
 		_check(mi.material_override == null, "终局 Boss 手臂/手套不使用单材质覆盖")
 		_check(_surfaces_overridden(mi), "终局 Boss 手臂/手套逐表面覆写材质")
-		var has_accent := false
+		var dead_slot := false
 		for s in mi.mesh.get_surface_count():
 			var src2 := mi.mesh.surface_get_material(s)
-			if src2 != null and String(src2.resource_name).begins_with("MatBossAccent"):
-				has_accent = true
-				_check(mi.get_surface_override_material(s) == accent, "终局 Boss 手臂/手套发光槽覆写为 boss_accent")
-		if has_accent:
-			accent_arms += 1
+			var nm2 := String(src2.resource_name) if src2 != null else ""
+			if nm2.begins_with("MatBossAccent") or nm2.begins_with("MatBossSkin") or nm2.begins_with("MatBossEye") or nm2.begins_with("MatBossIris"):
+				dead_slot = true
+			var am2 := mi.get_active_material(s) as StandardMaterial3D
+			if am2 != null and am2.emission_enabled:
+				emissive_arms += 1
+		_check(not dead_slot, "终局 Boss 手臂/手套无发光/皮肤槽")
 	_check(counts["upper"] == 2 and counts["fore"] == 2, "终局 Boss 四段手臂实例齐全（上臂2+前臂2）")
 	_check(counts["gloveR"] == 1 and counts["gloveL"] == 1, "终局 Boss 左右手套实例齐全")
-	_check(accent_arms == 0, "终局 Boss 手臂/手套已无发光腕缝（写实装备）")
+	_check(emissive_arms == 0, "终局 Boss 手臂/手套无任何自发光表面")
 	he.queue_free()
 	await get_tree().process_frame
