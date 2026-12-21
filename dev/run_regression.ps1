@@ -66,8 +66,9 @@ $Manifest = [ordered]@{
     'debug_console_check' = @{ Scene = 'dev/debug_console_check.tscn'; Timeout = 180 }
     'dehardcore_check'    = @{ Scene = 'dev/dehardcore_check.tscn';    Timeout = 180 }
     'slide_check'         = @{ Scene = 'dev/slide_check.tscn';         Timeout = 180 }
+    'audio_license_check' = @{ Scene = 'dev/audio_license_check.tscn'; Timeout = 180 }
 }
-$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'ai_command_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'loadout_check', 'career_tree_check', 'medical_menu_check', 'weapon_grid_check', 'shop_check', 'deploy_grid_check', 'aa12_check', 'training_check', 'tree_graph_check', 'upgrade_tree_check', 'tarkov_loadout_check', 'loadout_menu_check', 'insurance_gear_check', 'mcode_supply_gear_check', 'supply_app_check', 'gear_conservation_check', 'weapon_bench_check', 'product_fixes_check', 'hitfx_material_check', 'facet_characters_check', 'debug_console_check', 'dehardcore_check', 'slide_check', 'career_check', 'career_live')
+$DefaultSuites = @('lint', 'dlc_check', 'ai_behavior_check', 'ai_tactics_check', 'ai_command_check', 'building_kit_check', 'facade_layout_check', 'music_check', 'character_rig_check', 'loadout_check', 'career_tree_check', 'medical_menu_check', 'weapon_grid_check', 'shop_check', 'deploy_grid_check', 'aa12_check', 'training_check', 'tree_graph_check', 'upgrade_tree_check', 'tarkov_loadout_check', 'loadout_menu_check', 'insurance_gear_check', 'mcode_supply_gear_check', 'supply_app_check', 'gear_conservation_check', 'weapon_bench_check', 'product_fixes_check', 'hitfx_material_check', 'facet_characters_check', 'debug_console_check', 'dehardcore_check', 'slide_check', 'audio_license_check', 'career_check', 'career_live')
 
 if ($List) {
     Write-Host ("Default suites: " + ($DefaultSuites -join ','))

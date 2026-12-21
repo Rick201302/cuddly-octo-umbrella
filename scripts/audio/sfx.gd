@@ -87,9 +87,12 @@ const GUN_SAMPLE_POOLS := {
 	"ak74m": ["ak74m"], "ak12": ["ak12"], "qbz95": ["qbz95"], "qjb95": ["qjb95"], "qbz191": ["qbz191"],
 	"qbz192": ["qbz192"], "qbu191": ["qbu191"], "vector": ["vector"], "ump45": ["ump45"],
 }
-## 不再有共享别名：旧 id（m4a1/scar/g36/m14/mp5/m870/m9/g17）只保留给旧存档或回退逻辑，
-## weapon_defs.gd 里已没有任何一把枪使用它们。
-const GUN_SFX_ALIAS := {}
+## 旧 id（老存档或回退逻辑）映射到现有的 CC0 枪声记录；weapon_defs.gd 不再使用这些 id。
+## 旧 Tabasco（CC-BY 3.0）与通用实录音频已移除，避免商业发布时缺少署名或来源不明。
+const GUN_SFX_ALIAS := {
+	"m4a1": "ar15", "scar": "scar_l", "g36": "g36c", "m14": "dmr",
+	"m870": "m4s90", "m9": "pistol", "g17": "glock17", "mp5": "smg",
+}
 
 ## 已载入真实样本的 sfx id：这些 id 直接使用素材原始音高，不再乘合成音的补偿系数。
 var _gun_sample_ids: Dictionary = {}
@@ -103,8 +106,9 @@ var _idx2d := 0
 
 # ---- 脚步材质分层（新增接口，不改 play/play_at 的旧签名）----
 # cloth：布鞋/草地/地毯；boot：混凝土/沥青/木地板/碎石；metal：钢板/格栅。
-# 素材在 audio/raw/steps/footsteps/，每组 4 条轮播；缺失的材质回退到 _real["step"]。
-const STEP_MATERIAL_DIR := "res://audio/raw/steps/footsteps/"
+# 素材在 audio/footsteps/（OpenGameArt LPC，HaelDB，CC0 / OGA-BY 3.0），每组 4 条轮播；
+# 缺失的材质回退到 _real["step"]。
+const STEP_MATERIAL_DIR := "res://audio/footsteps/"
 const STEP_MATERIAL_FILES: Dictionary = {
 	"cloth": ["step_cloth1.ogg", "step_cloth2.ogg", "step_cloth3.ogg", "step_cloth4.ogg"],
 	"boot": ["step_lth1.ogg", "step_lth2.ogg", "step_lth33.ogg", "step_lth4.ogg"],
@@ -598,7 +602,7 @@ func _pick(name: String) -> AudioStream:
 
 
 ## 载入 assets/audio/guns/ 下的真实单发音。文件缺失就跳过，对应 id 保留
-## _load_real() 里的通用录音、再缺就退回 _build_synth() 的合成音。
+## _build_synth() 的合成音作为最终回退。
 func _load_gun_samples() -> void:
 	for gun: String in GUN_SAMPLE_POOLS:
 		var names: Variant = GUN_SAMPLE_POOLS[gun]
@@ -617,6 +621,25 @@ func _load_gun_samples() -> void:
 			continue
 		_real[id] = _real[gun]
 		_gun_sample_ids[id] = true
+	# 通用回退枪声和敌方枪声都从已加载的 CC0 FFSL 枪声里取，不再读旧的未授权通用 wav。
+	var fallback_buckets := {
+		"rifle": ["ar15", "hk416", "scar_l"],
+		"smg": ["smg", "mp7", "ump45"],
+		"pistol": ["pistol", "glock17", "p320"],
+		"sniper": ["m24", "svd", "m40a5"],
+		"shotgun": ["m4s90", "aa12", "spas12"],
+		"enemy_shot": ["akm", "ak74", "scar_l", "ar15"],
+	}
+	for bucket: String in fallback_buckets:
+		# smg / pistol 本身就是正式枪 id（MP5A3 / M9），保留它们的单元素真实枪声，不能被回退桶覆盖。
+		if GUN_SAMPLE_POOLS.has(bucket):
+			continue
+		var pool: Array = []
+		for gun_id: String in fallback_buckets[bucket]:
+			if _real.has(gun_id):
+				pool.append_array(_real[gun_id])
+		if not pool.is_empty():
+			_real[bucket] = pool
 
 
 ## 真实样本已经是实录音高，直接用 1.0；只有合成音才用查表补偿口径差异。
@@ -646,83 +669,36 @@ func _shot_db_jitter(name: String) -> float:
 
 
 func _load_real() -> void:
-	var mapping := {
-		"rifle": _paths("rifle", 4),
-		"smg": _paths("rifle", 4),
-		"pistol": _paths("pistol", 4),
-		"sniper": _paths("sniper", 4),
-		"shotgun": _paths("shotgun", 1),
-		"enemy_shot": _paths("rifle", 4),
-	}
-	for key in mapping:
-		var arr: Array = []
-		for path in mapping[key]:
-			if ResourceLoader.exists(path):
-				var stream = load(path)
-				if stream != null:
-					arr.append(stream)
-		if not arr.is_empty():
-			_real[key] = arr
-
-	# ---- 16 把枪改用真实现场录音 ----
-	# bolt/sks/cz52 是从 Tabasco 的实弹射击录音（Mosin Nagant / SKS / CZ-52）里逐发截出的单发音，
-	# 每段 0.58 秒、保留原始混响尾音；shotgun_real_1 是同一套素材里的霰弹枪单发。
-	# 素材来源：OpenGameArt "Gunshot Sounds"（作者 Tabasco，页面标注 CC0；
-	# 压缩包内 creativecommons.txt 标注 CC-BY 3.0 / Vincent Sevedge，按更严格的一条署名）。
-	# 每类 3 个变体轮播，避免全自动射击时听出同一个波形在机械重复。
-	var bolt: Array = _load_streams(_paths("bolt", 3))
-	var sks: Array = _load_streams(_paths("sks", 3))
-	var cz52: Array = _load_streams(_paths("cz52", 3))
-	var shotgun_real: Array = _load_streams(["res://audio/shotgun_real_1.wav"])
-
-	# 素材缺失时的回退：用上面已加载的通用实录音；再缺失就留空，_pick() 会退回合成音。
-	var rifle_real: Array = _real.get("rifle", [])
-	var pistol_real: Array = _real.get("pistol", [])
-	var sniper_real: Array = _real.get("sniper", [])
-	var shotgun_base: Array = _real.get("shotgun", [])
-
-	# 霰弹枪把新截的 0.58 秒长版本和旧的 0.35 秒版本混在一起轮换，增加连发变化。
-	var shotgun_variants: Array = shotgun_real.duplicate()
-	shotgun_variants.append_array(shotgun_base)
-
-	# 按真实口径分配素材；同类枪之间的音色差异交给 _gunshot_pitch_base 微调。
-	# 按 weapon_defs.gd 的现行 id 逐把分配素材：新材料缺哪个就退回同口径的通用录音。
-	var bolt_fb: Array = bolt if not bolt.is_empty() else sniper_real
-	var sks_fb: Array = sks if not sks.is_empty() else rifle_real
-	var cz_fb: Array = cz52 if not cz52.is_empty() else pistol_real
-	var shot_fb: Array = shotgun_variants if not shotgun_variants.is_empty() else shotgun_base
-	var gun_mapping := {
-		"ar15": rifle_real, "scar_l": rifle_real, "g36c": rifle_real,
-		"hk416": rifle_real, "m249": rifle_real, "rpk": rifle_real,
-		"ak74": rifle_real, "fal": rifle_real,
-		"akm": sks_fb, "dmr": sks_fb, "m110": sks_fb,
-		"m24": bolt_fb, "svd": bolt_fb,
-		"smg": pistol_real, "mp7": pistol_real, "ump45": pistol_real,
-		"pistol": pistol_real, "glock17": pistol_real, "p320": pistol_real,
-		"m1911": cz_fb, "deagle": cz_fb,
-		"m4s90": shot_fb,
-		# 旧 id（老存档里的配装）保持可用
-		"m4a1": rifle_real, "scar": rifle_real, "g36": rifle_real,
-		"m14": bolt_fb, "m870": shot_fb,
-		"m9": pistol_real, "g17": pistol_real, "mp5": pistol_real,
-	}
-	for id in gun_mapping:
-		var list: Array = gun_mapping[id]
-		if not list.is_empty():
-			_real[id] = list
-
+	# 旧通用枪声（rifle_shot_* 等）和 Tabasco 组已移除：缺少可商用授权凭证。
+	# 通用/敌方枪声改由 _load_gun_samples() 从 CC0 的 FFSL 枪声池里取。
+	# 这里只加载有明确 CC0 记录的装填、上膛、脚步与氛围样本。
 	var reload_arr: Array = []
 	for path in ["res://audio/rifle_reload.wav", "res://audio/pistol_reload.wav"]:
 		if ResourceLoader.exists(path):
-			reload_arr.append(load(path))
+			var stream = load(path)
+			if stream != null:
+				reload_arr.append(stream)
 	if not reload_arr.is_empty():
 		_real["reload"] = reload_arr
 
+	# 上膛：OpenGameArt "Gun reload sounds"（SpringySpringo，CC0 1.0）。
+	var cock_arr := _load_streams(["res://audio/shotgun_cock.wav"])
+	if not cock_arr.is_empty():
+		_real["shotgun_cock"] = cock_arr
+
+	# 默认脚步回退：OpenGameArt (LPC) "Footsteps Leather, Cloth, Armor"
+	# （HaelDB，CC0 / OGA-BY 3.0 双许可，取 CC0）里的皮革脚步；缺失时退回合成脚步。
 	var step_arr: Array = []
-	for i in range(1, 5):
-		var path := "res://audio/footstep_%d.ogg" % i
+	for path in [
+		"res://audio/footsteps/step_lth1.ogg",
+		"res://audio/footsteps/step_lth2.ogg",
+		"res://audio/footsteps/step_lth33.ogg",
+		"res://audio/footsteps/step_lth4.ogg",
+	]:
 		if ResourceLoader.exists(path):
-			step_arr.append(load(path))
+			var stream = load(path)
+			if stream != null:
+				step_arr.append(stream)
 	if not step_arr.is_empty():
 		_real["step"] = step_arr
 
@@ -741,7 +717,6 @@ func _load_real() -> void:
 	])
 	if not whiz_arr.is_empty():
 		_real["whiz"] = whiz_arr
-
 
 	# ---- 直升机旋翼（真实录音，不是合成）----
 	# Freesound "Helicopter Rotor Loop.flac"（qubodup，CC0 1.0）：作者从美国政府机构的
@@ -764,13 +739,6 @@ func _load_streams(paths: Array) -> Array:
 			var stream = load(path)
 			if stream != null:
 				out.append(stream)
-	return out
-
-
-func _paths(base: String, count: int) -> Array[String]:
-	var out: Array[String] = []
-	for i in range(1, count + 1):
-		out.append("res://audio/%s_shot_%d.wav" % [base, i])
 	return out
 
 

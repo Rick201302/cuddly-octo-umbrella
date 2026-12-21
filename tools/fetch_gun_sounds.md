@@ -111,10 +111,19 @@ FFSL 只录了 20 余种枪，公开可商用素材里也没有 5.8x42 中国枪
 `scripts/audio/sfx.gd`：
 
 - `GUN_SAMPLE_POOLS`：**39 个枪 id → 该枪唯一的同名样本**（每个池子 1 条），文件在 `assets/audio/guns/<id>.wav`。
-- `GUN_SFX_ALIAS`：已清空（`{}`）。旧 id（m4a1 / scar / g36 / m14 / mp5 / m870 / m9 / g17）只有在旧存档或 `_sfx_for()` 口径回退时才会出现，不再有武器定义使用它们。
+- `GUN_SFX_ALIAS`：旧 id（m4a1 / scar / g36 / m14 / mp5 / m870 / m9 / g17）映射到现有的 CC0 枪声 id（分别为 ar15 / scar_l / g36c / dmr / m4s90 / pistol / glock17 / smg），不再有武器定义使用这些旧 id；`weapon_defs.gd` 的 39 把枪 `"sfx"` 仍是自身 id。
 - `_gunshot_db`：补齐 39 个枪 id 的基准音量（步枪 -7、机枪 -6～-6.5、狙击 -6、冲锋枪 -9、手枪 -10、霰弹 -5、ash12 -6、deagle -8.5）。
 - `_load_suppressed()` 的分类表补全全部 39 个枪 id（rifle / smg / pistol / sniper / shotgun），带消音器时仍走 `audio/supp_*.wav`，不会因缺映射误落到别的桶。
 - `scripts/weapons/weapon_defs.gd`：39 把枪的 `"sfx"` 全部改为自身 id。
 - `dev/probe_gun_samples.gd`：检查列表扩到 39 个 id，断言每个 id 的样本池大小 = 1，且连续 `_pick()` 返回同一 `AudioStream`。
 
-消音器枪声（`audio/supp_*.wav`）的来源另见 `audio/CREDITS.md`。
+- `_load_gun_samples()`：按 39 个枪池加载后，用已加载的 CC0 枪声池构建通用回退桶：`rifle`→[ar15, hk416, scar_l]、`smg`→[smg, mp7, ump45]、`pistol`→[pistol, glock17, p320]、`sniper`→[m24, svd, m40a5]、`shotgun`→[m4s90, aa12, spas12]、`enemy_shot`→[akm, ak74, scar_l, ar15]；`_sfx_for()` 口径回退和敌方开火都改用这些 CC0 录音，不再读旧通用 wav。
+
+## 旧遗留枪声清理（2026-12-21）
+
+为商业发布合规，已从 `audio/` 移除所有无可靠商用授权凭证的旧枪声，并同步修改 `scripts/audio/sfx.gd`：
+
+- 旧通用枪声 13 条：`rifle_shot_1..4.wav`、`pistol_shot_1..4.wav`、`sniper_shot_1..4.wav`、`shotgun_shot_1.wav`（无来源/许可记录）——已删除。
+- Tabasco 组 10 条：`bolt_shot_1..3.wav`、`sks_shot_1..3.wav`、`cz52_shot_1..3.wav`、`shotgun_real_1.wav`（原包为 CC-BY 3.0，需署名，旧记录缺失）——已删除。
+- `_load_real()` 不再加载任何旧枪声/通用枪声，只加载有明确 CC0 记录的换弹、上膛、脚步、喘息、破空与直升机旋翼样本；枪声全部由 `_load_gun_samples()` 从 39 条 FFSL 池及其 CC0 回退桶提供。
+- 消音器枪声（`audio/supp_*.wav`）与装填/上膛/脚步/氛围音的来源见 `audio/CREDITS.md`，全部为 CC0 或项目自合成。

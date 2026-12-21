@@ -1,6 +1,6 @@
 # 音效素材授权记录
 
-本项目 `audio/` 下新增的实录音效均来自可免费商用的公共素材库。下载日期统一为 2026-11-16。
+本项目 `audio/` 下及 `assets/audio/guns/` 下的全部随包音效均来自可免费商用的公共素材库或项目自合成，下载/核验日期见各节。
 
 | 本地文件 | 原始页面 | 作者 | 许可 | 时长 | 备注 |
 | --- | --- | --- | --- | --- | --- |
@@ -31,10 +31,38 @@
 处理方式：从 CDN HQ 预览 MP3（44.1 kHz）解码，按包络自动定位单发起点、截到衰减结束，统一转成 44.1 kHz / 16 bit / 单声道 WAV，并按 RMS 归一化到同一响度基准（比未消音枪声低约 7.5 dB）。除裁剪与响度归一化外没有做任何音色合成或效果器处理，音色就是原始录音。
 
 
+## 装填、上膛与枪机（2026-12-21 补充核验）
+
+以下 3 条原本就在仓库 `audio/` 下，本轮核对了来源与许可，确认可商用；并补上了 `shotgun_cock.wav` 的加载逻辑。
+
+| 本地文件 | 原始页面 | 作者 | 许可 | 原始文件名 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| `rifle_reload.wav` | https://opengameart.org/content/gun-reload-sounds | SpringySpringo | CC0 1.0 | `assaultriflereload1_0.wav` | 步枪换弹 |
+| `pistol_reload.wav` | https://opengameart.org/content/gun-reload-sounds | SpringySpringo | CC0 1.0 | `gunreload1.wav` | 手枪换弹 |
+| `shotgun_cock.wav` | https://opengameart.org/content/gun-reload-sounds | SpringySpringo | CC0 1.0 | `shotguncock_0.wav` | 霰弹枪上膛 |
+
+核对方式：原始压缩包内文件名与本机文件大小（274476 / 278572 / 83628 字节）逐一对应。
+
+## 脚步（2026-12-21 迁移并补记）
+
+- 来源：OpenGameArt LPC「Footsteps Leather, Cloth, Armor」— https://lpc.opengameart.org/content/footsteps-leather-cloth-armor
+- 作者：HaelDB；双许可 **CC0 1.0 / OGA-BY 3.0**，本项目取 CC0 1.0，可商用。
+- 本地文件位于 `audio/footsteps/`，共 12 条 OGG：`step_cloth1..4.ogg`、`step_lth1.ogg`、`step_lth2.ogg`、`step_lth33.ogg`、`step_lth4.ogg`、`step_metal.ogg`、`step_metal (2..4).ogg`。
+- 核对方式：原始压缩包 `steps.zip`（87827 字节）与页面 `footsteps.zip`（约 87.8 KB）文件名、大小一致；旧 `audio/footstep_1..4.ogg` 是其中 4 条皮革脚步的改名副本，已删除，改由 `_load_real()` 直接读取 `audio/footsteps/step_lth*.ogg` 作为默认脚步，材质脚步由 `STEP_MATERIAL_DIR = res://audio/footsteps/` 读取，均随包导出。
+
+## 已移除的未核实/署名不全遗留音频（2026-12-21）
+
+以下文件没有可用的商用授权凭证，已从 `audio/` 删除，`scripts/audio/sfx.gd` 也不再引用；对应玩法改为使用本记录中已核实的 CC0 素材或项目自合成音：
+
+- **Tabasco 组 10 条**（`bolt_shot_1..3.wav`、`sks_shot_1..3.wav`、`cz52_shot_1..3.wav`、`shotgun_real_1.wav`）：原包 `creativecommons.txt` 写的是 CC-BY 3.0（Vincent Sevedge），但项目缺少署名与许可链接；为避免发布合规争议直接移除。
+- **旧通用枪声 13 条**（`rifle_shot_1..4.wav`、`pistol_shot_1..4.wav`、`sniper_shot_1..4.wav`、`shotgun_shot_1.wav`）：仓库内没有来源与许可记录，无法确认可商用，移除。
+- 旧 `audio/footstep_1..4.ogg`：与 `audio/footsteps/step_lth*.ogg` 重复，移除避免重复随包。
+- `audio/raw/` 开发中间目录已移出仓库，不参与导出。
+
 ## 许可说明
 
 - **CC0 1.0**（Creative Commons Zero）：作者放弃全部版权及相关权利，可商用、修改、再分发，无需署名。上表署名仅为来源追溯与致谢。
-- 两个文件均未从 YouTube、游戏拆包或影视片段提取，来源页面与许可在下载时已核对。
+- 以上文件均未从 YouTube、游戏拆包或影视片段提取，来源页面与许可在下载/补记时已核对。
 
 ## 未采用的候选
 
