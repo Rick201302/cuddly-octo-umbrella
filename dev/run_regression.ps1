@@ -51,6 +51,7 @@ $Manifest = [ordered]@{
 'deploy_grid_check'   = @{ Scene = 'dev/deploy_grid_check.tscn';    Timeout = 180 }
 'aa12_check'          = @{ Scene = 'dev/aa12_check.tscn';           Timeout = 120 }
 'training_check'      = @{ Scene = 'dev/training_check.tscn';       Timeout = 180 }
+'range_armor_check'   = @{ Scene = 'dev/range_armor_check.tscn';   Timeout = 180 }
 'tree_graph_check'    = @{ Scene = 'dev/tree_graph_check.tscn';     Timeout = 120 }
 'upgrade_tree_check'  = @{ Scene = 'dev/upgrade_tree_check.tscn';   Timeout = 180 }
 'tarkov_loadout_check'= @{ Scene = 'dev/tarkov_loadout_check.tscn'; Timeout = 240 }

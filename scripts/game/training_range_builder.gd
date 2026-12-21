@@ -316,7 +316,7 @@ func _career_tip_text() -> String:
 			return "训练 3/4  ·  在射击线布置三件部署物，再去右侧撤离区"
 		4:
 			return "训练 4/4  ·  击倒全部靶（含移动靶与弹出靶）"
-	return "训练场  ·  击中即倒，1.6 秒复位  ·  部分人形靶左右移动"
+	return "训练场  ·  真人穿甲靶：插板/头盔按真实口径与弹种判定挡下或穿透  ·  击倒后 1.6 秒复位并补满插板  ·  部分人形靶左右移动"
 
 
 ## 靶场照明：阴天底图上钢靶容易糊成暗块，沿射击线补几盏泛光灯。
@@ -420,20 +420,32 @@ func _on_stand_hit(_head: bool) -> void:
 func refresh_stand_armor_label() -> void:
 	if _stand_armor_label == null or _stand == null:
 		return
-	var cfg: Dictionary = _stand.current_cfg()
-	var armor_level := int(cfg.get("armor_level", 0))
-	var helmet_level := int(cfg.get("helmet_level", 0))
-	var plate_id := ItemsScript.plate_from_legacy_level(armor_level)
-	var plate_name := String(ItemsScript.plate(plate_id).get("name", "无插板"))
-	var helmet_parts: Array = cfg.get("helmet_parts", [])
-	var helmet_name := "无盔"
-	if helmet_level > 0 and not helmet_parts.is_empty():
-		for h: Dictionary in ItemsScript.HELMETS:
-			if (h.get("parts", []) as Array) == helmet_parts:
-				helmet_name = String(h.get("name", "头盔"))
-				break
-	_stand_armor_label.text = "护甲 %d 级（%s） · 头盔 %d 级（%s）" % [
-		armor_level, plate_name, helmet_level, helmet_name]
+	# 牌子直接读人偶身上那份 Loadout 的真实字段：背心、插板材质/等级/块数、头盔、面罩，
+	# 和射击结算用的是同一份数据，换装后显示和实际防护不会对不上。
+	if not _stand.has_method("get_loadout"):
+		return
+	var slo: Variant = _stand.call("get_loadout")
+	if slo == null:
+		return
+	var carrier_id := String(slo.get("carrier_id"))
+	var plate_parts: Array = slo.get("plate_parts")
+	var carrier := ItemsScript.armor_carrier(carrier_id)
+	var material := ItemsScript.plate_material(String(slo.get("plate_material")))
+	var level := ItemsScript.plate_level(int(slo.get("plate_level")))
+	var armor_text := String(carrier.get("name", "无背心"))
+	if plate_parts.size() > 0:
+		armor_text += " · %s%s级插板 ×%d" % [
+			String(material.get("name", "")), String(level.get("name", "")), plate_parts.size()]
+	else:
+		armor_text += " · 无插板"
+	var helmet_id := String(slo.get("helmet_id"))
+	var helmet_name := "无头盔"
+	if helmet_id != "helmet_none":
+		helmet_name = String(ItemsScript.helmet_def(helmet_id).get("name", "头盔"))
+	var mask_id := String(slo.get("mask_id"))
+	if mask_id != "mask_none":
+		helmet_name += " + %s" % String(ItemsScript.mask_def(mask_id).get("name", "面罩"))
+	_stand_armor_label.text = "护甲：%s · 头盔：%s" % [armor_text, helmet_name]
 
 ## main 用：人偶实例，用来 setup 面板和重绑。
 func character_stand() -> Node3D:

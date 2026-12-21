@@ -60,15 +60,15 @@ func _ready() -> void:
 	# ---- 试炼靶护甲/部位/复位断言（与敌人同源的 Loadout 旧字段路径）----
 	var armor_ok := true
 	var lo = target.get_loadout()
-	# 默认配装：突击背心 + 复合板(1级) + FAST 高切盔。
+	# 默认配装：突击背心 + 复合 III 级插板（5 块）+ FAST 高切盔。
 	armor_ok = armor_ok and lo.covers("chest") and lo.covers("abdomen") \
 		and lo.covers("back") and lo.covers("head")
 	armor_ok = armor_ok and not lo.covers("legs") and not lo.covers("arms")
-	# 粗部位 torso 走新插板路径：默认 plate_material="ceramic"/plate_level=3，
-	# 挡率 = Items.plate_block("ceramic",3) - m855穿甲0.15，必须 >0 且 <=0.95。
+	# 粗部位 torso 走新插板路径：默认 plate_material="composite"/plate_level=3，
+	# 挡率 = Items.plate_block("composite",3) - m855穿甲0.15（0.70-0.15=0.55）。
 	var chest_info: Dictionary = lo.level_for("torso")
 	var chance := Loadout.block_chance(chest_info, "ammo_556_m855")
-	var expect_chance := clampf(Items.plate_block("ceramic", 3) - 0.15, 0.0, 1.0)
+	var expect_chance := clampf(Items.plate_block("composite", 3) - 0.15, 0.0, 1.0)
 	armor_ok = armor_ok and String(chest_info.get("kind", "")) == "plate" \
 		and absf(chance - expect_chance) < 0.001 and chance > 0.0
 	# 未覆盖部位（腿）挡率为 0。

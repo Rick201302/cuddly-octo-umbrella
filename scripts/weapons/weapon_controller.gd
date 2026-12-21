@@ -2191,22 +2191,29 @@ func _fire() -> void:
 						if randf() < Loadout.block_chance(target_loadout.level_for(armor_part), ammo_type):
 							blocked = true
 
+				# 四层叠加：口径基础伤害 × 弹药类型倍率 × 枪管长度倍率，
+				# 再乘每把枪标定 TTK 用的 damage_scale（目标发数见 WeaponDefs 顶部），
+				# 最后按这一发沿弹道飞过的距离做存能衰减（ballistics.gd）。
+				# def.damage 不参与实战计算，它只是给部署台展示的基准值。
+				# 挡下时也要算：训练场真人靶拿这份"理论伤害"扣插板耐久（和敌人同源）。
+				var dmg: float = Items.caliber_damage(def.caliber_id) \
+					* Loadout.ammo_damage_mult(ammo_type) \
+					* _attachment_mult("damage_mult") \
+					* def.damage_scale \
+					* Ballistics.distance_mult(def.caliber_id, ammo_type, float(traced["distance"]))
+
 				if blocked:
-					impact_kind = "armor"
-					# 打在插板上不扣血，但必须惊动目标：旧版这里什么都不做，
-					# 敌人穿着甲被扫一梭子还在原地巡逻，看起来像"打不动"。
-					if collider.has_method("take_hit"):
-						collider.take_hit(0.0, _hit_part(collider, hit.position), dir)
+					var blocked_part := _hit_part(collider, hit.position)
+					# 挡在头上算头盔（火花更白、音高更脆），挡在躯干/侧板算插板。
+					impact_kind = "helmet" if _wears_helmet(collider, blocked_part) else "armor"
+					if collider.has_method("take_range_hit"):
+						# 训练场真人靶：不扣血，按精确部位记插板耐久/面罩裂痕并飘"挡下"。
+						collider.take_range_hit(dmg, blocked_part, armor_part, dir, ammo_type, true)
+					elif collider.has_method("take_hit"):
+						# 打在插板上不扣血，但必须惊动目标：旧版这里什么都不做，
+						# 敌人穿着甲被扫一梭子还在原地巡逻，看起来像"打不动"。
+						collider.take_hit(0.0, blocked_part, dir)
 				else:
-					# 四层叠加：口径基础伤害 × 弹药类型倍率 × 枪管长度倍率，
-					# 再乘每把枪标定 TTK 用的 damage_scale（目标发数见 WeaponDefs 顶部），
-					# 最后按这一发沿弹道飞过的距离做存能衰减（ballistics.gd）。
-					# def.damage 不参与实战计算，它只是给部署台展示的基准值。
-					var dmg: float = Items.caliber_damage(def.caliber_id) \
-						* Loadout.ammo_damage_mult(ammo_type) \
-						* _attachment_mult("damage_mult") \
-						* def.damage_scale \
-						* Ballistics.distance_mult(def.caliber_id, ammo_type, float(traced["distance"]))
 					# 训练靶也吃上面这条命中点判定，但它没有部位系统：不给它算爆头倍率，
 					# 否则在靶场就能把清剿的「爆头」任务刷满。
 					if _hit_part(collider, hit.position) == "head" \
@@ -2218,17 +2225,23 @@ func _fire() -> void:
 						var part := _hit_part(collider, hit.position)
 						# 头部被护甲覆盖时算头盔，其余算肉体 —— 只影响特效类型，不影响伤害。
 						impact_kind = "helmet" if _wears_helmet(collider, part) else "flesh"
-						# 替身需要精确的插板部位（chest/back/...）才能正确挡弹；
-						# 旧目标没有这个方法时仍走原来的粗部位。
-						if collider.has_method("take_hit_with_armor_part"):
-							# 第五个参数是这一发真实弹种（受击端按它算穿甲概率）；
-							# 第四个参数传弹道来向：盾牌用它判断正面锥角。
-							collider.take_hit_with_armor_part(dmg, part, armor_part, dir, ammo_type)
-						elif collider is Player:
-							collider.take_hit(dmg, part, ammo_type, "", dir)
+						if collider.has_method("take_range_hit"):
+							# 训练场真人靶：和敌人同一套护甲/伤害/部位倍率，血尽才倒；
+							# 靶子内部按 head 2.5 / arms 0.75 / legs 0.65 结算并飘伤害数字。
+							collider.take_range_hit(dmg, part, armor_part, dir, ammo_type, false)
+							_spawn_blood(hit.position, dir)
 						else:
-							collider.take_hit(dmg, part)
-						_spawn_blood(hit.position, dir)
+							# 替身需要精确的插板部位（chest/back/...）才能正确挡弹；
+							# 旧目标没有这个方法时仍走原来的粗部位。
+							if collider.has_method("take_hit_with_armor_part"):
+								# 第五个参数是这一发真实弹种（受击端按它算穿甲概率）；
+								# 第四个参数传弹道来向：盾牌用它判断正面锥角。
+								collider.take_hit_with_armor_part(dmg, part, armor_part, dir, ammo_type)
+							elif collider is Player:
+								collider.take_hit(dmg, part, ammo_type, "", dir)
+							else:
+								collider.take_hit(dmg, part)
+							_spawn_blood(hit.position, dir)
 					else:
 						# 训练靶这类静态目标没有部位系统，但要靠命中点判爆头/判距离；
 						# 有 take_damage_at 就把命中点交过去，老目标还是只收伤害。

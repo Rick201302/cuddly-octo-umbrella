@@ -262,13 +262,28 @@ func _compose_cfg() -> Dictionary:
 	var plate_id := _selected_id(_plate_opt, _plate_ids)
 	var helmet_id := _selected_id(_helmet_opt, _helmet_ids)
 	var rig_id := _selected_id(_rig_opt, _rig_ids)
+	# 新护甲系统字段（背心 + 材质/等级插板 + 头盔 id）优先写，旧字段同步保留给只读旧接口的地方。
+	cfg["carrier_id"] = carrier_id
 	cfg["armor_parts"] = ItemsScript.carrier_parts(carrier_id)
 	var plate := ItemsScript.plate(plate_id)
 	cfg["armor_level"] = int(plate.get("legacy_level", 0))
+	var mapping: Dictionary = ItemsScript.plate_legacy_mapping(plate_id)
+	if mapping.is_empty():
+		cfg.erase("plate_material")
+		cfg.erase("plate_level")
+	else:
+		cfg["plate_material"] = String(mapping.get("material", "composite"))
+		cfg["plate_level"] = int(mapping.get("level", 3))
+	cfg["helmet_id"] = helmet_id
 	var helmet := ItemsScript.helmet_def(helmet_id)
 	var helmet_parts: Array = helmet.get("parts", [])
 	cfg["helmet_parts"] = helmet_parts
-	cfg["helmet_level"] = 1 if helmet_parts.size() > 0 else 0
+	cfg["helmet_level"] = int(ItemsScript.helmet_legacy_level(helmet_id)) if helmet_id != "helmet_none" else 0
+	if not helmet_parts.is_empty() and int(cfg.get("helmet_level", 0)) <= 0:
+		cfg["helmet_level"] = 1
+	cfg["mask_id"] = String(cfg.get("mask_id", "mask_none"))
+	if String(cfg.get("mask_id")) == "":
+		cfg["mask_id"] = "mask_none"
 	cfg["rig_id"] = rig_id
 	cfg["backpack"] = "backpack_small" if rig_id == "rig_heavy" else ""
 	return cfg
@@ -293,11 +308,26 @@ func apply_current_character() -> void:
 func _refresh_from_cfg() -> void:
 	if _carrier_opt == null:
 		return
-	var armor_parts: Array = _parts_of(_cfg, "armor_parts")
-	_select_id(_carrier_opt, _carrier_ids, _carrier_for_parts(armor_parts))
-	_select_id(_plate_opt, _plate_ids, _plate_for_level(int(_cfg.get("armor_level", 0))))
-	var helmet_parts: Array = _parts_of(_cfg, "helmet_parts")
-	_select_id(_helmet_opt, _helmet_ids, _helmet_for_parts(helmet_parts))
+	# 先认新字段（carrier_id / plate_material / helmet_id），缺了再按旧字段反推，
+	# 这样把玩家当前配装（旧版 net_look）搬过来也能正确显示。
+	var carrier_id := String(_cfg.get("carrier_id", ""))
+	if carrier_id == "" or not _carrier_ids.has(carrier_id):
+		var armor_parts: Array = _parts_of(_cfg, "armor_parts")
+		carrier_id = _carrier_for_parts(armor_parts)
+	_select_id(_carrier_opt, _carrier_ids, carrier_id)
+	var plate_id := ""
+	var plate_material := String(_cfg.get("plate_material", ""))
+	var plate_level := int(_cfg.get("plate_level", 0))
+	if plate_material != "" and plate_level >= 1 and plate_level <= 4:
+		plate_id = _plate_for_material_level(plate_material, plate_level)
+	if plate_id == "":
+		plate_id = _plate_for_level(int(_cfg.get("armor_level", 0)))
+	_select_id(_plate_opt, _plate_ids, plate_id)
+	var helmet_id := String(_cfg.get("helmet_id", ""))
+	if helmet_id == "" or not _helmet_ids.has(helmet_id):
+		var helmet_parts: Array = _parts_of(_cfg, "helmet_parts")
+		helmet_id = _helmet_for_parts(helmet_parts)
+	_select_id(_helmet_opt, _helmet_ids, helmet_id)
 	_select_id(_rig_opt, _rig_ids, String(_cfg.get("rig_id", "")))
 
 
@@ -332,6 +362,23 @@ func _plate_for_level(level: int) -> String:
 		if int(ItemsScript.plate(id).get("legacy_level", 0)) == level:
 			return id
 	return "plate_none"
+
+
+## 新版插板（材质+等级）→ 展示台现有旧插板选项：优先同材质，同材质里再找不到同等级
+## 就退回该材质对应的旧插板（展示台只提供四档旧插板，不丢材质信息）。
+func _plate_for_material_level(material: String, level: int) -> String:
+	var same_material := ""
+	for id: String in _plate_ids:
+		var mapping: Dictionary = ItemsScript.plate_legacy_mapping(id)
+		if mapping.is_empty():
+			continue
+		if String(mapping.get("material", "")) != material:
+			continue
+		if int(mapping.get("level", 0)) == level:
+			return id
+		if same_material == "":
+			same_material = id
+	return same_material
 
 
 func _helmet_for_parts(parts: Array) -> String:
