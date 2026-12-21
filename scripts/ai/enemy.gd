@@ -1353,7 +1353,7 @@ func _fire_wild_shot() -> void:
 	if squad != null:
 		squad.note_shot(self, global_position)
 	if not hit.is_empty():
-		HitFx.bullet_hole(hit.position, hit.normal)
+		HitFx.bullet_hole(hit.position, hit.normal, HitFx.surface_kind_of(hit.collider))
 
 
 # ================================================================ 被压制
@@ -3313,7 +3313,7 @@ func _fire_round_air(eye: Vector3, gunner: Node3D) -> void:
 		var hp := float(collider.get("health"))
 		if hp > AIR_FIRE_MIN_HEALTH and collider.has_method("take_hit"):
 			collider.take_hit(AIR_FIRE_DAMAGE, "torso", dir)
-	HitFx.bullet_hole(hit.position, hit.normal)
+	HitFx.bullet_hole(hit.position, hit.normal, HitFx.surface_kind_of(collider))
 
 
 func _try_fire(delta: float) -> void:
@@ -3568,14 +3568,14 @@ func _fire_round(target: Vector3, spread_mult: float, preaim_shot := false) -> v
 			victim.take_hit_from_ai(dmg, part, _ammo_id, (hit.position - eye).normalized())
 		elif victim.has_method("take_hit"):
 			victim.take_hit(dmg, part)
-		HitFx.bullet_hole(hit.position, hit.normal)
+		HitFx.bullet_hole(hit.position, hit.normal, HitFx.surface_kind_of(collider))
 	elif collider is EnemyAgent:
 		# 挡在枪线上的队友：子弹停在他身上，但不结算伤害（AI 之间没有友伤）。
 		# 留弹孔和火花，让"打到自己人"这件事在画面里成立，玩家也能看出他们被堵住了。
-		HitFx.bullet_hole(hit.position, hit.normal)
+		HitFx.bullet_hole(hit.position, hit.normal, HitFx.surface_kind_of(collider))
 	else:
 		# 敌人子弹打在墙体/掩体上同样留弹孔，玩家能靠弹着点判断压制来自哪个方向。
-		HitFx.bullet_hole(hit.position, hit.normal)
+		HitFx.bullet_hole(hit.position, hit.normal, HitFx.surface_kind_of(collider))
 		if preaim_shot:
 			# 预瞄弹打在玩家掩体边缘：再加一层火花，强化"被盯上"的压迫感。
 			_spawn_impact(hit.position)

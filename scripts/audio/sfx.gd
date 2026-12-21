@@ -845,9 +845,12 @@ func _build_synth() -> void:
 	# 子弹掠过：高频多普勒"嗖"，敌人近失弹时在弹道旁 3D 播放。
 	_streams["whiz"] = _make_whiz()
 	# 命中音效分层（P1 击中特效）：肉体的湿闷"噗"和玻璃的清脆"哗啦"。
-	# 护甲/头盔/金属不新增音色，直接复用上面的 armor_hit 换音高。
+	# 护甲/头盔复用上面的 armor_hit 换音高；木头/金属/混凝土各有独立合成音色。
 	_streams["flesh_hit"] = _make_flesh_hit()
 	_streams["glass_break"] = _make_glass_break()
+	_streams["wood_hit"] = _make_wood_hit()
+	_streams["metal_hit"] = _make_metal_hit()
+	_streams["concrete_hit"] = _make_concrete_hit()
 
 
 func _get_player2d() -> AudioStreamPlayer:
@@ -977,6 +980,56 @@ func _make_glass_break() -> AudioStreamWAV:
 		if t < 0.08:
 			v += hiss[i] * exp(-t / 0.02) * 1.2
 		mix[i] = v
+	return _finalize(mix, 0.45)
+
+
+## 木头命中：低中频的"咚" + 短促木纤维"啪"。0.18 秒收完，扫射不会糊成一片。
+func _make_wood_hit() -> AudioStreamWAV:
+	var duration := 0.18
+	var count := int(duration * RATE)
+	var knock := _bandpass(_white(count), 780.0, 0.6)
+	var mix := PackedFloat32Array()
+	mix.resize(count)
+	for i in count:
+		var t := float(i) / RATE
+		var body := sin(t * 165.0 * TAU) * exp(-t / 0.035) * 0.7
+		var crack := knock[i] * exp(-t / 0.016) * 1.6
+		mix[i] = body + crack
+	return _finalize(mix, 0.45)
+
+
+## 金属命中：非整数比的高频泛音（1780/2690/4130Hz）错开衰减，像弹头打铁皮的脆响。
+## 和 armor_hit 的短促"叮"不同，金属有更长的余振尾巴。
+func _make_metal_hit() -> AudioStreamWAV:
+	var duration := 0.3
+	var count := int(duration * RATE)
+	var click := _bandpass(_white(count), 5200.0, 0.8)
+	var freqs := [1780.0, 2690.0, 4130.0]
+	var decays := [0.085, 0.055, 0.03]
+	var mix := PackedFloat32Array()
+	mix.resize(count)
+	for i in count:
+		var t := float(i) / RATE
+		var v := 0.0
+		for k in freqs.size():
+			v += sin(t * float(freqs[k]) * TAU) * exp(-t / float(decays[k])) * 0.34
+		v += click[i] * exp(-t / 0.006) * 1.4
+		mix[i] = v
+	return _finalize(mix, 0.5)
+
+
+## 混凝土命中：干燥的碎砂"沙" + 低频闷震。没有金属的泛音，一听就是墙灰。
+func _make_concrete_hit() -> AudioStreamWAV:
+	var duration := 0.16
+	var count := int(duration * RATE)
+	var grit := _bandpass(_white(count), 1350.0, 0.5)
+	var mix := PackedFloat32Array()
+	mix.resize(count)
+	for i in count:
+		var t := float(i) / RATE
+		var thump := sin(t * 96.0 * TAU) * exp(-t / 0.03) * 0.5
+		var sand := grit[i] * exp(-t / 0.03) * 1.8
+		mix[i] = thump + sand
 	return _finalize(mix, 0.45)
 
 

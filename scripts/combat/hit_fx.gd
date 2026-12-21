@@ -4,8 +4,11 @@ extends Node
 ## 命中特效（autoload：HitFx）。
 ##
 ## 两块职责：
-##   1. 弹孔：程序化生成一张弹孔贴图 + 固定上限的 Decal 池（bullet_hole，原有逻辑，未改动行为）。
+##   1. 弹孔：按表面材质程序化生成弹孔贴图（混凝土/木头/金属/玻璃）+ 固定上限的 Decal 池（bullet_hole），
+##      并配对应材质的碎屑（木屑/火花/玻璃渣/灰）。
 ##   2. 命中粒子：按材质分层的血雾 / 火花 / 碎屑 / 粉尘（impact），以及爆头白闪 + 双倍血雾（headshot）。
+##   3. 命中音按材质分层：肉体 flesh_hit、护甲/头盔 armor_hit、玻璃 glass_break、木头 wood_hit、
+##      金属 metal_hit、混凝土 concrete_hit。全部是世界内音效，不产生任何屏幕反馈。
 ##
 ## 为什么全部池化：一局里命中每秒十几次，每次 new 一个 CPUParticles3D + Mesh + Material
 ## 会持续制造节点增删和资源分配，帧时间跟着抖。这里在 _ready 里预建 64 个 CPUParticles3D 环形复用，
@@ -25,6 +28,13 @@ const CORE_SOLID := 12.0      # 实心深色圆半径
 const CORE_RADIUS := 14.0     # 深色圆含渐变的总半径
 const RING_RADIUS := 30.0     # 外圈浅灰环外沿
 const DUST_DISTANCE := 30.0   # 超过这个距离不给弹孔配灰尘（看不见，省性能）
+## 每种表面材质的弹孔贴花尺寸（x/y 为覆盖面，z 为投射深度）。木头裂口最散，金属最利落。
+const HOLE_SIZES := {
+	"concrete": Vector3(0.22, 0.22, 0.35),
+	"wood": Vector3(0.28, 0.28, 0.35),
+	"metal": Vector3(0.18, 0.18, 0.30),
+	"glass": Vector3(0.42, 0.42, 0.30),
+}
 
 # ---------------- 命中粒子 ----------------
 const POOL_SIZE := 64         # 预建的 CPUParticles3D 数量，环形复用
@@ -36,7 +46,7 @@ const TAIL_MS := 120          # 粒子的 lifetime 结束后再多留 0.12 秒�
 ## 静态入口拿不到 self，靠 _ready 里记下的单例引用转发。
 static var _inst: HitFxPool = null
 
-var _texture: ImageTexture = null
+var _textures: Dictionary = {}   # kind -> ImageTexture，按需生成、整个运行期缓存
 var _holes: Array[Decal] = []
 var _cursor := 0
 
@@ -61,7 +71,27 @@ var _scene_id := 0
 
 ## 命中特效入口。kind ∈ "flesh" "armor" "helmet" "glass" "wood" "metal" "concrete"，
 ## 未知 kind 按 "concrete" 处理。pos 是命中点，normal 是表面法线（弹道反方向）。
-## 弹孔仍然由 bullet_hole() 负责；impact() 只出粒子，不贴花。
+## 弹孔仍由 bullet_hole() 负责；impact() 只出粒子与材质命中音，不贴花。
+## 按碰撞体/节点名粗分表面材质，供弹孔、碎屑与命中音共用。
+static func surface_kind_of(collider: Object) -> String:
+	if collider == null:
+		return "concrete"
+	if collider is BreakableGlass:
+		return "glass"
+	var node := collider as Node
+	if node == null:
+		return "concrete"
+	if node.is_in_group("target_dummies"):
+		return "wood"      # 训练靶是木头靶板
+	if node.is_in_group("training_targets"):
+		return "metal"     # 钢靶是金属
+	var n := String(node.name).to_lower()
+	if n.find("wood") >= 0 or n.find("plank") >= 0 or n.find("crate") >= 0 or n.find("fence") >= 0:
+		return "wood"
+	if n.find("metal") >= 0 or n.find("steel") >= 0 or n.find("car") >= 0 \
+			or n.find("barrel") >= 0 or n.find("container") >= 0 or n.find("pipe") >= 0:
+		return "metal"
+	return "concrete"
 static func impact(kind: String, pos: Vector3, normal: Vector3) -> void:
 	if _inst == null:
 		return
@@ -267,11 +297,13 @@ func _impact(kind: String, pos: Vector3, normal: Vector3) -> void:
 			_play("glass_break", pos, -2.0, randf_range(0.96, 1.05))
 		"wood":
 			_wood(pos, n)
+			_play("wood_hit", pos, -4.0, randf_range(0.92, 1.08))
 		"metal":
 			_sparks(pos, n, Color(1.0, 0.78, 0.35))
-			_play("armor_hit", pos, -4.0, 0.85)
+			_play("metal_hit", pos, -3.0, randf_range(0.94, 1.06))
 		_:
 			_concrete(pos, n)
+			_play("concrete_hit", pos, -5.0, randf_range(0.93, 1.07))
 
 
 ## 血雾：8~12 粒暗红小面片，沿法线喷 0.2~0.35 米，0.4 秒淡出。
@@ -402,7 +434,8 @@ func _play(name: String, pos: Vector3, volume_db: float, pitch: float) -> void:
 # ================================================================ 弹孔
 
 ## 在命中点贴一个弹孔。world_pos / normal 直接来自 intersect_ray 的结果。
-func bullet_hole(world_pos: Vector3, normal: Vector3) -> void:
+## kind 是表面材质（concrete/wood/metal/glass），缺省按混凝土，兼容旧调用方。
+func bullet_hole(world_pos: Vector3, normal: Vector3, kind := "concrete") -> void:
 	var scene := get_tree().current_scene
 	if scene == null:
 		return
@@ -411,6 +444,7 @@ func bullet_hole(world_pos: Vector3, normal: Vector3) -> void:
 	if n.is_zero_approx():
 		n = Vector3.UP
 
+	var hole_kind := kind if HOLE_SIZES.has(kind) else "concrete"
 	var decal: Decal = _take_decal(scene)
 	if decal == null:
 		return
@@ -424,11 +458,12 @@ func bullet_hole(world_pos: Vector3, normal: Vector3) -> void:
 
 	# 尺寸随机 ±15%，避免一眼看出同一张贴图重复。
 	var s := randf_range(0.85, 1.15)
-	decal.size = Vector3(0.22, 0.22, 0.35) * s
+	decal.texture_albedo = _get_texture(hole_kind)
+	decal.size = HOLE_SIZES[hole_kind] * s
 	# 沿法线外移 0.01，避免和墙面 z-fighting。
 	decal.global_transform = Transform3D(basis, world_pos + n * 0.01)
 
-	_spawn_dust(world_pos, n)
+	_spawn_surface_debris(hole_kind, world_pos, n)
 
 
 ## 取一个可用的 Decal：未满 180 个就新建，满了就环形复用最老的。
@@ -457,8 +492,7 @@ func _take_decal(scene: Node) -> Decal:
 
 func _create_decal() -> Decal:
 	var decal := Decal.new()
-	decal.texture_albedo = _get_texture()
-	decal.size = Vector3(0.22, 0.22, 0.35)  # z 是投射深度
+	decal.size = Vector3(0.22, 0.22, 0.35)  # z 是投射深度；具体材质尺寸由 bullet_hole 覆盖
 	decal.albedo_mix = 1.0
 	decal.distance_fade_enabled = true
 	decal.distance_fade_begin = 25.0
@@ -469,16 +503,28 @@ func _create_decal() -> Decal:
 	return decal
 
 
-## 弹孔贴图缓存，整个运行期只生成一次。
-func _get_texture() -> ImageTexture:
-	if _texture == null:
-		_texture = _build_texture()
-	return _texture
+## 弹孔贴图缓存（按材质各一张），整个运行期每种只生成一次。
+func _get_texture(kind: String) -> ImageTexture:
+	if not _textures.has(kind):
+		_textures[kind] = _build_texture(kind)
+	return _textures[kind]
 
 
-## 程序化画一张 128x128 弹孔：深色圆孔 + 浅灰外圈 + 放射状裂纹。
+## 按材质生成 128x128 弹孔贴图。
 ## alpha 直接写进 Image，Decal 用 albedo 的 alpha 决定叠加透明度。
-func _build_texture() -> ImageTexture:
+func _build_texture(kind: String) -> ImageTexture:
+	match kind:
+		"wood":
+			return _build_wood_texture()
+		"metal":
+			return _build_metal_texture()
+		"glass":
+			return _build_glass_texture()
+	return _build_concrete_texture()
+
+
+## 混凝土：深色圆孔 + 浅灰外圈 + 放射状裂纹。
+func _build_concrete_texture() -> ImageTexture:
 	var img := Image.create_empty(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.0, 0.0, 0.0, 0.0))
 
@@ -521,6 +567,112 @@ func _build_texture() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
+## 木头：深色孔 + 棕色毛边 + 沿木纹放射的劈裂木刺（长短不一、粗细分层）。
+func _build_wood_texture() -> ImageTexture:
+	var img := Image.create_empty(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var center := Vector2(TEX_SIZE * 0.5, TEX_SIZE * 0.5)
+	for y in TEX_SIZE:
+		for x in TEX_SIZE:
+			var d := center.distance_to(Vector2(x + 0.5, y + 0.5))
+			if d < 11.0:
+				var core_a := 0.95
+				if d > 8.0:
+					core_a = lerpf(0.95, 0.0, (d - 8.0) / 3.0)
+				img.set_pixel(x, y, Color(0.07, 0.045, 0.02, core_a))
+			elif d < 34.0:
+				# 一圈被崩开的浅棕木纤维底色。
+				var ring_a := lerpf(0.55, 0.0, (d - 11.0) / 23.0)
+				img.set_pixel(x, y, Color(0.50, 0.34, 0.17, ring_a))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20251116
+	# 12~16 根劈裂木刺：深色底刺 + 浅色高光，长短错开。
+	for i in rng.randi_range(12, 16):
+		var angle := TAU * float(i) / 14.0 + rng.randf_range(-0.25, 0.25)
+		var dir := Vector2(cos(angle), sin(angle))
+		var start := center + dir * rng.randf_range(3.0, 7.0)
+		var length := rng.randf_range(16.0, 44.0)
+		var end := start + dir.rotated(rng.randf_range(-0.18, 0.18)) * length
+		_plot_line(img, start, end, Color(0.20, 0.12, 0.06, rng.randf_range(0.55, 0.85)))
+		var highlight := start.lerp(end, rng.randf_range(0.35, 0.55)) + Vector2(-dir.y, dir.x) * rng.randf_range(1.0, 2.5)
+		_plot_line(img, highlight, end.lerp(highlight, 0.15), Color(0.74, 0.58, 0.34, rng.randf_range(0.45, 0.7)))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## 金属：利落的小穿孔 + 亮银色翻边（受挤压外翻的弹片环）+ 几道短划痕。
+func _build_metal_texture() -> ImageTexture:
+	var img := Image.create_empty(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var center := Vector2(TEX_SIZE * 0.5, TEX_SIZE * 0.5)
+	for y in TEX_SIZE:
+		for x in TEX_SIZE:
+			var d := center.distance_to(Vector2(x + 0.5, y + 0.5))
+			if d < 8.0:
+				var core_a := 0.97
+				if d > 6.0:
+					core_a = lerpf(0.97, 0.0, (d - 6.0) / 2.0)
+				img.set_pixel(x, y, Color(0.03, 0.03, 0.035, core_a))
+			elif d < 13.0:
+				# 翻边：内圈亮银、外缘渐隐回金属底色。
+				var lip_a := lerpf(0.9, 0.15, (d - 8.0) / 5.0)
+				img.set_pixel(x, y, Color(0.86, 0.88, 0.91, lip_a))
+			elif d < 22.0:
+				var scorch := lerpf(0.35, 0.0, (d - 13.0) / 9.0)
+				img.set_pixel(x, y, Color(0.10, 0.10, 0.11, scorch))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20251117
+	for i in rng.randi_range(3, 5):
+		var angle := rng.randf_range(0.0, TAU)
+		var dir := Vector2(cos(angle), sin(angle))
+		var start := center + dir * rng.randf_range(12.0, 20.0)
+		var end := start + dir.rotated(rng.randf_range(-0.4, 0.4)) * rng.randf_range(10.0, 24.0)
+		_plot_line(img, start, end, Color(0.80, 0.84, 0.88, rng.randf_range(0.35, 0.6)))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## 玻璃：小穿孔 + 从中心放射的长裂纹与少量同心碎纹，冷白色。
+func _build_glass_texture() -> ImageTexture:
+	var img := Image.create_empty(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var center := Vector2(TEX_SIZE * 0.5, TEX_SIZE * 0.5)
+	for y in TEX_SIZE:
+		for x in TEX_SIZE:
+			var d := center.distance_to(Vector2(x + 0.5, y + 0.5))
+			if d < 5.0:
+				var core_a := lerpf(0.85, 0.0, d / 5.0)
+				img.set_pixel(x, y, Color(0.06, 0.08, 0.10, core_a))
+			elif d < 10.0:
+				img.set_pixel(x, y, Color(0.88, 0.95, 1.0, lerpf(0.65, 0.0, (d - 5.0) / 5.0)))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20251118
+	var cracks := rng.randi_range(9, 12)
+	for i in cracks:
+		var angle := TAU * float(i) / float(cracks) + rng.randf_range(-0.22, 0.22)
+		var dir := Vector2(cos(angle), sin(angle))
+		var p := center + dir * 4.0
+		var length := rng.randf_range(24.0, 58.0)
+		var travelled := 0.0
+		while travelled < length:
+			var step := rng.randf_range(6.0, 11.0)
+			travelled += step
+			dir = dir.rotated(rng.randf_range(-0.4, 0.4))
+			var next := p + dir * step
+			_plot_line(img, p, next, Color(0.90, 0.96, 1.0, rng.randf_range(0.5, 0.82)))
+			p = next
+	# 两圈很淡的同心碎纹，像玻璃被顶起的一圈环裂。
+	for ring_r: float in [16.0, 27.0]:
+		var prev: Vector2 = center + Vector2(ring_r, 0.0)
+		for k in range(1, 25):
+			var a := TAU * float(k) / 24.0
+			var cur: Vector2 = center + Vector2(cos(a), sin(a)) * ring_r * rng.randf_range(0.94, 1.06)
+			_plot_line(img, prev, cur, Color(0.85, 0.93, 1.0, rng.randf_range(0.18, 0.32)))
+			prev = cur
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 ## 1px 宽的直线（逐像素取整插值）。裂纹只压暗 RGB，alpha 取两者较大值，
 ## 这样裂纹画在浅灰环上时不会被环的 alpha 盖掉，也不会在环上留下透明的缝。
 func _plot_line(img: Image, from: Vector2, to: Vector2, col: Color) -> void:
@@ -533,6 +685,19 @@ func _plot_line(img: Image, from: Vector2, to: Vector2, col: Color) -> void:
 			continue
 		var old := img.get_pixel(ix, iy)
 		img.set_pixel(ix, iy, Color(col.r, col.g, col.b, maxf(old.a, col.a)))
+
+
+## 弹孔附带碎屑：按材质选灰/木屑/火花/玻璃渣。复用池化发射器，不新建节点。
+func _spawn_surface_debris(kind: String, pos: Vector3, normal: Vector3) -> void:
+	match kind:
+		"wood":
+			_wood(pos, normal)
+		"metal":
+			_sparks(pos, normal, Color(1.0, 0.78, 0.35))
+		"glass":
+			_glass(pos, normal)
+		_:
+			_spawn_dust(pos, normal)
 
 
 ## 弹孔灰尘：6~8 粒灰粉沿法线喷出，0.45 秒消散。改成复用同一套池化发射器，

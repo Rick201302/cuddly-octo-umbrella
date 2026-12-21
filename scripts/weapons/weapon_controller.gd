@@ -2246,7 +2246,7 @@ func _fire() -> void:
 			else:
 				# 非伤害目标（墙/地面/家具）：留弹孔和灰尘；命中敌人走上面的血雾。
 				impact_kind = _surface_kind(collider)
-				HitFx.bullet_hole(hit.position, hit.normal)
+				HitFx.bullet_hole(hit.position, hit.normal, impact_kind)
 				# 弹着点附近的敌人会被近距离落弹压住，即使这一发没打中。
 				_suppress_near(hit.position)
 			# P1 命中特效的唯一入口。用 call() 而不是直接调用，
@@ -2327,24 +2327,8 @@ func _wears_helmet(collider: Object, part: String) -> bool:
 ##   带 metal/steel/car/barrel/container 的算金属；
 ##   其余（墙、地、屋顶、路障）一律按混凝土 —— 打墙起灰、打木头掉屑就够区分了。
 func _surface_kind(collider: Object) -> String:
-	if collider == null:
-		return "concrete"
-	if collider is BreakableGlass:
-		return "glass"
-	var node := collider as Node
-	if node == null:
-		return "concrete"
-	if node.is_in_group("target_dummies"):
-		# 训练靶是木头靶板。
-		return "wood"
-	var n := String(node.name).to_lower()
-	if n.find("wood") >= 0 or n.find("plank") >= 0 or n.find("crate") >= 0 or n.find("fence") >= 0:
-		return "wood"
-	if n.find("metal") >= 0 or n.find("steel") >= 0 or n.find("car") >= 0 \
-			or n.find("barrel") >= 0 or n.find("container") >= 0 or n.find("pipe") >= 0:
-		return "metal"
-	return "concrete"
-
+	# 统一由 HitFx 判定，保证弹孔、碎屑与命中音用的是同一种材质。
+	return HitFx.surface_kind_of(collider) if HitFx.has_method("surface_kind_of") else "concrete"
 
 ## 弹着点 3 米内的敌人吃一次压制：玩家用火力封锁掩体边缘时，对面会缩头。
 ## 直接命中的压制由 EnemyAgent.take_hit() 自己结算，这里只管落空的弹着点。

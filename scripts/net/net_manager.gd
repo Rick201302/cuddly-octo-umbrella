@@ -401,10 +401,8 @@ func _recv_remote_shot(origin: Vector3, dir: Vector3, sfx_id: String,
 	var collider = hit.get("collider")
 	if collider is CharacterBody3D or collider == null:
 		return
-	var kind := "concrete"
-	if collider.is_in_group("training_targets"):
-		kind = "metal"
-	HitFx.bullet_hole(hit["position"], hit["normal"])
+	var kind := HitFx.surface_kind_of(collider)
+	HitFx.bullet_hole(hit["position"], hit["normal"], kind)
 	if HitFx.has_method("impact"):
 		HitFx.call("impact", kind, hit["position"], hit["normal"])
 
