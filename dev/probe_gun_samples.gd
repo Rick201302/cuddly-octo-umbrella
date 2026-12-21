@@ -1,9 +1,9 @@
 extends Node
 
-## 枪声池自检：实例化 scripts/audio/sfx.gd，检查 16 个新 id 的真实池大小与 _pick() 稳定性。
+## 枪声池自检：实例化 scripts/audio/sfx.gd，检查 39 把枪各自 id 的真实池大小（=1）与 _pick() 稳定性。
 ## 用法: gml_engine.exe --headless --path . res://dev/probe_gun_samples.tscn
 
-const IDS := ["m4a1", "scar", "g36", "m14", "svd", "m24", "m249", "akm", "mp5", "mp7", "m870", "m9", "g17", "m1911", "p320", "deagle"]
+const IDS := ["ar15", "akm", "ak74", "scar_l", "g36c", "dmr", "svd", "m110", "m24", "m249", "rpk", "hk416", "mcx", "fal", "smg", "mp7", "m4s90", "aa12", "hk416x", "dmrx", "ump45x", "ash12", "spas12", "m40a5", "pistol", "glock17", "m1911", "p320", "deagle", "ak47", "ak74m", "ak12", "qbz95", "qjb95", "qbz191", "qbz192", "qbu191", "vector", "ump45"]
 
 func _ready() -> void:
 	var sfx: Node = load("res://scripts/audio/sfx.gd").new()

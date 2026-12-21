@@ -75,7 +75,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.55,
 		"mag": 30, "reserve": 180, "reload": 1.9,
 		"hip": 0.022, "ads": 0.003, "range": 300.0,
-		"optic": "iron_ar", "style": "rifle", "sfx": "m4a1", "price": 3300,
+		"optic": "iron_ar", "style": "rifle", "sfx": "ar15", "price": 3300,
 		"weight": 3.3,
 	},
 	{
@@ -105,7 +105,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.55,
 		"mag": 30, "reserve": 270, "reload": 2.05,
 		"hip": 0.0312, "ads": 0.0022, "range": 450.0,
-		"optic": "iron_ar", "style": "rifle", "len": 1.06, "sfx": "scar", "price": 4200,
+		"optic": "iron_ar", "style": "rifle", "len": 1.06, "sfx": "scar_l", "price": 4200,
 		"weight": 3.6,
 	},
 	{
@@ -115,7 +115,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.52,
 		"mag": 30, "reserve": 270, "reload": 2.1,
 		"hip": 0.0318, "ads": 0.0038, "range": 250.0,
-		"optic": "iron_ar", "style": "rifle", "len": 0.96, "sfx": "g36", "price": 2900,
+		"optic": "iron_ar", "style": "rifle", "len": 0.96, "sfx": "g36c", "price": 2900,
 		"weight": 3.2,
 	},
 	{
@@ -125,7 +125,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m80", "caliber_id": "762x51", "scale": 1.48,
 		"mag": 20, "reserve": 80, "reload": 2.4,
 		"hip": 0.05, "ads": 0.0016, "range": 280.0,
-		"optic": "iron_ar", "style": "sniper", "len": 1.06, "sfx": "m14", "price": 6200,
+		"optic": "iron_ar", "style": "sniper", "len": 1.06, "sfx": "dmr", "price": 6200,
 		"weight": 4.6,
 	},
 	{
@@ -146,7 +146,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m80", "caliber_id": "762x51", "scale": 1.05,
 		"mag": 20, "reserve": 100, "reload": 2.3,
 		"hip": 0.046, "ads": 0.00065, "range": 480.0,
-		"optic": "iron_ar", "style": "sniper", "len": 1.08, "sfx": "m14", "price": 4600,
+		"optic": "iron_ar", "style": "sniper", "len": 1.08, "sfx": "m110", "price": 4600,
 		"weight": 4.5,
 	},
 	{
@@ -178,7 +178,7 @@ const DATA := [
 		"ammo": "ammo_762x39_m43", "caliber_id": "762x39", "scale": 1.93,
 		"mag": 40, "reserve": 240, "reload": 2.6,
 		"hip": 0.04, "ads": 0.003, "range": 450.0,
-		"optic": "iron_ak", "style": "lmg", "len": 1.16, "sfx": "akm", "price": 5500,
+		"optic": "iron_ak", "style": "lmg", "len": 1.16, "sfx": "rpk", "price": 5500,
 		"weight": 6,
 	},
 	{
@@ -189,7 +189,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.72,
 		"mag": 30, "reserve": 240, "reload": 1.85,
 		"hip": 0.021, "ads": 0.0025, "range": 350.0,
-		"optic": "iron_ar", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 5800,
+		"optic": "iron_ar", "style": "rifle", "len": 1.0, "sfx": "hk416", "price": 5800,
 		"weight": 3.5,
 	},
 	{
@@ -200,7 +200,7 @@ const DATA := [
 		"ammo": "ammo_556_m855", "caliber_id": "556", "scale": 1.56,
 		"mag": 30, "reserve": 240, "reload": 1.85,
 		"hip": 0.024, "ads": 0.0022, "range": 380.0,
-		"optic": "iron_ar", "style": "rifle", "len": 0.94, "sfx": "m4a1", "price": 5200,
+		"optic": "iron_ar", "style": "rifle", "len": 0.94, "sfx": "mcx", "price": 5200,
 		"weight": 3.4,
 	},
 	{
@@ -211,7 +211,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m80", "caliber_id": "762x51", "scale": 1.60,
 		"mag": 20, "reserve": 100, "reload": 2.35,
 		"hip": 0.036, "ads": 0.0014, "range": 500.0,
-		"optic": "iron_ar", "style": "rifle", "len": 1.08, "sfx": "m14", "price": 6600,
+		"optic": "iron_ar", "style": "rifle", "len": 1.08, "sfx": "fal", "price": 6600,
 		"weight": 4.3,
 	},
 
@@ -223,7 +223,7 @@ const DATA := [
 		"ammo": "ammo_9mm_fmj", "caliber_id": "9mm", "scale": 1.44,
 		"mag": 35, "reserve": 210, "reload": 1.6,
 		"hip": 0.03, "ads": 0.008, "range": 90.0,
-		"optic": "iron_ar", "style": "smg", "sfx": "mp5", "price": 1800,
+		"optic": "iron_ar", "style": "smg", "sfx": "smg", "price": 1800,
 		"weight": 2.8,
 	},
 	{
@@ -245,7 +245,7 @@ const DATA := [
 		"mag": 7, "reserve": 56, "reload": 0.7,
 		"shell": true, "pellets": 9,
 		"hip": 0.07, "ads": 0.042, "range": 45.0,
-		"optic": "iron_ak", "style": "shotgun", "len": 0.98, "sfx": "m870", "price": 5200,
+		"optic": "iron_ak", "style": "shotgun", "len": 0.98, "sfx": "m4s90", "price": 5200,
 		"weight": 3.6,
 	},
 
@@ -262,7 +262,7 @@ const DATA := [
 		"mag": 20, "reserve": 56, "reload": 3.4,
 		"shell": false, "pellets": 8,
 		"hip": 0.06, "ads": 0.035, "range": 40.0,
-		"optic": "holo_sq", "style": "shotgun", "len": 1.0, "sfx": "m870", "price": 0,
+		"optic": "holo_sq", "style": "shotgun", "len": 1.0, "sfx": "aa12", "price": 0,
 		"weight": 22.0,
 	},
 
@@ -279,7 +279,7 @@ const DATA := [
 		"ammo": "ammo_556_m855a1", "caliber_id": "556", "scale": 1.86,
 		"mag": 35, "reserve": 240, "reload": 2.35,
 		"hip": 0.013, "ads": 0.0010, "range": 480.0,
-		"optic": "stack_1_6", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 0,
+		"optic": "stack_1_6", "style": "rifle", "len": 1.0, "sfx": "hk416x", "price": 0,
 		"weight": 4.4,
 	},
 	{
@@ -292,7 +292,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m118lr", "caliber_id": "762x51", "scale": 1.60,
 		"mag": 25, "reserve": 100, "reload": 2.2,
 		"hip": 0.055, "ads": 0.0005, "range": 560.0,
-		"optic": "scope6x", "style": "sniper", "len": 1.1, "sfx": "m14", "price": 0,
+		"optic": "scope6x", "style": "sniper", "len": 1.1, "sfx": "dmrx", "price": 0,
 		"weight": 5.6,
 	},
 	{
@@ -305,7 +305,7 @@ const DATA := [
 		"ammo": "ammo_45acp", "caliber_id": "45", "scale": 1.62,
 		"mag": 25, "reserve": 120, "reload": 2.0,
 		"hip": 0.018, "ads": 0.0009, "range": 200.0,
-		"optic": "reddot_micro", "style": "smg", "len": 1.05, "sfx": "ump45", "price": 0,
+		"optic": "reddot_micro", "style": "smg", "len": 1.05, "sfx": "ump45x", "price": 0,
 		"weight": 3.5,
 	},
 	{
@@ -321,7 +321,7 @@ const DATA := [
 		"mag": 10, "reserve": 30, "reload": 3.4,
 		"hip": 0.10, "ads": 0.030, "range": 150.0,
 		# 原厂配微型红点：12.7 后坐大，机械瞄具在连发时根本压不住准星。
-		"optic": "reddot_micro", "style": "rifle", "len": 1.02, "sfx": "qbu191", "price": 0,
+		"optic": "reddot_micro", "style": "rifle", "len": 1.02, "sfx": "ash12", "price": 0,
 		"weight": 5.2,
 	},
 
@@ -335,7 +335,7 @@ const DATA := [
 		"mag": 6, "reserve": 48, "reload": 0.75,
 		"shell": true, "pellets": 9,
 		"hip": 0.062, "ads": 0.030, "range": 55.0,
-		"optic": "iron_ak", "style": "shotgun", "len": 0.94, "sfx": "m870", "price": 5600,
+		"optic": "iron_ak", "style": "shotgun", "len": 0.94, "sfx": "spas12", "price": 5600,
 		"weight": 4.0,
 	},
 	{
@@ -346,7 +346,7 @@ const DATA := [
 		"ammo": "ammo_762x51_m118lr", "caliber_id": "762x51", "scale": 1.62,
 		"mag": 5, "reserve": 40, "reload": 3.0,
 		"hip": 0.058, "ads": 0.0009, "range": 800.0,
-		"optic": "iron_ar", "style": "sniper", "len": 1.2, "sfx": "m24", "price": 6400,
+		"optic": "iron_ar", "style": "sniper", "len": 1.2, "sfx": "m40a5", "price": 6400,
 		"weight": 4.4,
 	},
 
@@ -358,7 +358,7 @@ const DATA := [
 		"ammo": "ammo_9mm_fmj", "caliber_id": "9mm", "scale": 1.44,
 		"mag": 12, "reserve": 72, "reload": 1.5,
 		"hip": 0.025, "ads": 0.006, "range": 100.0,
-		"optic": "iron_pistol", "style": "pistol", "sfx": "m9", "price": 350,
+		"optic": "iron_pistol", "style": "pistol", "sfx": "pistol", "price": 350,
 		"weight": 0.95,
 	},
 	{
@@ -368,7 +368,7 @@ const DATA := [
 		"ammo": "ammo_9mm_fmj", "caliber_id": "9mm", "scale": 1.44,
 		"mag": 17, "reserve": 136, "reload": 1.55,
 		"hip": 0.0312, "ads": 0.0025, "range": 50.0,
-		"optic": "iron_pistol", "style": "pistol", "len": 0.96, "sfx": "g17", "price": 0,
+		"optic": "iron_pistol", "style": "pistol", "len": 0.96, "sfx": "glock17", "price": 0,
 		"weight": 0.9,
 	},
 	{
@@ -419,7 +419,7 @@ const DATA := [
 		"ammo": "ammo_762x39_m43", "caliber_id": "762x39", "scale": 1.93,
 		"mag": 30, "reserve": 180, "reload": 2.35,
 		"hip": 0.0375, "ads": 0.0032, "range": 300.0,
-		"optic": "iron_ak", "style": "rifle", "len": 1.02, "sfx": "akm", "price": 4300,
+		"optic": "iron_ak", "style": "rifle", "len": 1.02, "sfx": "ak47", "price": 4300,
 		"weight": 4.3,
 	},
 	{
@@ -430,7 +430,7 @@ const DATA := [
 		"ammo": "ammo_545_7n6", "caliber_id": "545", "scale": 1.7,
 		"mag": 30, "reserve": 240, "reload": 1.95,
 		"hip": 0.029, "ads": 0.0026, "range": 400.0,
-		"optic": "iron_ak", "style": "rifle", "len": 1.03, "sfx": "ak74", "price": 3800,
+		"optic": "iron_ak", "style": "rifle", "len": 1.03, "sfx": "ak74m", "price": 3800,
 		"weight": 3.4,
 	},
 	{
@@ -441,7 +441,7 @@ const DATA := [
 		"ammo": "ammo_545_7n10", "caliber_id": "545", "scale": 1.68,
 		"mag": 30, "reserve": 270, "reload": 1.8,
 		"hip": 0.0258, "ads": 0.0022, "range": 450.0,
-		"optic": "iron_ak", "style": "rifle", "len": 1.04, "sfx": "ak74", "price": 5400,
+		"optic": "iron_ak", "style": "rifle", "len": 1.04, "sfx": "ak12", "price": 5400,
 		"weight": 3.6,
 	},
 	{
@@ -452,7 +452,7 @@ const DATA := [
 		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.55,
 		"mag": 30, "reserve": 240, "reload": 2.05,
 		"hip": 0.0288, "ads": 0.0029, "range": 350.0,
-		"optic": "iron_ar", "style": "rifle", "len": 0.98, "sfx": "ak74", "price": 3600,
+		"optic": "iron_ar", "style": "rifle", "len": 0.98, "sfx": "qbz95", "price": 3600,
 		"weight": 3.4,
 	},
 	{
@@ -463,7 +463,7 @@ const DATA := [
 		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.55,
 		"mag": 75, "reserve": 300, "reload": 5.0,
 		"hip": 0.04, "ads": 0.0026, "range": 500.0,
-		"optic": "iron_ar", "style": "lmg", "len": 1.06, "sfx": "m249", "price": 6300,
+		"optic": "iron_ar", "style": "lmg", "len": 1.06, "sfx": "qjb95", "price": 6300,
 		"weight": 4.0,
 	},
 	{
@@ -474,7 +474,7 @@ const DATA := [
 		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.55,
 		"mag": 30, "reserve": 240, "reload": 1.9,
 		"hip": 0.025, "ads": 0.0022, "range": 420.0,
-		"optic": "iron_ar", "style": "rifle", "len": 1.0, "sfx": "m4a1", "price": 4800,
+		"optic": "iron_ar", "style": "rifle", "len": 1.0, "sfx": "qbz191", "price": 4800,
 		"weight": 3.3,
 	},
 	{
@@ -485,7 +485,7 @@ const DATA := [
 		"ammo": "ammo_58_dbp87", "caliber_id": "58", "scale": 1.46,
 		"mag": 30, "reserve": 240, "reload": 1.8,
 		"hip": 0.0282, "ads": 0.0029, "range": 260.0,
-		"optic": "iron_ar", "style": "rifle", "len": 0.86, "sfx": "m4a1", "price": 3400,
+		"optic": "iron_ar", "style": "rifle", "len": 0.86, "sfx": "qbz192", "price": 3400,
 		"weight": 2.9,
 	},
 	{
@@ -496,7 +496,7 @@ const DATA := [
 		"ammo": "ammo_58_dbp10", "caliber_id": "58", "scale": 1.72,
 		"mag": 20, "reserve": 100, "reload": 2.35,
 		"hip": 0.048, "ads": 0.0011, "range": 600.0,
-		"optic": "iron_ar", "style": "sniper", "len": 1.12, "sfx": "m14", "price": 5400,
+		"optic": "iron_ar", "style": "sniper", "len": 1.12, "sfx": "qbu191", "price": 5400,
 		"weight": 4.2,
 	},
 	{
@@ -507,7 +507,7 @@ const DATA := [
 		"ammo": "ammo_45acp", "caliber_id": "45", "scale": 1.35,
 		"mag": 25, "reserve": 150, "reload": 1.9,
 		"hip": 0.0275, "ads": 0.0034, "range": 150.0,
-		"optic": "iron_ar", "style": "smg", "len": 0.78, "sfx": "ump45", "price": 5400,
+		"optic": "iron_ar", "style": "smg", "len": 0.78, "sfx": "vector", "price": 5400,
 		"weight": 2.7,
 	},
 	{

@@ -32,15 +32,17 @@ var _shock_left := 0.0
 var _shock_total := 0.0
 
 ## 各枪械的基准音量（dB）。步枪类 -7、机枪 -6、狙击 -6、冲锋枪 -9、手枪 -10、霰弹 -5。
-## 末尾 5 项是 _sfx_for() 找不到专属音效时回退的通用 id，保证 gunshot_volume() 也能给出正确音量。
+## 末尾是旧 id 与口径回退 id，保证 gunshot_volume() 对回退结果也能给出正确音量。
 var _gunshot_db: Dictionary = {
-	# weapon_defs.gd 当前全部枪械 id（每把都有自己的音量，避免统一 -7 抹平枪型差异）
-	"ar15": -7.0, "scar_l": -7.0, "g36c": -7.0, "hk416": -7.0,
-	"m249": -6.0, "rpk": -6.5,
-	"akm": -7.0, "ak74": -7.0,
-	"dmr": -6.5, "m110": -6.5, "m24": -6.0, "svd": -6.0, "fal": -6.5,
-	"smg": -9.0, "mp7": -9.0, "ump45": -9.0,
-	"m4s90": -5.0,
+	# weapon_defs.gd 当前全部 39 把枪（每把都有自己的音量，避免统一 -7 抹平枪型差异）
+	"ar15": -7.0, "scar_l": -7.0, "g36c": -7.0, "hk416": -7.0, "hk416x": -7.0, "mcx": -7.0,
+	"ak47": -7.0, "ak74m": -7.0, "ak74": -7.0, "ak12": -7.0, "akm": -7.0,
+	"qbz95": -7.0, "qbz191": -7.0, "qbz192": -7.0, "qbu191": -7.0,
+	"m249": -6.0, "rpk": -6.5, "qjb95": -6.5,
+	"dmr": -6.5, "dmrx": -6.5, "m110": -6.5, "fal": -6.5, "ash12": -6.0,
+	"m24": -6.0, "svd": -6.0, "m40a5": -6.0,
+	"smg": -9.0, "mp7": -9.0, "ump45": -9.0, "ump45x": -9.0, "vector": -9.0,
+	"m4s90": -5.0, "aa12": -5.0, "spas12": -5.0,
 	"pistol": -10.0, "glock17": -10.0, "m1911": -10.0,
 	"p320": -10.0, "deagle": -8.5,
 	# 旧 id 与口径回退（_sfx_for() 找不到专属音效时用）
@@ -73,41 +75,21 @@ var _gunshot_pitch_base: Dictionary = {
 ## 池子保留成数组只是为了让以后给同型号补第二条时不用改加载逻辑。
 ## 素材全部是可商用的 CC0 现场录音，逐条来源/许可见 tools/fetch_gun_sounds.md。
 const GUN_SAMPLE_DIR := "res://assets/audio/guns/"
+## 39 把枪各一条独立录音，文件名与枪 id 相同；每把枪的 weapon_defs.gd "sfx" 也等于自己的 id。
+## 同一把枪永远只播这一条，不会出现前几发一个声、后几发另一个声。
 const GUN_SAMPLE_POOLS := {
-	"ak47": ["ak47"],
-	"ak74m": ["ak74m"],
-	"ak12": ["ak12"],
-	"qbz95": ["qbz95"],
-	"qjb95": ["qjb95"],
-	"qbz191": ["qbz191"],
-	"qbz192": ["qbz192"],
-	"qbu191": ["qbu191"],
-	"vector": ["vector"],
-	"ump45": ["ump45"],
-	"m4a1": ["m4a1"],
-	"scar": ["scar"],
-	"g36": ["g36"],
-	"m14": ["m14"],
-	"svd": ["svd"],
-	"m24": ["m24"],
-	"m249": ["m249"],
-	"akm": ["akm"],
-	"mp5": ["mp5"],
-	"mp7": ["mp7"],
-	"m870": ["m870"],
-	"m9": ["m9"],
-	"g17": ["g17"],
-	"m1911": ["m1911"],
-	"p320": ["p320"],
-	"deagle": ["deagle"],
+	"ar15": ["ar15"], "akm": ["akm"], "ak74": ["ak74"], "scar_l": ["scar_l"], "g36c": ["g36c"],
+	"dmr": ["dmr"], "svd": ["svd"], "m110": ["m110"], "m24": ["m24"], "m249": ["m249"],
+	"rpk": ["rpk"], "hk416": ["hk416"], "mcx": ["mcx"], "fal": ["fal"], "smg": ["smg"],
+	"mp7": ["mp7"], "m4s90": ["m4s90"], "aa12": ["aa12"], "hk416x": ["hk416x"], "dmrx": ["dmrx"],
+	"ump45x": ["ump45x"], "ash12": ["ash12"], "spas12": ["spas12"], "m40a5": ["m40a5"], "pistol": ["pistol"],
+	"glock17": ["glock17"], "m1911": ["m1911"], "p320": ["p320"], "deagle": ["deagle"], "ak47": ["ak47"],
+	"ak74m": ["ak74m"], "ak12": ["ak12"], "qbz95": ["qbz95"], "qjb95": ["qjb95"], "qbz191": ["qbz191"],
+	"qbz192": ["qbz192"], "qbu191": ["qbu191"], "vector": ["vector"], "ump45": ["ump45"],
 }
-## weapon_defs.gd 里的 sfx 字符串 → 实际出声的枪名。声音层只拿得到 sfx 字符串，
-## 所以共用同一个 id 的几把枪必然听到同一把枪的录音（例：ak74m / ak12 / qbz95 都是 "ak74"）。
-## 一个 id 只对应一把枪，不给同一把枪准备第二条备胎录音——那正是"每发换音色"的来源。
-const GUN_SFX_ALIAS := {
-	"ak74": "ak74m",
-	"ump45": "ump45",
-}
+## 不再有共享别名：旧 id（m4a1/scar/g36/m14/mp5/m870/m9/g17）只保留给旧存档或回退逻辑，
+## weapon_defs.gd 里已没有任何一把枪使用它们。
+const GUN_SFX_ALIAS := {}
 
 ## 已载入真实样本的 sfx id：这些 id 直接使用素材原始音高，不再乘合成音的补偿系数。
 var _gun_sample_ids: Dictionary = {}
@@ -288,12 +270,13 @@ func _load_suppressed() -> void:
 		"shotgun": ["supp_shotgun_1"],
 	}
 	var guns := {
-		"rifle": ["ar15", "scar_l", "g36c", "hk416", "m249", "rpk", "ak74", "akm",
-			"fal", "dmr", "m110", "m4a1", "scar", "g36", "m14"],
-		"smg": ["smg", "mp7", "ump45", "mp5"],
+		"rifle": ["ar15", "scar_l", "g36c", "hk416", "hk416x", "mcx", "ak47", "ak74m", "ak74", "ak12", "akm",
+			"qbz95", "qbz191", "qbz192", "qbu191", "fal", "dmr", "dmrx", "m110", "ash12", "m249", "rpk", "qjb95",
+			"m4a1", "scar", "g36", "m14"],
+		"smg": ["smg", "mp7", "ump45", "ump45x", "vector", "mp5"],
 		"pistol": ["pistol", "glock17", "m1911", "p320", "deagle", "m9", "g17"],
-		"sniper": ["m24", "svd"],
-		"shotgun": ["m4s90", "m870"],
+		"sniper": ["m24", "svd", "m40a5"],
+		"shotgun": ["m4s90", "aa12", "spas12", "m870"],
 	}
 	for key: String in buckets:
 		var arr: Array = []

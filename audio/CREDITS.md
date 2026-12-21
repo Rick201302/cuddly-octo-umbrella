@@ -8,6 +8,10 @@
 | `bullet_whiz_real_1.ogg` | https://freesound.org/people/modusmogulus/sounds/789222/ | modusmogulus | CC0 1.0 | 1.33 秒 | Freesound 公开预览 OGG（原始文件为 32 bit WAV）。作者用甩鞭实录的 fly-by 破空声，单独一声，无枪声/爆炸。预览直链：https://cdn.freesound.org/previews/789/789222_15956618-lq.ogg |
 | `heli_rotor_real.mp3` | https://freesound.org/people/qubodup/sounds/187681/ | qubodup | CC0 1.0 | 6.32 秒 | 军机旋翼循环声，作者从美国政府机构的公开视频提取（原视频属公有领域）。取的是 CDN HQ 预览 MP3（117 KB / 48 kHz 立体声），未取原始 FLAC（389 KB），随包体积增加约 0.12 MB。用于「直升机扫射」支援的掠过音，循环播放并跟随机体做距离衰减。下载日期 2026-11-22。 |
 
+## 未消音枪声（2026-12-21 重制）
+
+`assets/audio/guns/` 下的 39 条枪声（每把枪一条固定单发音）全部来自 **Free Firearm Sound Library**（Ben Jaszczak，CC0 1.0），经 GitHub 镜像 [buddingmonkey/FreeFirearmsSFXLibrary](https://github.com/buddingmonkey/FreeFirearmsSFXLibrary) 获取，许可全文见该仓库 `LICENSE`。逐枪源录音、选发、重采样/降调与响度处理见 `tools/fetch_gun_sounds.md`，重建脚本为 `tools/build_gun_sounds_ffsl.py`。
+
 ## 消音器枪声（2026-12-07 新增）
 
 装消音器的枪不再把原枪录音拧小音量，而是换成真实消音枪的现场录音。原始素材取自 Freesound 的 **CC0 1.0** 条目（作者放弃全部权利，可商用、可修改、无需署名），下面是溯源记录。

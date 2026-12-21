@@ -1,166 +1,120 @@
-# 枪声素材来源与授权
+# 枪声素材来源与授权（2026-12-21 重制）
 
-全工程 26 把枪的真实单发音（上一轮换的 10 把 + 本轮新增的 16 把），来源只有两处，**都是 CC0 1.0**，可商用、免署名（仍在此记录作者以示出处）：
+项目里 39 把枪的**未消音单发音**全部来自同一个来源，**CC0 1.0**，可商用、可修改、免署名（此处记录作者与出处以示追溯）：
 
-1. **Free Firearm Sound Library**（Ben Jaszczak，2014 Kickstarter 的实弹射击档案，CC0 1.0）。
-   原站在线包 194 MB、到本机只有约 12 KB/s，改用 GitHub 上的完整镜像
-   [buddingmonkey/FreeFirearmsSFXLibrary](https://github.com/buddingmonkey/FreeFirearmsSFXLibrary)
-   （仓库 `LICENSE` 为 CC0 1.0 全文），只按需取 `Prepared SFX/` 下的单条音轨。
-   镜像里每条都是**多发的连续录音**，本次从里面剪出单发。
-2. **Freesound CC0 录音**（上一轮就在用，本轮保留两条，见下表）：ak74m 的 5.45 Saiga 实录、
-   qjb95 的步枪重枪声。
+- **Free Firearm Sound Library**（Ben Jaszczak，2014 Kickstarter 的实弹射击档案，许可 CC0 1.0）。
+  原站在线包到本机很慢，改用 GitHub 完整镜像
+  [buddingmonkey/FreeFirearmsSFXLibrary](https://github.com/buddingmonkey/FreeFirearmsSFXLibrary)
+  （仓库 `LICENSE` 为 CC0 1.0 全文），下载 `Prepared SFX/` 下 56 条录音轨用于筛选与切分。
+- 下载与切分日期：2026-12-21。不再沿用旧版的 Freesound 两条样本（698984 / 710084）与 26 条旧成品。
 
-下载/处理日期：2026-12-12。成品统一 **44.1 kHz / 单声道 / 16-bit PCM WAV**。
+成品统一放在 `assets/audio/guns/<gun_id>.wav`：**44.1 kHz / 单声道 / 16-bit PCM WAV**，共 39 条。
 
-## 处理链
+## 为什么不会再出现“前几发一个声、后几发另一个声”
 
-从整段录音里按短时 RMS 包络找起音 → 把 0.25 s 内的密集起音归并成一发（连发的枪口反射会被
-误判成第二发）→ 取起音前 2 ms 起、截 ≤1.2 s → 去尾部静音（保留 30 ms 余量）→ 3 ms 淡入 /
-30 ms 淡出 → 峰值归一到 **-1 dBFS** → 重采样到 44.1 kHz、单声道、16-bit PCM。
-导入 Godot 时 `compress/mode=0`（PCM），保住瞬态。处理脚本是临时脚本，未入库。
+- 每把枪只对应**一条**成品（单元素样本池），`weapon_defs.gd` 的 `"sfx"` 就是该枪自己的 id（39 把枪 39 个不同 id）；
+- 同一把枪每次开火播的都是同一条波形，只在音量与音高上做 ±2.5% / ±1 dB 的随机微差（`sfx.gd` 的 `play_shot` / `play_shot_at`）；
+- 39 把枪的源录音 `(目录, take)` **互不重复**，且每条成品只切**一发**（不是从连发录音里各取不同发拼成多元素轮换池）；
+- 连发/点射录音（C_27P、C_29P、C_36P 等）默认不用；只有 ak74m、ak12 取了点射的最后一发，取的是单发本身而非把连发段带进成品；切完逐条检查过发声簇数量为 1。
+
+## 处理链（已入库脚本 `tools/build_gun_sounds_ffsl.py`）
+
+```
+python tools/build_gun_sounds_ffsl.py <prepared_dir> <out_dir>
+```
+
+1. 读 FFSL 的 96 kHz / 24-bit / stereo WAV，解码并混为单声道。
+2. 2 ms RMS 包络找发声簇：阈值 `max(噪声20分位+22dB, -22dB)`，50 ms 内间隙合并，**0.5 s 内的次峰归为同一发**（枪口反射、枪机声随首发一起保留，不会被误剪成“第二发”，也不会被截掉）。
+3. 选发：`auto` 在单发簇里挑电平接近中位、尾音余量足够的一发；`last_burst` 取点射最后一发。每个 take 只出现一次。
+4. 起点 = 起音帧前 4 ms；尾音截到低于 `max(噪声+12dB, 峰值-50dB)` 后 35 ms；成品时长限制在 0.6–1.35 s；40 ms 余弦淡出、2 ms 淡入。
+5. 自写带限 sinc 重采样到 44.1 kHz；`pitch < 1` 的枪在同一步直接降调，保持口径/定位差异（见下表 pitch 列）。
+6. 响度：以**前 200 ms 的 RMS** 为目标（-20 dBFS），增益取 `min(RMS 增益, 峰值上限增益)`：近距离录音或压缩过的过响轨被压下来，峰值不超过 -1 dBFS；本来就偏轻的样本不硬抬，保留原始动态。
+7. 输出 44.1 kHz / 16-bit / mono PCM WAV。Godot 导入参数 `compress/mode=0`（PCM），保住瞬态。
 
 ## 逐枪对应表
 
-| 枪 id | 口径 | 素材文件 | 素材来源 | 作者 | 许可 | 原录音时长 | 成品时长 | 成品峰值 |
+“取发”列编号按该 take 自动检测到的发声簇顺序，括号里是源录音内的起音时间；“成品峰值 / 前200ms RMS”单位 dBFS。
+
+| 枪 id | 名称 | 口径 | FFSL 源录音（实录枪型） | 取发 | 成品时长 s | pitch | 峰值 dBFS | 前200ms RMS dBFS |
 |---|---|---|---|---|---|---|---|---|
-| ak47 | 7.62x39 | ak47.wav | FFSL `Prepared SFX/AK-47/C_31P.wav`（第 1 发） | Ben Jaszczak | CC0 1.0 | 8.78 s | 1.200 s | -1.00 dBFS |
-| ak74m | 5.45x39 | ak74m.wav | [Izhmash Saiga MK Ver. 030](https://freesound.org/people/areniporgen/sounds/698984/)（保留，未换） | areniporgen | CC0 1.0 | 11.265 s | 0.803 s | -1.00 dBFS |
-| ak12 | 5.45x39 | ak12.wav | FFSL `Prepared SFX/AK-47/C_29P.wav`（第 2 发，起音 1.350 s） | Ben Jaszczak | CC0 1.0 | 8.66 s | 0.450 s | -1.00 dBFS |
-| qbz95 | 5.8x42 | qbz95.wav | FFSL `Prepared SFX/AR-15/D_32P.wav`（第 1 发） | Ben Jaszczak | CC0 1.0 | 10.22 s | 0.685 s | -1.00 dBFS |
-| qjb95 | 5.8x42 | qjb95.wav | [Rifle gunshot, one shot](https://freesound.org/people/felix.blume/sounds/710084/)（保留，未换） | felix.blume | CC0 1.0 | 4.264 s | 0.434 s | -1.00 dBFS |
-| qbz191 | 5.8x42 | qbz191.wav | FFSL `Prepared SFX/AR-15/D_24P.wav`（第 1 发） | Ben Jaszczak | CC0 1.0 | 6.49 s | 1.200 s | -1.00 dBFS |
-| qbz192 | 5.8x42 | qbz192.wav | FFSL `Prepared SFX/AR-15/D_32P.wav`（第 2 发，起音 5.650 s） | Ben Jaszczak | CC0 1.0 | 10.22 s | 0.466 s | -1.00 dBFS |
-| qbu191 | 5.8x42 | qbu191.wav | FFSL `Prepared SFX/SKS/U_19P.wav`（第 1 发） | Ben Jaszczak | CC0 1.0 | 17.67 s | 1.200 s | -1.00 dBFS |
-| vector | .45 ACP | vector.wav | FFSL `Prepared SFX/1911/A_42P.wav`（第 1 发） | Ben Jaszczak | CC0 1.0 | 9.52 s | 0.682 s | -1.00 dBFS |
-| ump45 | .45 ACP | ump45.wav | FFSL `Prepared SFX/1911/A_34P.wav`（第 1 发） | Ben Jaszczak | CC0 1.0 | 9.93 s | 1.200 s | -1.00 dBFS |
-| m4a1 | 5.56x45 | m4a1.wav | FFSL `Prepared SFX/AR-15/D_24P.wav`（第 2 发，起音 3.910 s） | Ben Jaszczak | CC0 1.0 | 6.49 s | 1.200 s | -1.00 dBFS |
-| scar | 7.62x51 | scar.wav | FFSL `Prepared SFX/Savage 10 .300 Blackout/T_17P.wav`（第 1 发，起音 0.862 s） | Ben Jaszczak | CC0 1.0 | 7.63 s | 1.200 s | -1.00 dBFS |
-| g36 | 5.56x45 | g36.wav | FFSL `Prepared SFX/AR-15/D_32P.wav`（第 1 发，起音 0.703 s） | Ben Jaszczak | CC0 1.0 | 10.22 s | 1.177 s | -1.00 dBFS |
-| m14 | 7.62x51 | m14.wav | FFSL `Prepared SFX/SKS/U_14P.wav`（第 1 发，起音 3.576 s） | Ben Jaszczak | CC0 1.0 | 21.66 s | 1.140 s | -1.00 dBFS |
-| svd | 7.62x54R | svd.wav | FFSL `Prepared SFX/Mosin Nagant/M_21P.wav`（第 2 发，起音 5.019 s） | Ben Jaszczak | CC0 1.0 | 17.12 s | 0.811 s | -1.00 dBFS |
-| m24 | 7.62x51 | m24.wav | FFSL `Prepared SFX/Tikka/W_24P.wav`（第 1 发，起音 0.754 s） | Ben Jaszczak | CC0 1.0 | 9.27 s | 1.200 s | -1.00 dBFS |
-| m249 | 5.56x45 | m249.wav | FFSL `Prepared SFX/SKS/U_19P.wav`（第 5 发，起音 12.785 s） | Ben Jaszczak | CC0 1.0 | 17.67 s | 1.200 s | -1.00 dBFS |
-| akm | 7.62x39 | akm.wav | FFSL `Prepared SFX/AK-47/C_28P.wav`（第 2 发，起音 3.257 s） | Ben Jaszczak | CC0 1.0 | 12.47 s | 1.143 s | -1.00 dBFS |
-| mp5 | 9x19 | mp5.wav | FFSL `Prepared SFX/PPSh/P_16P.wav`（第 7 发，起音 12.999 s） | Ben Jaszczak | CC0 1.0 | 16.36 s | 1.200 s | -1.00 dBFS |
-| mp7 | 4.6x30 | mp7.wav | FFSL `Prepared SFX/PPSh/P_16P.wav`（第 1 发，起音 0.291 s） | Ben Jaszczak | CC0 1.0 | 16.36 s | 1.200 s | -1.00 dBFS |
-| m870 | 12 号霰弹 | m870.wav | FFSL `Prepared SFX/Mossberg/N_26P.wav`（第 1 发，起音 0.786 s） | Ben Jaszczak | CC0 1.0 | 11.46 s | 1.200 s | -1.00 dBFS |
-| m9 | 9x19 | m9.wav | FFSL `Prepared SFX/Walther PPQ/X_31P.wav`（第 1 发，起音 1.085 s） | Ben Jaszczak | CC0 1.0 | 9.47 s | 1.200 s | -1.00 dBFS |
-| g17 | 9x19 | g17.wav | FFSL `Prepared SFX/Walther PPQ/X_31P.wav`（第 2 发，起音 5.242 s） | Ben Jaszczak | CC0 1.0 | 9.47 s | 1.200 s | -1.00 dBFS |
-| m1911 | .45 ACP | m1911.wav | FFSL `Prepared SFX/1911/A_34P.wav`（第 5 发，起音 6.654 s） | Ben Jaszczak | CC0 1.0 | 9.93 s | 1.200 s | -1.00 dBFS |
-| p320 | 9x19 | p320.wav | FFSL `Prepared SFX/Bersa/F_41P.wav`（第 1 发，起音 0.438 s） | Ben Jaszczak | CC0 1.0 | 8.37 s | 1.200 s | -1.00 dBFS |
-| deagle | .50 AE | deagle.wav | FFSL `Prepared SFX/1917/B_16P.wav`（第 1 发，起音 0.606 s） | Ben Jaszczak | CC0 1.0 | 9.84 s | 1.200 s | -1.00 dBFS |
+| ar15 | M4A1 | 5.56x45mm | FFSL `Prepared SFX/AR-15/D_24P.wav`（AR-15（5.56x45）） | 第 1 发（起音 0.58s） | 1.350 | 1.00 | -1.0 | -20.3 |
+| akm | AKM | 7.62x39mm | FFSL `Prepared SFX/AK-47/C_31P.wav`（AK-47（7.62x39）） | 第 1 发（起音 0.35s） | 1.350 | 1.00 | -1.0 | -23.2 |
+| ak74 | AK-74 | 5.45x39mm | FFSL `Prepared SFX/AK-47/C_34P.wav`（AK-47（7.62x39）） | 第 3 发（起音 9.11s） | 1.350 | 1.00 | -1.3 | -20.0 |
+| scar_l | SCAR-L | 5.56x45mm | FFSL `Prepared SFX/SKS/U_19P.wav`（SKS（7.62x39）） | 第 3 发（起音 12.78s） | 1.350 | 1.00 | -1.0 | -21.2 |
+| g36c | G36C | 5.56x45mm | FFSL `Prepared SFX/Marlin 336/I_17P.wav`（Marlin 336 杠杆（.30-30）） | 第 1 发（起音 0.61s） | 1.350 | 1.00 | -1.0 | -21.0 |
+| dmr | MK14 | 7.62x51mm | FFSL `Prepared SFX/1917/B_16P.wav`（Springfield 1917 栓动（.30-06）） | 第 1 发（起音 0.63s） | 1.350 | 1.00 | -1.0 | -20.7 |
+| svd | SVD | 7.62x54R | FFSL `Prepared SFX/Mosin Nagant/M_21P.wav`（Mosin Nagant（7.62x54R）） | 第 2 发（起音 5.01s） | 0.600 | 1.00 | -1.0 | -20.8 |
+| m110 | M110 SASS | 7.62x51mm | FFSL `Prepared SFX/Arisaka/E_18P.wav`（Arisaka 栓动） | 第 1 发（起音 0.38s） | 1.350 | 1.00 | -1.0 | -20.2 |
+| m24 | AW50 | 12.99mm | FFSL `Prepared SFX/Tikka/W_24P.wav`（Tikka 栓动） | 第 1 发（起音 0.77s） | 1.269 | 0.94 | -2.1 | -20.0 |
+| m249 | M249 SAW | 5.56x45mm | FFSL `Prepared SFX/PPSh/P_30P.wav`（PPSh-41（7.62x25 冲锋枪）） | 第 3 发（起音 8.24s） | 1.107 | 0.82 | -1.0 | -21.7 |
+| rpk | RPK | 7.62x39mm | FFSL `Prepared SFX/SKS/U_14P.wav`（SKS（7.62x39）） | 第 4 发（起音 13.29s） | 0.822 | 1.00 | -1.0 | -22.0 |
+| hk416 | HK416 | 5.56x45mm | FFSL `Prepared SFX/AR-15/D_32P.wav`（AR-15（5.56x45）） | 第 1 发（起音 0.70s） | 1.350 | 1.00 | -1.0 | -22.9 |
+| mcx | MCX | 5.56x45mm | FFSL `Prepared SFX/Savage 10 .300 Blackout/T_27P.wav`（Savage 10（.300 BLK）） | 第 1 发（起音 0.95s） | 0.600 | 1.00 | -1.0 | -22.3 |
+| fal | FN FAL | 7.62x51mm | FFSL `Prepared SFX/Arisaka/E_25P.wav`（Arisaka 栓动） | 第 1 发（起音 0.52s） | 1.350 | 1.00 | -2.2 | -20.0 |
+| smg | MP5A3 | 9x19mm | FFSL `Prepared SFX/Carl Gustav M45/G_20P.wav`（Carl Gustav M45（9mm 冲锋枪）） | 第 2 发（起音 2.25s） | 1.350 | 1.00 | -1.0 | -23.8 |
+| mp7 | MP7A1 | 4.6x30mm | FFSL `Prepared SFX/PPSh/P_22P.wav`（PPSh-41（7.62x25 冲锋枪）） | 第 1 发（起音 1.14s） | 1.350 | 1.00 | -3.1 | -20.0 |
+| m4s90 | Benelli M4 | 12 Gauge | FFSL `Prepared SFX/Nova/O_17P.wav`（Benelli Nova（12 号泵动）） | 第 1 发（起音 0.69s） | 1.350 | 1.00 | -1.0 | -20.9 |
+| aa12 | AA-12 | 12 Gauge | FFSL `Prepared SFX/CD/H_16P.wav`（Charles Daly（12 号半自动）） | 第 1 发（起音 0.60s） | 1.350 | 1.00 | -2.2 | -20.0 |
+| hk416x | HK416 · 破晓 | 5.56x45mm | FFSL `Prepared SFX/Savage 10 .300 Blackout/T_17P.wav`（Savage 10（.300 BLK）） | 第 1 发（起音 0.86s） | 1.350 | 1.00 | -1.0 | -22.4 |
+| dmrx | MK14 · 猎手 | 7.62x51mm | FFSL `Prepared SFX/1917/B_24P.wav`（Springfield 1917 栓动（.30-06）） | 第 1 发（起音 1.30s） | 1.042 | 1.00 | -3.4 | -20.0 |
+| ump45x | UMP45 · 玄鸦 | .45 ACP | FFSL `Prepared SFX/PPSh/P_18P.wav`（PPSh-41（7.62x25 冲锋枪）） | 第 4 发（起音 11.72s） | 1.215 | 0.90 | -2.5 | -20.0 |
+| ash12 | ASH-12 · 铁砧 | 12.7x55mm | FFSL `Prepared SFX/PPSh/P_34P.wav`（PPSh-41（7.62x25 冲锋枪）） | 第 1 发（起音 0.72s） | 1.080 | 0.80 | -3.2 | -20.0 |
+| spas12 | SPAS-12 | 12 Gauge | FFSL `Prepared SFX/Model 12/K_17P.wav`（Winchester Model 12（12 号泵动）） | 第 1 发（起音 0.90s） | 1.350 | 1.00 | -1.0 | -20.4 |
+| m40a5 | M40A5 | 7.62x51mm | FFSL `Prepared SFX/Tikka/W_29P.wav`（Tikka 栓动） | 第 1 发（起音 0.57s） | 1.080 | 1.00 | -4.6 | -20.0 |
+| pistol | M9 | 9x19mm | FFSL `Prepared SFX/Walther PPQ/X_31P.wav`（Walther PPQ（9mm 手枪）） | 第 1 发（起音 1.08s） | 1.350 | 1.00 | -1.0 | -22.7 |
+| glock17 | Glock 17 | 9x19mm | FFSL `Prepared SFX/Walther PPQ/X_39P.wav`（Walther PPQ（9mm 手枪）） | 第 2 发（起音 6.44s） | 0.600 | 1.00 | -1.0 | -22.3 |
+| m1911 | M1911A1 | .45 ACP | FFSL `Prepared SFX/1911/A_34P.wav`（1911（.45 手枪）） | 第 1 发（起音 1.54s） | 1.350 | 1.00 | -3.1 | -20.0 |
+| p320 | P320 | 9x19mm | FFSL `Prepared SFX/Bersa/F_41P.wav`（Bersa（.380 手枪）） | 第 1 发（起音 0.43s） | 1.282 | 0.95 | -1.0 | -21.8 |
+| deagle | 沙漠之鹰 | .50 AE | FFSL `Prepared SFX/1911/A_42P.wav`（1911（.45 手枪）） | 第 1 发（起音 0.94s） | 0.714 | 0.84 | -1.0 | -22.2 |
+| ak47 | AK-47 | 7.62x39mm | FFSL `Prepared SFX/AK-47/C_28P.wav`（AK-47（7.62x39）） | 第 4 发（起音 9.15s） | 0.658 | 1.00 | -1.0 | -20.7 |
+| ak74m | AK-74M | 5.45x39mm | FFSL `Prepared SFX/AK-47/C_27P.wav`（AK-47（7.62x39）） | 点射最后一发（起音 6.65s） | 0.588 | 0.98 | -1.0 | -22.2 |
+| ak12 | AK-12 | 5.45x39mm | FFSL `Prepared SFX/AK-47/C_36P.wav`（AK-47（7.62x39）） | 点射最后一发（起音 9.09s） | 1.309 | 0.97 | -7.6 | -20.0 |
+| qbz95 | QBZ95-1 | 5.8x42mm | FFSL `Prepared SFX/Marlin 336/I_22P.wav`（Marlin 336 杠杆（.30-30）） | 第 1 发（起音 0.74s） | 0.600 | 1.00 | -1.0 | -21.2 |
+| qjb95 | QJB95-1 | 5.8x42mm | FFSL `Prepared SFX/PPSh/P_32P.wav`（PPSh-41（7.62x25 冲锋枪）） | 第 1 发（起音 0.80s） | 1.161 | 0.86 | -1.5 | -20.0 |
+| qbz191 | QBZ191 | 5.8x42mm | FFSL `Prepared SFX/Model 1894/L_17P.wav`（Winchester Model 1894 杠杆（.32）） | 第 1 发（起音 0.59s） | 1.350 | 1.00 | -1.3 | -20.0 |
+| qbz192 | QBZ192 | 5.8x42mm | FFSL `Prepared SFX/Model 1894/L_23P.wav`（Winchester Model 1894 杠杆（.32）） | 第 1 发（起音 0.57s） | 0.700 | 1.00 | -1.0 | -21.0 |
+| qbu191 | QBU191 | 5.8x42mm | FFSL `Prepared SFX/Mosin Nagant/M_26P.wav`（Mosin Nagant（7.62x54R）） | 第 3 发（起音 10.74s） | 1.350 | 1.00 | -2.6 | -20.0 |
+| vector | Vector | .45 ACP | FFSL `Prepared SFX/PPSh/P_16P.wav`（PPSh-41（7.62x25 冲锋枪）） | 第 2 发（起音 5.25s） | 1.282 | 0.95 | -1.0 | -20.2 |
+| ump45 | UMP45 | .45 ACP | FFSL `Prepared SFX/Carl Gustav M45/G_31P.wav`（Carl Gustav M45（9mm 冲锋枪）） | 第 1 发（起音 0.31s） | 0.600 | 1.00 | -1.0 | -23.1 |
 
-FFSL 文件路径都相对于镜像仓库根目录；单条文件页 =
-`https://github.com/buddingmonkey/FreeFirearmsSFXLibrary/blob/main/Prepared%20SFX/<枪型>/<文件>.wav`。
+FFSL 文件页 = `https://github.com/buddingmonkey/FreeFirearmsSFXLibrary/blob/main/Prepared%20SFX/<目录>/<take>.wav`。
 
-保留下来的两条 Freesound 预览直链（上一轮下载用）：
-- 698984: https://cdn.freesound.org/previews/698/698984_15072041-lq.ogg
-- 710084: https://cdn.freesound.org/previews/710/710084_1661766-lq.ogg
+## 与真实型号的对应关系（如实说明）
 
-## 音色差异（实测频谱重心，越低越闷）
+FFSL 只录了 20 余种枪，公开可商用素材里也没有 5.8x42 中国枪族、SCAR、G36、M4、M14、M110、SVD、M249、Vector、UMP45 等全部本体。本表按**枪型/弹药级别最接近**的实录分配，并且保证同一把枪独占一条 take：
 
-| 枪 | 频谱重心 | 成品时长 | 听感取向 |
-|---|---|---|---|
-| ak47 | 1821 Hz | 1.200 s | 三把 AK 里最闷最重，低频占主导 |
-| ak74m | 2997 Hz | 0.803 s | 5.45 的高频脆响，尾音短 |
-| ak12 | 2805 Hz | 0.450 s | 同族的脆，但截得更短促 |
-| qbz191 / qbz95 / qbz192 | 2528 / 2311 / 2266 Hz | 1.200 / 0.685 / 0.466 s | 5.56 AR 的中间威力音色，三段各取不同发 |
-| qbu191 | 2127 Hz | 1.200 s | 7.62 半自动的厚尾音（精确射手） |
-| ump45 | 2726 Hz | 1.200 s | .45 ACP 手枪弹的闷 thump |
-| vector | 3098 Hz | 0.682 s | 同口径但更脆、更短，接近高射速冲锋枪 |
-| m4a1 | 2504 Hz | 1.200 s | AR-15 第 2 发的中间威力，尾音完整 |
-| g36 | 2412 Hz | 1.177 s | 与 qbz95 同一条起音，只把尾音留长（见下） |
-| scar | 3113 Hz | 1.200 s | .300 BLK 的干脆高频，比 7.62 步枪更利 |
-| m14 | 2583 Hz | 1.140 s | 7.62 半自动的厚尾，和 qbu191 分开取不同发 |
-| svd | 2309 Hz | 0.811 s | 7.62x54R 栓动的低沉一击，尾音偏短 |
-| m24 | 2587 Hz | 1.200 s | 栓动狙击，中频厚、尾音长 |
-| m249 | 2071 Hz | 1.200 s | 全表最闷重，摆明是压制用的机枪声 |
-| akm | 2715 Hz | 1.143 s | 真 AK-47 第 2 发，与 ak47.wav 不同一条 |
-| mp5 | 1783 Hz | 1.200 s | 9mm 但录音位置偏远，闷 thump（见下） |
-| mp7 | 4052 Hz | 1.200 s | 全表最尖，小口径高射速该有的脆 |
-| m870 | 2675 Hz | 1.200 s | 12 号霰弹的低频推力 |
-| m9 | 3481 Hz | 1.200 s | 9mm 手枪的高频 snap |
-| g17 | 3344 Hz | 1.200 s | 同一支 PPQ 的另一发，比 m9 略沉 |
-| m1911 | 2751 Hz | 1.200 s | .45 ACP 手枪弹的闷 thump |
-| p320 | 2520 Hz | 1.200 s | .380 小口径手枪，比 m9/g17 闷 |
-| deagle | 2602 Hz | 1.200 s | .45 左轮的厚重一击，代表 .50 AE 的体量 |
+| FFSL 实录 | 分配给的枪（游戏内 id） |
+|---|---|
+| AK-47（7.62x39） | akm、ak47、ak74、ak74m、ak12（AK 家族；5.45/5.56 衍生型用 AK-47 实录近似） |
+| AR-15（5.56x45） | ar15(M4A1)、hk416（同口径直接对应） |
+| SKS（7.62x39） | scar_l、rpk（中间威力步枪/班用支援，近似） |
+| Marlin 336 杠杆（.30-30） | g36c、qbz95（5.56 / 5.8 步枪的近似，不用手枪或霰弹顶替） |
+| Model 1894 杠杆（.32） | qbz191、qbz192 |
+| Springfield 1917 栓动（.30-06） | dmr(MK14)、dmrx(MK14·猎手)（大口径步枪近似） |
+| Arisaka 栓动 | m110、fal |
+| Mosin Nagant（7.62x54R） | svd（同弹种）、qbu191 |
+| Tikka 栓动 | m24(AW50)、m40a5（降调 0.94） |
+| Savage 10（.300 BLK） | mcx、hk416x |
+| PPSh-41（7.62x25 冲锋枪） | mp7、vector（降调 0.95）、ump45x（0.90）、ash12（0.80）、qjb95（0.86）、m249（0.82，重机枪用降调拉低沉） |
+| Carl Gustav M45（9mm 冲锋枪） | smg(MP5A3)、ump45（.45 ACP 用冲锋枪体量近似） |
+| Benelli Nova / Charles Daly / Winchester Model 12（12 号霰弹） | m4s90、aa12、spas12 |
+| Walther PPQ（9mm） | pistol(M9)、glock17 |
+| Bersa（.380） | p320（降调 0.95） |
+| 1911（.45） | m1911、deagle（降调 0.84，用大口径手枪体量代表 .50 AE） |
 
-## 判断"没必要换"的两把
-
-- **ak74m**：原本就是 5.45x39 的 Izhmash Saiga 实录，口径完全对得上，频谱重心 2997 Hz 也正好是
-  "AK-74 那一口脆"，换掉只会更差。
-- **qjb95**：班用机枪要的是长尾重枪声，原来这条（felix.blume）频谱重心 1775 Hz、0.434 s，重得够；
-  FFSL 里没有机枪，拿步枪顶只会更薄。
-
-## 口径上的取舍（如实说明）
-
-1. **7.62x39（ak47 / ak12）**：FFSL 里就是真 AK-47 的实弹录音，同型号同口径。
-2. **5.45x39（ak74m）**：Freesound 的 Saiga MK 030（5.45x39 民用 AK）实录，同口径保留。
-3. **5.8x42（qbz95 / qjb95 / qbz191 / qbz192 / qbu191）**：公开可商用素材里仍然**没有** 5.8x42
-   中国枪族的现场录音（Freesound、OpenGameArt、FFSL 都没有）。这四把换过素材的用的是
-   **5.56x45 AR-15 与 7.62x39 SKS 的实弹录音**——同属中间威力步枪弹，没有拿手枪弹或霰弹顶替；
-   精确射手位的 qbu191 特意选 SKS 那条厚尾音。qjb95 保留原有 5.8 机枪向样本。
-4. **.45 ACP（vector / ump45）**：CC0 库里没有 UMP45 / Vector 本身的录音，改用 FFSL 的
-   **1911 .45 ACP 实弹**，两条音轨分别取更闷（ump45）和更脆（vector）的一发。比上一轮的
-   "Thompson 冲锋枪 + 1911 五发" 更接近 .45 的 thump，但仍不是冲锋枪本体的声音。
-5. **7.62x39 / 7.62x51 / 7.62x54R（akm / scar / m14 / m24 / svd）**：FFSL 里没有 SCAR、M14、M24、
-   SVD 本体，但同一口径级别的实弹录音够用：akm 直接用**真 AK-47**（C_28P，与 ak47.wav 用的
-   C_31P 不是同一条录音）；scar 用 **Savage 10 .300 Blackout**（.300 BLK 是 7.62 级弹道）；
-   m14 用 **SKS 7.62x39** 的厚尾音；m24 用 **Tikka 栓动**；svd 用 **Mosin Nagant 7.62x54R**——
-   和 SVD 同弹种，是整张表里口径对得最准的一条。
-6. **5.56x45（m4a1 / g36 / m249）**：FFSL 的 5.56 实弹只有 AR-15 的两个文件、共 4 发，
-   其中 3 发已经被上一轮的 qbz95（D_32P 第 1 发）、qbz191（D_24P 第 1 发）、
-   qbz192（D_32P 第 2 发）占用。本轮把第 4 发（D_24P 第 2 发）给了用得最多的 m4a1，
-   **g36 只能复用 qbz95 那条起音**（同为 D_32P 第 1 发），靠更长的尾音（1.177 s vs 0.685 s）
-   和更短促的成品时长来区分——这是全表唯一一处"两条成品来自同一发起音"，
-   要彻底分开得等有新的 CC0 5.56 素材。m249 是班用机枪，要长尾重声，改用 **SKS 第 5 发**
-   （7.62x39 的重尾），比拿 5.56 步枪顶更接近机枪的体量。
-7. **9x19 / .380 / .45（mp5 / mp7 / m9 / g17 / p320 / m1911 / deagle）**：
-   - m9、g17 用 **Walther PPQ** 的两发不同起音（1.085 s / 5.242 s），两支手枪听得出差别；
-   - p320 用 **Bersa .380**（比 9mm 略闷，正好对上 P320 的定位）；
-   - m1911 用 **1911 .45** 的第 5 发（与 ump45 / vector 用的第 1 发不是同一发）；
-   - deagle 用 **1917 .45 左轮**，用大口径左轮的体量代表 .50 AE；
-   - mp7 用 **PPSh 7.62x25** 第 1 发（小口径高射速的尖），mp5 用同一条录音的第 7 发。
-     MP5 原本想用 **Carl Gustav M45（9mm）**，但那条录音的几发间隔只有 0.27 s，
-     截 1.2 s 必然把相邻枪声卷进来，只能放弃（素材已下载，见"排除掉的素材"）。
-
-## 排除掉的素材
-
-- freesound 865984 `ak74m_fire`、865985 `m4carbine_fire`、865993 `mp5_fire`（作者 db465）：
-  页面注明是**物理合成**的，不是现场录音，不符合要求。
-- OpenGameArt "The Free Firearm Sound Library" 页面（同名整包 194 MB / 7z），到本机 12 KB/s，
-  下载不现实；改用上面的 GitHub 镜像按文件取。
-- OpenGameArt 其余 CC0 枪声（Tabasco 的 Mosin/SKS/CZ-52、kurt 的 .22 系列等）大多是栓动/小口径，
-  已经有对应素材用于 `audio/` 下的其他枪，本次不重复占用。
-- **FFSL `Carl Gustav M45/G_24P.wav`（9mm 冲锋枪，2.69 MB）**：已下载并分析，但这条录音里
-  相邻枪声只隔 0.27 s，截 1.2 s 一定会把别的枪声卷进尾巴，而最后一发（第 5 发）离麦克风偏远、
-  频谱重心只有 2558 Hz（其它候选都在 3300 Hz 以上），做出来是闷掉的一击。
-   两条都不合格，最终 MP5 改用 PPSh 的第 7 发。
-- **FFSL `AK-47/C_34P.wav`（16.9 MB）**：每两发一组、第二发低 8–13 dB 且频谱明显更闷，
-   怀疑是两支枪/两次换位，剪出来的单发音色不稳定，未采用。
+- **5.8x42（qbz95 / qbz191 / qbz192 / qbu191 / qjb95）**：公开素材仍无该口径实录，用步枪/精确射手/班用机枪级别的实录近似，未用手枪弹或霰弹顶替。
+- **.45 ACP（ump45 / ump45x / vector）**：FFSL 没有这三把枪本体，改用 1911 与瑞典 K 冲锋枪的 .45/9mm 级实录并降调接近。
+- 以上“近似”只影响**听感像哪一类枪**，不影响“每把枪一条固定录音”的稳定性；如需更贴近真实型号，只能补充可商用的对应实录并另开一条 take。
 
 ## 代码侧的接法
 
 `scripts/audio/sfx.gd`：
 
-- `GUN_SAMPLE_POOLS`：**枪名 → 该枪唯一的样本**（26 个键、每个池子只有 1 条），
-  所以同一把枪每次开火放的都是同一条录音。
-- `GUN_SFX_ALIAS`：weapon_defs.gd 里的 sfx 字符串 → 实际出声的枪名。
-  weapon_defs 的 sfx 字段是共享的（ak74m / ak12 / qbz95 都是 `"ak74"`），声音层只拿得到这个字符串，
-  所以共用同一个 id 的几把枪听的是同一把枪的录音：
+- `GUN_SAMPLE_POOLS`：**39 个枪 id → 该枪唯一的同名样本**（每个池子 1 条），文件在 `assets/audio/guns/<id>.wav`。
+- `GUN_SFX_ALIAS`：已清空（`{}`）。旧 id（m4a1 / scar / g36 / m14 / mp5 / m870 / m9 / g17）只有在旧存档或 `_sfx_for()` 口径回退时才会出现，不再有武器定义使用它们。
+- `_gunshot_db`：补齐 39 个枪 id 的基准音量（步枪 -7、机枪 -6～-6.5、狙击 -6、冲锋枪 -9、手枪 -10、霰弹 -5、ash12 -6、deagle -8.5）。
+- `_load_suppressed()` 的分类表补全全部 39 个枪 id（rifle / smg / pistol / sniper / shotgun），带消音器时仍走 `audio/supp_*.wav`，不会因缺映射误落到别的桶。
+- `scripts/weapons/weapon_defs.gd`：39 把枪的 `"sfx"` 全部改为自身 id。
+- `dev/probe_gun_samples.gd`：检查列表扩到 39 个 id，断言每个 id 的样本池大小 = 1，且连续 `_pick()` 返回同一 `AudioStream`。
 
-| sfx id | 指向的枪 | 现在听到的素材 |
-|---|---|---|
-| ak74 | ak74m | ak74m.wav |
-| ump45 | ump45 | ump45.wav |
-
-  本轮之后 akm / m249 / m4a1 / m14 四条别名已经删掉，各自有了自己的录音。
-  仍然"共用"的只剩三类，都是**刻意保留**的：
-  1. 上面两条别名：ak74（ak74m / ak12 / qbz95 都传 `"ak74"`）、ump45；
-  2. weapon_defs.gd 里本来就把同一个 sfx 字符串写给多把枪：m14 服务 MK14 / M110 / FN FAL，
-     m24 服务 AW50 / M40A5，m870 服务 Benelli M4 / SPAS-12（按要求没有改 weapon_defs.gd）；
-  3. g36 与 qbz95 共用 AR-15 D_32P 第 1 发的起音（5.56 素材只有 4 发，见口径取舍第 6 条）。
-
-- 微差只有两项：音高 ±2.5%（调用方传的 ±6% 对真实样本夹窄）、音量 ±1 dB。
-- 回退链一条没删：池子文件缺失 → `_load_real()` 的通用录音 → `_build_synth()` 的合成音；
-  连 id 都没有时 `weapon_controller._sfx_for()` 按口径落到 `rifle/smg/sniper/pistol/shotgun`。
+消音器枪声（`audio/supp_*.wav`）的来源另见 `audio/CREDITS.md`。
