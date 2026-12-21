@@ -6,6 +6,31 @@ const DlcManagerScript := preload("res://scripts/game/dlc_manager.gd")
 ## 兵种参数表。数值直接决定战斗手感，改这里不用碰 AI 逻辑。
 
 
+## 兵种 -> 兵体 GLB（头部方案）。用户决定按兵种混用，且所有角色一律遮脸：
+##   普通兵 = A（默认 soldier_body.glb：分体双镜片护目镜 + 半面呼吸器）
+##   重装   = B（soldier_body_heavy.glb：全切盔 + 全面罩 + 双大滤罐）
+##   侦察   = C（soldier_body_scout.glb：宽护目镜 + 战术面巾）
+## 三份兵体都由 tools/gen_soldier_glb.py 导出，13 骨契约与 5 个材质名不变。
+## DLC 仍可用 content.models["character:<kind>"] 覆盖。
+const BODY_GLB_BY_KIND := {
+	"heavy": "res://assets/characters/soldier_body_heavy.glb",
+	"juggernaut": "res://assets/characters/soldier_body_heavy.glb",
+	"sniper": "res://assets/characters/soldier_body_scout.glb",
+	"scout": "res://assets/characters/soldier_body_scout.glb",
+	"assassin": "res://assets/characters/soldier_body_scout.glb",
+}
+
+
+## 按兵种补上兵体路径；已经带 body_glb 的（DLC 覆盖）原样返回。
+static func _with_body_glb(raw: Dictionary) -> Dictionary:
+	var kind := String(raw.get("kind", ""))
+	if raw.has("body_glb") or not BODY_GLB_BY_KIND.has(kind):
+		return raw
+	var out := raw.duplicate(true)
+	out["body_glb"] = BODY_GLB_BY_KIND[kind]
+	return out
+
+
 static func all() -> Array[Dictionary]:
 	var out: Array[Dictionary] = [_rifleman(), _rusher(), _medic(), _sniper(), _heavy(), _grenadier(),
 		_commander(), _shotgunner(), _scout(), _sapper(), _assassin(), _juggernaut(), _boss()]
@@ -13,6 +38,8 @@ static func all() -> Array[Dictionary]:
 		if String(raw.get("kind", "")) == "":
 			continue
 		out.append(raw)
+	for i in out.size():
+		out[i] = _with_body_glb(out[i])
 	return out
 
 
@@ -22,11 +49,11 @@ static func all() -> Array[Dictionary]:
 ## 多一个 kind 只会得到一个"没有阶段、不会召唤"的普通敌人。
 static func by_kind(kind: String, elite_boss: bool = false) -> Dictionary:
 	if elite_boss and kind == "boss":
-		return _dlc_apply(_boss(true))
+		return _dlc_apply(_with_body_glb(_boss(true)))
 	for t: Dictionary in all():
 		if String(t["kind"]) == kind:
 			return _dlc_apply(t)
-	return _dlc_apply(_rifleman())
+	return _dlc_apply(_with_body_glb(_rifleman()))
 
 
 ## DLC 对兵种的补丁：content.enemy_overrides[kind] 逐字段覆盖，
@@ -509,4 +536,6 @@ static func _boss(elite: bool = false) -> Dictionary:
 		# 专属机枪标记：EnemyAgent._build_humanoid 看到这个才走 Boss 枪模/护甲分支，
 		# 玩家武器表里没有它，掉落仍走 LOOT_BY_KIND 的 m249。
 		"boss_gun": true,
+		# 终局 Boss（生涯第 60 章 / shadow_final）走专属 boss_body_elite.glb 与独立手臂网格。
+		"elite_boss": elite,
 	}

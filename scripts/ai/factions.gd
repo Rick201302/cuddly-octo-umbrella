@@ -137,6 +137,8 @@ static func apply_modifiers(id: String, type_def: Dictionary) -> Dictionary:
 
 	_apply_armor(out, f, kind)
 	_apply_palette(out, f, kind)
+	if bool(f.get("shadow_visual", false)):
+		out["shadow_visual"] = true
 	return out
 
 
@@ -348,6 +350,8 @@ static func _blackfox() -> Dictionary:
 		"armor_bonus_by_kind": {"commander": 1, "sniper": 1, "grenadier": 1},
 		# 全员热成像：敌人可透烟观察，代价是中远距离散布偏大（见 EnemyAgent._fire_round）。
 		"thermal_all": true,
+		# 暗影专属折面黑甲（带红色眼缝 / 胸核 / 尖刺肩甲），见 enemy.gd SHADOW_BODY_BY_KIND。
+		"shadow_visual": true,
 		"palette": {
 			"rifleman": {"body": Color(0.06, 0.065, 0.075), "gear": Color(0.03, 0.03, 0.035)},
 			"rusher": {"body": Color(0.07, 0.07, 0.08), "gear": Color(0.035, 0.035, 0.04)},
@@ -429,6 +433,7 @@ static func _shadow_final() -> Dictionary:
 		# 满级甲：3+2 被夹回 3，原本 1~2 级的兵种（指挥/狙击/步枪/卫生员）一起升满。
 		"armor_delta": 2,
 		"thermal_all": true,
+		"shadow_visual": true,
 		# 终局派系只服务生涯第 60 张合同，不该出现在普通部署的势力列表里；
 		# 部署台目前只按 id 过滤 boss_squad，这个键留给 UI 侧后续接。
 		"hidden_in_deploy": true,

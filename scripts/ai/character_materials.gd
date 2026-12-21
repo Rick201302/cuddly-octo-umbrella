@@ -322,3 +322,9 @@ static func boss_mask() -> StandardMaterial3D:
 static func boss_lens() -> StandardMaterial3D:
 	return _make("boss_lens", Color(0.30, 0.035, 0.020), 0.55, 0.14,
 		null, 0.0, 0.0, 0.0, false, 0.0)
+
+
+## 终局 Boss 的熔红发光体（六眼、胸核、獠牙槽）：暗场里的唯一光源。
+static func boss_accent() -> StandardMaterial3D:
+	return _make("boss_accent", Color(0.62, 0.035, 0.018), 0.10, 0.35,
+		null, 0.0, 0.0, 0.0, false, 2.2)
