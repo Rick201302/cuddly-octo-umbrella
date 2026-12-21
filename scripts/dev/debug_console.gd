@@ -14,6 +14,7 @@ const CareerContractsScript := preload("res://scripts/game/career_contracts.gd")
 ## 指令表：名字 -> {usage, desc}。实现按名字分派，免得再维护两份清单。
 const COMMANDS := {
 	"debug": {"usage": "debug", "desc": "解锁本局调试权限（每局需要输一次）"},
+	"hardcore": {"usage": "hardcore [on|off]", "desc": "硬核模式开/关（默认关：单一血条、手点配装、无限体力、无负重移速惩罚）"},
 	"help": {"usage": "help [指令]", "desc": "列出全部指令，或查看单条指令用法"},
 	"god": {"usage": "god", "desc": "无敌开/关（同时停掉失血）"},
 	"ammo": {"usage": "ammo", "desc": "无限弹药开/关"},
@@ -87,6 +88,10 @@ func reset_round() -> void:
 	Engine.time_scale = 1.0
 	_set_one_shot(false)
 	_lines.clear()
+	_history.clear()
+	_history_index = -1
+	_input_line.clear()
+	_apply_locked_style()
 	_refresh_output()
 	_refresh_state()
 
@@ -117,60 +122,56 @@ func _build() -> void:
 	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(vbox)
 
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 12)
-	vbox.add_child(header)
-
-	var title := Label.new()
-	title.text = "调试终端"
-	title.add_theme_font_size_override("font_size", 18)
-	header.add_child(title)
-
-	_state_label = Label.new()
-	_state_label.add_theme_font_size_override("font_size", 12)
-	_state_label.add_theme_color_override("font_color", TacticalUIScript.TEXT_MUTED)
-	_state_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header.add_child(_state_label)
-
-	var hint := Label.new()
-	hint.text = "~ 关闭　TAB 补全"
-	hint.add_theme_font_size_override("font_size", 11)
-	hint.add_theme_color_override("font_color", TacticalUIScript.TEXT_FAINT)
-	header.add_child(hint)
-
-	vbox.add_child(TacticalUIScript.hline())
-
 	_output = RichTextLabel.new()
 	_output.bbcode_enabled = true
 	_output.scroll_following = true
 	_output.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_output.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_output.add_theme_font_size_override("normal_font_size", 13)
 	_output.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(_output)
 
-	vbox.add_child(TacticalUIScript.hline())
-
-	var prompt := HBoxContainer.new()
-	prompt.add_theme_constant_override("separation", 8)
-	vbox.add_child(prompt)
-
-	var caret := Label.new()
-	caret.text = ">"
-	caret.add_theme_font_size_override("font_size", 14)
-	prompt.add_child(caret)
-
 	_input_line = LineEdit.new()
 	_input_line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_input_line.placeholder_text = "输入 help 查看指令"
+	_input_line.placeholder_text = ""
 	_input_line.add_theme_font_size_override("font_size", 14)
 	_input_line.text_submitted.connect(_on_submit)
 	_input_line.focus_entered.connect(_refresh_state)
 	_input_line.focus_exited.connect(_refresh_state)
-	prompt.add_child(_input_line)
+	vbox.add_child(_input_line)
 
-	_say("调试终端就绪。输入 [b]debug[/b] 解锁本局调试权限。")
-	_say("未解锁时只能使用 help；解锁后输入 help 查看全部指令。")
+	_apply_locked_style()
 	_refresh_state()
+
+
+## 未解锁时整个终端只是一块纯黑屏：输出、占位、光标、回显一律不可见。
+func _apply_locked_style() -> void:
+	if _output != null:
+		_output.visible = _unlocked
+	if _input_line == null:
+		return
+	var color_keys := ["font_color", "caret_color", "selection_color", "font_placeholder_color"]
+	var style_keys := ["normal", "focus", "read_only"]
+	if _unlocked:
+		for k in color_keys:
+			_input_line.remove_theme_color_override(k)
+		for k in style_keys:
+			_input_line.remove_theme_stylebox_override(k)
+	else:
+		var invisible := Color(0, 0, 0, 0)
+		for k in color_keys:
+			_input_line.add_theme_color_override(k, invisible)
+		for k in style_keys:
+			_input_line.add_theme_stylebox_override(k, StyleBoxEmpty.new())
+
+
+func _unlock() -> void:
+	if _unlocked:
+		return
+	_unlocked = true
+	GameState.cheat_mode = true
+	_apply_locked_style()
+	_refresh_output()
 
 
 func _input(event: InputEvent) -> void:
@@ -210,10 +211,13 @@ func _toggle(force_open := true) -> void:
 		return
 	visible = want
 	if visible:
+		if not _unlocked:
+			_input_line.clear()
 		_input_line.grab_focus()
-		# 打开时把上一帧的提示刷新一下，顺便让玩家看清权限状态。
 		_refresh_state()
 	else:
+		if not _unlocked:
+			_input_line.clear()
 		_input_line.release_focus()
 	_apply_mouse_state()
 
@@ -235,6 +239,10 @@ func _on_submit(text: String) -> void:
 	_input_line.clear()
 	if line.is_empty():
 		return
+	if not _unlocked:
+		# 盲态只认 debug：不记历史、不回显、不提示。
+		_execute(line)
+		return
 	_history.insert(0, line)
 	if _history.size() > HISTORY_LIMIT:
 		_history.resize(HISTORY_LIMIT)
@@ -247,22 +255,19 @@ func _execute(line: String) -> void:
 	var parts := line.split(" ", false)
 	var cmd := parts[0].to_lower()
 	var args := parts.slice(1)
+	# 没输 debug 之前连 help、未知指令都静默丢弃：终端只认 debug 这一条。
+	if not _unlocked:
+		if cmd == "debug" and args.is_empty():
+			_unlock()
+		return
 	if not COMMANDS.has(cmd):
 		_say("未知指令：%s（输入 help 查看）" % cmd)
 		return
-	# 没输 debug 之前连 help 都不给：终端只认 debug 这一条。
-	if not _unlocked and cmd != "debug":
-		_say("无权限：先输入 debug 解锁本局调试。")
-		return
 	match cmd:
 		"debug":
-			if _unlocked:
-				_say("本局已经解锁过了。")
-			else:
-				_unlocked = true
-				GameState.cheat_mode = true
-				_say("已解锁本局调试权限。输入 help 查看指令。")
-				_refresh_state()
+			_say("本局已经解锁过了。")
+		"hardcore":
+			_hardcore(args)
 		"help":
 			_help(args)
 		"god":
@@ -346,6 +351,24 @@ func _help(args: Array) -> void:
 			_say("[b]%s[/b]  — %s" % [String(info["usage"]), String(info["desc"])])
 		else:
 			_say("没有这条指令：%s" % name)
+
+
+func _hardcore(args: Array) -> void:
+	var want := not GameState.hardcore_mode
+	if not args.is_empty():
+		match String(args[0]).to_lower():
+			"on", "1", "true", "开":
+				want = true
+			"off", "0", "false", "关":
+				want = false
+			_:
+				_say("用法：hardcore [on|off]")
+				return
+	GameState.set_hardcore_mode(want)
+	if player != null and is_instance_valid(player):
+		player.apply_hardcore_mode(want)
+	var detail := "七部位伤势/流血/骨折/负重体力/塔科夫配装" if want else "单一血条/手点配装/无限体力/无负重移速惩罚"
+	_say("硬核模式：%s（%s）" % [_on_off(want), detail])
 
 
 func _speed(args: Array) -> void:
@@ -579,8 +602,11 @@ func _damage(args: Array) -> void:
 	if not args.is_empty():
 		amount = maxf(0.0, String(args[0]).to_float())
 	player.take_hit(amount, "chest")
-	_say("造成 %.0f 点伤害（当前血压 %s，血容量 %d cc）。" % [
-		amount, player.blood_pressure_text(), int(player.blood)])
+	if player.is_hardcore():
+		_say("造成 %.0f 点伤害（当前血压 %s，血容量 %d cc）。" % [
+			amount, player.blood_pressure_text(), int(player.blood)])
+	else:
+		_say("造成 %.0f 点伤害（当前生命 %d%%）。" % [amount, int(round(player.blood_ratio() * 100.0))])
 
 
 func _carry() -> void:
@@ -612,6 +638,8 @@ func _carry() -> void:
 # ================================================================ 补全与历史
 
 func _complete() -> void:
+	if not _unlocked:
+		return
 	var text := _input_line.text
 	var space := text.find(" ")
 	if space < 0:
@@ -706,6 +734,8 @@ func _item_ids() -> Array[String]:
 
 
 func _history_step(direction: int) -> void:
+	if not _unlocked:
+		return
 	if _history.is_empty():
 		return
 	_history_index = clampi(_history_index + direction, -1, _history.size() - 1)
@@ -716,6 +746,8 @@ func _history_step(direction: int) -> void:
 # ================================================================ 输出
 
 func _say(text: String) -> void:
+	if not _unlocked:
+		return
 	_lines.append(text)
 	if _lines.size() > LINE_LIMIT:
 		_lines = _lines.slice(_lines.size() - LINE_LIMIT)
@@ -724,6 +756,9 @@ func _say(text: String) -> void:
 
 func _refresh_output() -> void:
 	if _output == null:
+		return
+	if not _unlocked:
+		_output.text = ""
 		return
 	var merged := "\n".join(_lines)
 	_output.text = merged

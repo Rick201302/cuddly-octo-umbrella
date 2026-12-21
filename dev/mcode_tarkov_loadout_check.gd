@@ -25,6 +25,8 @@ func _on_deployed() -> void:
 
 func _ready() -> void:
 	GameState.skip_save_load = true
+	# 本套回归硬核模式下的塔科夫式仓库/出战盘。
+	GameState.set_hardcore_mode(true)
 	GameState.economy_enabled = true
 	GameState.infinite_funds = false
 	GameState.credits = 500000

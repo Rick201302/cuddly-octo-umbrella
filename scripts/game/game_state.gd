@@ -1,5 +1,8 @@
 extends Node
 
+## 硬核模式开关变化（默认关闭；调试控制台可随时切回）。
+signal hardcore_changed(enabled: bool)
+
 ## 全局状态（autoload）。
 ## 难度不再缩放敌人伤害，而是决定这个派系能组织哪些协同战术、养得起多少兵。
 ## 玩家的装备挂在 player_loadout 上；敌人各自持有自己的 Loadout。
@@ -242,6 +245,16 @@ var test_speed_mult := 1.0
 var test_invisible := false
 ## F1 面板是否打开。HUD 只在作弊模式下显示"剩余敌人"这类元信息。
 var cheat_mode := false
+## 硬核模式：七部位/流血/骨折/疼痛/倒地、负重与体力限制、塔科夫配装。
+## 默认关闭，走单一血条 + 手点配装；只在本局内存中生效，不写存档。
+var hardcore_mode := false
+
+
+func set_hardcore_mode(on: bool) -> void:
+	if hardcore_mode == on:
+		return
+	hardcore_mode = on
+	hardcore_changed.emit(on)
 
 # ---- 经济系统 ----
 # 收入：击杀奖励实时入账 + 任务结算（清剿奖励）。

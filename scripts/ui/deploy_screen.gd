@@ -227,8 +227,37 @@ var _inspect_hovered := ""
 var _inspect_hovered_gear_id := ""
 
 
+func _ready() -> void:
+	if not GameState.hardcore_changed.is_connected(_on_hardcore_changed):
+		GameState.hardcore_changed.connect(_on_hardcore_changed)
+
+
 func _is_deathmatch() -> bool:
 	return GameState.is_deathmatch()
+
+
+## 当前模式下这个一级分页是否显示。
+## 非硬核（默认）走老配装台：装备/物资页签重新可见，武器页是手点列表；
+## 硬核模式保留塔科夫双盘，并隐藏被双盘覆盖的装备/物资入口。
+func _tab_visible(tab_id: String) -> bool:
+	if _is_deathmatch() and tab_id != "mission":
+		return false
+	if _armory_mode and (tab_id == "mission" or tab_id == "purchase"):
+		return false
+	if GameState.hardcore_mode and HIDDEN_TABS.has(tab_id):
+		return false
+	return true
+
+
+func _on_hardcore_changed(enabled: bool) -> void:
+	if _content == null:
+		return
+	if enabled and HIDDEN_TABS.has(_tab):
+		_tab = "weapons"
+	if _armory_mode and _tab == "purchase":
+		_tab = "weapons"
+	_rebuild_subtabs()
+	_rebuild_content()
 
 
 func _is_pvp() -> bool:
@@ -500,9 +529,7 @@ func _build() -> void:
 		# 死亡竞赛不选枪/甲/物资，只保留任务页。
 		# 军火库只做装配：不部署、不售卖；购买统一走基地终端「军需处」。
 		# 普通部署台（非军火库）仍保留「购买」页。装备/物资旧页签已并入武器页网格，入口一律隐藏。
-		button.visible = (not (_is_deathmatch() and tab_id != "mission")
-			and not (_armory_mode and (tab_id == "mission" or tab_id == "purchase"))
-			and not HIDDEN_TABS.has(tab_id))
+		button.visible = _tab_visible(tab_id)
 		tab_row.add_child(button)
 		_tab_buttons[tab_id] = button
 	header.add_child(tab_row)
@@ -616,6 +643,7 @@ func _update_tab_buttons() -> void:
 		var id := String(raw_id)
 		var button := _tab_buttons[id] as Button
 		if button != null:
+			button.visible = _tab_visible(id)
 			TacticalUIScript.style_tab_button(button, id == _tab)
 
 
@@ -1332,8 +1360,43 @@ var _attach_notice_for := ""
 var _bench_sig := ""
 
 
-## 整页重建。左右两栏各自的滚动位置要保住：挑完一把枪回来，
-## 列表不该跳回顶部（20 多把枪里再找一遍）。
+## 老式手点配装：武器列表直接点选卡片，右侧详情，不走仓库/出战网格拖拽。
+## 左右两栏各自的滚动位置要保住：挑完一把枪回来，列表不该跳回顶部。
+func _build_weapon_page_manual() -> void:
+	var keep_list: int = _weapon_list_scroll.scroll_vertical if _weapon_list_scroll != null else 0
+	var keep_detail: int = _weapon_detail_scroll.scroll_vertical if _weapon_detail_scroll != null else 0
+	var keep_list_ratio: float = _scroll_ratio(_weapon_list_scroll)
+	var keep_detail_ratio: float = _scroll_ratio(_weapon_detail_scroll)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	column.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_weapon_page.add_child(column)
+
+	column.add_child(_weapon_slot_row())
+
+	var page_w := _page_width()
+	var wide := page_w >= 1400.0
+	var list_w: float = WEAPON_LIST_WIDTH if not wide else clampf(page_w * 0.52, 700.0, 980.0)
+	var detail_w := clampf(page_w - list_w - 12.0, 420.0, 840.0)
+	var split := HBoxContainer.new()
+	split.add_theme_constant_override("separation", 12)
+	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(split)
+	split.add_child(_weapon_list_panel(list_w))
+	split.add_child(_weapon_detail_panel(detail_w))
+	var filler := Control.new()
+	filler.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	filler.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	split.add_child(filler)
+
+	_restore_scroll(_weapon_list_scroll, keep_list, keep_list_ratio)
+	_restore_scroll(_weapon_detail_scroll, keep_detail, keep_detail_ratio)
+
+
+## 整页重建（武器页在非硬核下走上方的老式手点列表，硬核下走双盘网格）。
 func _build_weapon_page() -> void:
 	if _weapon_page == null:
 		return
@@ -1364,6 +1427,10 @@ func _build_weapon_page() -> void:
 	_bench_sig = ""
 	if not SLOT_KEYS.has(_weapon_slot):
 		_weapon_slot = "large1"
+
+	if not GameState.hardcore_mode:
+		_build_weapon_page_manual()
+		return
 
 	# 一屏主区：左边「出战位 + 仓库盘/出战盘」独立滚动，右边「检视 + 属性/配件/3D 预览」独立滚动。
 	# 双盘上下排而不是并排：1600 宽下右列还有约 490px 放详情，两盘各自最宽 408/504 都放得下。

@@ -448,6 +448,7 @@ func _check_menu_equip_swap_conservation() -> void:
 	add_child(ds)
 	ds._loadout_ids = {"large1": "", "large2": "", "sidearm": ""}
 	ds.call("_sync_deployed_weapons")
+	GameState.set_hardcore_mode(true)
 	ds.call("_build")
 	# 多份同款：2 份 Altyn 戴 1 份 -> 仓库只剩 1 张；Maska 同理。
 	_expect("多份同款：戴 1 份 Altyn 仓库仍 1 张", _stash_gear_count(ds, "helmet_altyn") == 1, _stash_gear_count(ds, "helmet_altyn"))
@@ -481,6 +482,7 @@ func _check_menu_equip_swap_conservation() -> void:
 	_expect("卸下后仓库归还：2 份 Altyn 全在库", _stash_gear_count(ds, "helmet_altyn") == 2, _stash_gear_count(ds, "helmet_altyn"))
 	_expect("卸下后仓库归还：2 份 Maska 全在库", _stash_gear_count(ds, "mask_maska") == 2, _stash_gear_count(ds, "mask_maska"))
 	ds.queue_free()
+	GameState.set_hardcore_mode(false)
 
 
 ## 6) 生涯失败掉落是设计内扣减，必须保留，且只扣所穿非开局装具各 1 份。

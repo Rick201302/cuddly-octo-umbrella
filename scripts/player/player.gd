@@ -9,6 +9,8 @@ const FPHandsScript := preload("res://scripts/player/fp_hands.gd")
 const PlayerVisualScript := preload("res://scripts/player/player_visual.gd")
 ## 损坏词条：从敌人身上扒下来的医疗品按档衰减药效。
 const GearDamageScript := preload("res://scripts/game/gear_damage.gd")
+## 滑铲状态机（纯逻辑）：冲刺中按蹲下触发，见 _update_slide。
+const SlideStateScript := preload("res://scripts/player/slide_state.gd")
 
 signal died
 signal damaged(amount: float)
@@ -25,6 +27,8 @@ const WALK_SPEED := 6.0
 const SPRINT_SPEED := 9.0
 # 蹲行 = 走路 ×0.55（6.0 × 0.55 = 3.3）：蹲着只是更稳、更难被打中，不是"慢一倍"。
 const CROUCH_SPEED := 3.3
+# 滑铲起步的一次性体力消耗（走 drain_stamina：非硬核/无限体力/肾上腺素自动免扣）。
+const STAMINA_SLIDE_COST := 12.0
 
 # ---- 站姿 / 蹲姿 ----
 # 站立胶囊 1.8m、蹲下 1.2m。Godot 的 CapsuleShape3D.height 是整体高度（圆柱段 + 2×半径），
@@ -303,6 +307,8 @@ var splint_debuff := 0.0
 # 于是走路就收枪、打不出子弹。冲刺与否是**意图**（按住 shift 且身体允许），
 # 不是速度的副产品：负重、侧身、低体力、肾上腺素都会改速度，用速度反推必然误判。
 var _sprinting := false
+# 滑铲状态机：active 期间方向锁在起步瞬间、水平速度由它接管（见 _update_slide）。
+var _slide = SlideStateScript.new()
 
 # healing 公开给 WeaponController 在开火前检查；_healing 是剩余时间，_healing_total 是本次总时长。
 var healing := false
@@ -926,12 +932,60 @@ func _clamp_lean_offset(offset: float) -> float:
 	return side_sign * minf(wish, allowed)
 
 
+# ================================================================ 滑铲
+
+## 每物理帧推进滑铲：自动结束 / 保持条件 / 起步判定。
+## 起步条件：上一帧确实在冲刺（_sprinting）、按住 Shift、此刻按下蹲下、贴地、
+## 有移动输入且当前水平速度达到阈值、冷却已结束。
+## 保持条件：仍按住 Shift、仍有方向输入、仍在地面、没有倒地/包扎/举盾/爬梯。
+func _update_slide(delta: float, direction: Vector3, input_dir: Vector2) -> void:
+	var was_active: bool = _slide.active
+	var still_active: bool = _slide.tick(delta)
+	if was_active and not still_active:
+		# tick 里因减速到阈值以下或超时自动结束：本帧按普通移动走。
+		_finish_slide()
+		return
+	if _slide.active:
+		if not _slide_wants_keep(input_dir):
+			_slide.stop()
+			_finish_slide()
+		return
+	if not was_active and _sprinting and Input.is_action_just_pressed("crouch"):
+		# 冲刺意图是上一帧的结论：起步当帧 is_crouched() 还没变成 true，不能用本帧重算。
+		var flat_speed := Vector2(velocity.x, velocity.z).length()
+		if Input.is_action_pressed("sprint") and input_dir != Vector2.ZERO \
+				and _slide.can_start(flat_speed, is_on_floor(), true) \
+				and _slide.start(direction, flat_speed):
+			drain_stamina(STAMINA_SLIDE_COST)
+			# 起步蹭地声：复用当前脚下材质，压低音高当“滑”的摩擦声。
+			Sfx.play_step_at(_step_material(), global_position, -4.0, 0.78)
+
+
+## 滑铲保持条件：松 Shift、松方向、离地、倒地、包扎、举盾、爬梯都会自然结束。
+func _slide_wants_keep(input_dir: Vector2) -> bool:
+	if downed or healing or _climbing:
+		return false
+	if not Input.is_action_pressed("sprint") or input_dir == Vector2.ZERO:
+		return false
+	if not is_on_floor():
+		return false
+	if equipment != null and equipment.shield_up:
+		return false
+	return true
+
+
+## 滑铲结束收尾：本帧不再按冲刺记（下一帧由实际按键重新判定）。
+func _finish_slide() -> void:
+	_sprinting = false
+
+
 # ================================================================ 站姿 / 蹲姿
 
 ## 每物理帧先定姿态：胶囊尺寸、眼高、腿折叠、移速档位全部由 crouch_amount 驱动。
 ## 蹲/起本身不 new 形状，只改同一个 CapsuleShape3D 的 height 和它的节点偏移。
 func _update_stance(delta: float) -> void:
-	var want_crouch := Input.is_action_pressed("crouch")
+	# 滑铲期间强制保持蹲姿（胶囊/相机同步平滑压低）；结束后由下面的头顶探测决定能不能站起。
+	var want_crouch: bool = Input.is_action_pressed("crouch") or _slide.active
 	crouch_blocked = false
 	if not want_crouch and crouch_amount > 0.001 and not _headroom_clear():
 		# 头顶站不下：松开按键也保持蹲姿。相机一起留在低位，
@@ -991,6 +1045,16 @@ func get_crouch_amount() -> float:
 ## 武器层的收枪姿态与禁射判据都读这个，不要再按速度反推。
 func is_sprinting() -> bool:
 	return _sprinting
+
+
+## 当前是否处于滑铲中（起步爆发 + 摩擦减速阶段）。
+func is_sliding() -> bool:
+	return _slide.active
+
+
+## 滑铲冷却剩余秒数（0 = 可以再次触发）。
+func slide_cooldown_left() -> float:
+	return _slide.cooldown
 
 
 ## 当前侧身程度 0..1（abs(_lean)），移速与晃动判据共用。
@@ -1364,16 +1428,61 @@ func _try_pick_up() -> bool:
 	return picked
 
 
+# ================================================================ 模式
+
+## 当前是否硬核模式。默认关闭，由调试控制台 hardcore 指令切换。
+func is_hardcore() -> bool:
+	return GameState.hardcore_mode
+
+
+## 切到普通模式时清掉所有硬核伤情与状态；切回硬核时从干净状态开始。
+func apply_hardcore_mode(on := GameState.hardcore_mode) -> void:
+	if not on:
+		bleeding = false
+		bleed_tier = 0
+		bleed_zone = ""
+		bleed_rate = 1.0
+		_heartbeat_timer = 0.0
+		_heartbeat_phase = 0.0
+		pain = 0.0
+		pain_block = 0.0
+		fracture = false
+		fracture_zone = ""
+		_leg_damage_total = 0.0
+		splint_debuff = 0.0
+		limb_lock = 0.0
+		limb_arm = LIMB_MAX
+		limb_leg = LIMB_MAX
+		_reset_parts()
+		_morphine_od = 0.0
+		_morphine_beat = 0.0
+		_morphine_hits.clear()
+		_side_bp = 0.0
+		_side_bpm = 0.0
+		_side_bleed = 0.0
+		_side_bp_left = 0.0
+		_side_bpm_left = 0.0
+		_side_bleed_left = 0.0
+		if downed and is_alive():
+			_leave_downed(maxf(1.0, blood / BLOOD_PER_DAMAGE))
+	stamina = stamina_cap() if not on else minf(stamina, stamina_cap())
+
+
 func _physics_process(delta: float) -> void:
 	if not is_alive():
 		velocity = Vector3.ZERO
 		_sprinting = false
+		_slide.reset()
 		return
 
 	# 落地判定要用移动前的贴地状态：跳跃当帧不算落地。
 	var was_on_floor := is_on_floor()
 	_stamina_delay = maxf(0.0, _stamina_delay - delta)
 	_update_wounds(delta)
+	var input_dir := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	var direction := (transform.basis * Vector3(input_dir.x, 0, input_dir.y)).normalized()
+	# 滑铲先于姿态判定：起步帧立刻进入蹲姿压低胶囊/相机，结束帧交给 _update_stance 做头顶探测。
+	_update_slide(delta, direction, input_dir)
 	# 姿态先算：胶囊高度/眼高/蹲姿判定都在这帧移速之前定下来。
 	_update_stance(delta)
 	_update_noise()
@@ -1381,18 +1490,19 @@ func _physics_process(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	elif Input.is_action_just_pressed("jump"):
+		# 滑铲中起跳：取消滑铲（进入冷却），按正常跳跃离地。
+		if _slide.active:
+			_slide.stop()
 		velocity.y = JUMP_VELOCITY
 		drain_stamina(STAMINA_JUMP_COST)
 		GamepadSupport.pulse("jump")
 
-	var input_dir := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
-	var direction := (transform.basis * Vector3(input_dir.x, 0, input_dir.y)).normalized()
-
 	# 走路不耗体力；冲刺消耗，体力归零或包扎时只能走路。
 	# 用 is_crouched() 而不是按键：头顶顶住时按键松了人也还是蹲着，不能趁机冲刺。
-	var sprinting := Input.is_action_pressed("sprint") \
+	# 滑铲期间沿用冲刺的收枪/禁射/体力消耗；蹲姿的冲刺禁令不挡滑铲自身。
+	var sprinting: bool = _slide.active or (Input.is_action_pressed("sprint") \
 			and not is_crouched() \
-			and stamina > 0.0 and not healing and not sprint_blocked()
+			and stamina > 0.0 and not healing and not sprint_blocked())
 	# 本帧结论同时给武器层用：武器只在真冲刺时收枪、禁射。
 	_sprinting = sprinting
 
@@ -1420,10 +1530,12 @@ func _physics_process(delta: float) -> void:
 	if equipment != null and equipment.shield_up:
 		speed *= float(GearDefs.def("ballistic_shield").get("move_mult", 0.62))
 	# 防弹插板越重跑得越慢：走路用较缓的系数，冲刺掉得更明显。
-	speed *= GameState.player_loadout.sprint_penalty() if sprinting \
-		else GameState.player_loadout.armor_penalty()
-	# 任务道具也吃负重：情报箱 8kg 拿在手里就该跑不动，不能"自己跟着走"。
-	speed *= GameState.mission_carry_speed_mult()
+	# 硬核模式下才吃负重和搬运减速；普通模式轻装/重装都按基础速度走。
+	if is_hardcore():
+		speed *= GameState.player_loadout.sprint_penalty() if sprinting \
+			else GameState.player_loadout.armor_penalty()
+		# 任务道具也吃负重：情报箱 8kg 拿在手里就该跑不动，不能"自己跟着走"。
+		speed *= GameState.mission_carry_speed_mult()
 	# 肾上腺素只给一点速度，不改变蹲/冲刺的档位关系。
 	if adrenaline > 0.0:
 		speed *= ADRENALINE_SPEED_MULT
@@ -1434,8 +1546,9 @@ func _physics_process(delta: float) -> void:
 	if mission_interacting:
 		speed *= MISSION_INTERACT_MOVE_MULT
 	# 多带的支援标记弹压在胸挂里：每多一枚移速 -4%（见 GameState）。
-	speed *= GameState.support_carry_speed_mult()
-	speed *= GameState.medical_load_mult()
+	if is_hardcore():
+		speed *= GameState.support_carry_speed_mult()
+		speed *= GameState.medical_load_mult()
 	# 换弹时一只手在压弹，移动明显放慢（换弹不能当免费的无敌跑动）。
 	if weapon != null and weapon.reloading:
 		speed *= 0.7
@@ -1453,7 +1566,11 @@ func _physics_process(delta: float) -> void:
 		# 倒地基本只能原地挪，1/10 速度。
 		speed *= 0.1
 
-	if direction != Vector3.ZERO:
+	if _slide.active:
+		# 滑铲：方向锁在起步瞬间，水平速度完全由滑铲状态机接管（爆发 + 摩擦减速）。
+		velocity.x = _slide.dir.x * _slide.speed
+		velocity.z = _slide.dir.z * _slide.speed
+	elif direction != Vector3.ZERO:
 		velocity.x = move_toward(velocity.x, direction.x * speed, speed * 8.0 * delta)
 		velocity.z = move_toward(velocity.z, direction.z * speed, speed * 8.0 * delta)
 	else:
@@ -1577,7 +1694,8 @@ func _ladder_nearby() -> Area3D:
 
 func _update_footsteps(delta: float) -> void:
 	var flat_speed := Vector2(velocity.x, velocity.z).length()
-	if flat_speed > 1.5 and is_on_floor():
+	# 滑铲期间不播跑步脚步（起步时已播过一声蹭地），结束后按正常步频恢复。
+	if flat_speed > 1.5 and is_on_floor() and not _slide.active:
 		_step_timer -= delta * (flat_speed / WALK_SPEED)
 		if _step_timer <= 0.0:
 			_step_timer = 0.42 if flat_speed < WALK_SPEED else 0.3
@@ -1621,7 +1739,8 @@ func _process(delta: float) -> void:
 	_update_splint_debuff(delta)
 	_update_limb_lock(delta)
 	_update_pain_block(delta)
-	_update_morphine(delta)
+	if is_hardcore():
+		_update_morphine(delta)
 	_update_vitals(delta)
 	_update_blind(delta)
 	# HUD 的"手雷 N [G]"只读 player.grenades，实际数量以库存为准。
@@ -2192,6 +2311,10 @@ func _apply_fall_damage(speed: float) -> void:
 	var damage := minf((speed - FALL_SAFE_SPEED) * FALL_DAMAGE_PER_SPEED, FALL_MAX_DAMAGE)
 	if damage <= 0.0:
 		return
+	if not is_hardcore():
+		# 普通模式摔落只扣单一血条，不产生疼痛和骨折。
+		take_damage(damage, false, "")
+		return
 	if pain_block <= 0.0:
 		pain = minf(100.0, pain + damage * 0.6)
 	# 落地是双腿承重：直接扣一条腿的耐久，连续高处落地会把腿踩黑。
@@ -2207,11 +2330,17 @@ func _apply_fall_damage(speed: float) -> void:
 
 ## 当前体力上限：基础上限 × 支援标记弹携带量 × 装备重量（超重会压低上限）。
 func stamina_cap() -> float:
+	if not is_hardcore():
+		return max_stamina
 	return max_stamina * GameState.support_carry_load_mult() * GameState.medical_load_mult() \
 			* GameState.player_loadout.stamina_cap_mult()
 
 
 func _update_stamina(delta: float, sprinting: bool) -> void:
+	# 普通模式体力恒满：不扣体力、不限制冲刺/跳跃。
+	if not is_hardcore():
+		stamina = max_stamina
+		return
 	# 调试面板的无限体力：每帧回满，覆盖跳跃/开枪等瞬时消耗。
 	if GameState.test_infinite_stamina:
 		stamina = stamina_cap()
@@ -2257,6 +2386,8 @@ func _update_stamina(delta: float, sprinting: bool) -> void:
 func drain_stamina(amount: float) -> void:
 	# 体力由冲刺、跳跃、开枪、负重行走和肾上腺素药效结束消耗；轻装走路不扣。
 	# 肾上腺素期间完全不掉体力；调试面板的无限体力同样直接跳过。
+	if not is_hardcore():
+		return
 	if amount <= 0.0 or adrenaline > 0.0 or GameState.test_infinite_stamina:
 		return
 	stamina = maxf(0.0, stamina - amount)
@@ -2271,12 +2402,16 @@ func _update_splint_debuff(delta: float) -> void:
 
 ## 夹板刚绑上、或止血带还锁着肢体，这段时间不能冲刺。
 func sprint_blocked() -> bool:
+	if not is_hardcore():
+		return false
 	return splint_debuff > 0.0 or limb_lock > 0.0
 
 
 ## 肢体制约带来的移速倍率：腿伤（半伤 0.875 / 归零 0.75）与夹板恢复期（×0.85）。
 ## 单独成函数是为了能被 smoke 断言，否则这层只能靠手感验。
 func limb_speed_mult() -> float:
+	if not is_hardcore():
+		return 1.0
 	var mult := lerpf(1.0, LEG_LIMP_SPEED_MULT, leg_severity())
 	if splint_debuff > 0.0:
 		mult *= SPLINT_DEBUFF_SPEED_MULT
@@ -2364,6 +2499,8 @@ func stamina_ratio() -> float:
 
 func _update_wounds(delta: float) -> void:
 	_update_suppression(delta)
+	if not is_hardcore():
+		return
 	# 吗啡窗口内疼痛直接归零，不吃下方的持续衰减。
 	if pain_block > 0.0:
 		pain = 0.0
@@ -2395,6 +2532,12 @@ func _update_wounds(delta: float) -> void:
 
 
 func _update_bleeding(delta: float) -> void:
+	if not is_hardcore():
+		bleeding = false
+		bleed_tier = 0
+		_heartbeat_timer = 0.0
+		_heartbeat_phase = 0.0
+		return
 	if not bleeding:
 		_heartbeat_timer = 0.0
 		_heartbeat_phase = 0.0
@@ -2631,6 +2774,8 @@ func _random_zone() -> String:
 
 ## 扣某个部位的耐久；头和胸归零直接死亡。
 func _damage_part(zone: String, amount: float) -> void:
+	if not is_hardcore():
+		return
 	if zone == "" or amount <= 0.0:
 		return
 	var left: float = maxf(0.0, float(part_hp.get(zone, PART_MAX)) - amount)
@@ -2771,6 +2916,8 @@ func medical_blocked_reason(item_id: String, zone := "") -> String:
 		return "不是医疗品"
 	if GameState.item_count(item_id) <= 0:
 		return "没有库存"
+	if not is_hardcore():
+		return ""
 	if bool(item.get("morphine", false)) and _morphine_od > 0.0:
 		return "心跳已失控 — 这时不能再打吗啡"
 	var stop_bleed := bool(item.get("stop_bleed", false))
@@ -2810,6 +2957,10 @@ func use_medical(item_id: String, zone := "") -> bool:
 		return false
 	if GameState.item_count(item_id) <= 0:
 		return false
+	if not is_hardcore():
+		if _non_hardcore_heal_gain(item_id, item) <= 0.0:
+			heal_failed.emit("当前模式不需要这个")
+			return false
 
 	# 已经心动过速时再打一支吗啡，只会把 6 秒倒计时重新拉满，
 	# 变成"越打越久才倒地"的僵持——直接拒绝，过量必须要么倒地要么等窗口清空。
@@ -2848,6 +2999,14 @@ func auto_heal() -> bool:
 	if healing:
 		heal_failed.emit("正在包扎")
 		return false
+	if not is_hardcore():
+		if blood >= MAX_BLOOD:
+			heal_failed.emit("生命已满")
+			return false
+		if use_medical("medkit") or use_medical("bloodbag") or use_medical("bandage"):
+			return true
+		heal_failed.emit("没有可用的医疗品")
+		return false
 
 	if bleeding:
 		if use_medical("bandage") or use_medical("medkit"):
@@ -2871,6 +3030,17 @@ func _update_healing(delta: float) -> void:
 	_healing = maxf(0.0, _healing - delta)
 	if _healing <= 0.0:
 		_finish_medical()
+
+
+## 普通模式下这笔医疗品能回多少血容量（cc）。
+func _non_hardcore_heal_gain(item_id: String, item: Dictionary) -> float:
+	var gain := float(item.get("heal", 0.0)) + float(item.get("blood", 0.0))
+	match item_id:
+		"medkit":
+			gain += 2000.0
+		"bandage":
+			gain += 800.0
+	return gain
 
 
 ## 进度条走完才把药效真正应用到玩家身上。
@@ -2902,6 +3072,12 @@ func _finish_medical() -> void:
 	# 从敌人身上扒下来的医疗品带损坏词条：完好/磕碰/残破按 1.0/0.55/0.2 衰减药效。
 	# 出发前在部署台买的都是完好品，没有词条，倍率 1.0，行为不变。
 	var effect: float = GearDamageScript.effect_mult(String(item.get("damage_tier", "")))
+	if not is_hardcore():
+		# 普通模式只补血：急救包/绷带也按固定量回复，血袋按自带血量回复。
+		var simple_gain := _non_hardcore_heal_gain(item_id, item) * effect
+		blood = minf(MAX_BLOOD, blood + simple_gain)
+		heal_used.emit(String(item.get("name", item_id)))
+		return
 	# 血袋补的是大剂量血容量。
 	var blood_gain: float = float(item.get("blood", 0)) * effect
 	if blood_gain > 0.0:
@@ -3022,6 +3198,13 @@ func take_hit(amount: float, part: String, ammo_id := "", armor_part := "", from
 			loadout.register_block(cover_part, amount)
 			return
 
+	if not is_hardcore():
+		# 普通模式跳过疼痛/骨折/随机出血，护甲挡完直接进单一血条结算。
+		_bleed_roll_done = true
+		take_damage(amount, false, "")
+		_bleed_roll_done = false
+		return
+
 	# 只有真正打穿的命中才留下疼痛和后遗症。
 	var on_head := _is_head_part(part)
 	var zone := _zone_for_part(part)
@@ -3117,6 +3300,8 @@ func leg_severity() -> float:
 
 ## 扣肢体血：按伤害折算。被插板挡下的命中在 take_hit 里已经提前 return，不会走到这里。
 func damage_limb(kind: String, amount: float) -> void:
+	if not is_hardcore():
+		return
 	if kind == "" or amount <= 0.0:
 		return
 	var loss := amount * LIMB_HIT_SCALE
@@ -3144,6 +3329,16 @@ func take_damage(amount: float, ignore_invincible := false, zone := "") -> void:
 	# 挨打也会震掉测距仪的读条：被打断的测距仪没有新读数。
 	if equipment != null:
 		equipment.interrupt_measure("hit")
+	if not is_hardcore():
+		# 普通模式：单一血条，不带部位倍率、失血、休克与倒地。
+		GamepadSupport.pulse("hurt")
+		Sfx.play_hurt(clampf(amount / 60.0, 0.15, 1.0))
+		blood = maxf(0.0, blood - amount * BLOOD_PER_DAMAGE)
+		damage_serial += 1
+		damaged.emit(amount)
+		if blood <= 0.0:
+			_die()
+		return
 	if downed:
 		# 已经倒地：只掉倒地血量，不碰 HP 和血容量。
 		# 否则倒下的瞬间血就流干，"刚晕就死"，救治和三十秒倒计时都没意义。
@@ -3192,6 +3387,7 @@ func _enter_downed() -> void:
 	_morphine_od = 0.0
 	_morphine_beat = 0.0
 	downed = true
+	_slide.stop()
 	downed_hp = DOWNED_HP_MAX
 	downed_life = DOWNED_LIFE
 	# 倒地时血容量不能归零：is_alive() 还要为真，否则 HUD 会按死亡结算。
@@ -3520,6 +3716,7 @@ func revive_at(pos: Vector3) -> void:
 	_pending_medical_id = ""
 	_pending_medical_zone = ""
 	velocity = Vector3.ZERO
+	_slide.reset()
 	global_position = pos
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	Sfx.set_duck(1.0)
@@ -3545,6 +3742,7 @@ func _die() -> void:
 	_set_downed_blur(false)
 	_restore_downed_pose()
 	velocity = Vector3.ZERO
+	_slide.reset()
 	healing = false
 	_healing = 0.0
 	_healing_total = 0.0

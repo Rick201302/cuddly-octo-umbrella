@@ -10,6 +10,8 @@ var _fail := 0
 func _ready() -> void:
 	GameState.skip_save_load = true
 	GameState._ready()
+	# 默认已改为非硬核（单一血条、体力恒满）；本套验证的是硬核下的部位治疗/用药数值。
+	GameState.set_hardcore_mode(true)
 	_check_energy_drink()
 	_check_heal_move_mult()
 	_check_part_treatment()
@@ -17,6 +19,7 @@ func _ready() -> void:
 	_check_medical_panel()
 	_check_ecg()
 	_check_helmets()
+	GameState.set_hardcore_mode(false)
 	print("MEDMENU: 失败=%d" % _fail)
 	get_tree().quit(0 if _fail == 0 else 1)
 

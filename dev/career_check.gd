@@ -76,7 +76,10 @@ func _ready() -> void:
 	_check_weapon_autosell()
 	_check_insurance()
 	_check_gear_damage()
+	# 旧的七部位/黑肢/大出血自检针对硬核伤势；默认已改为单一血条，这里显式切到硬核。
+	GameState.set_hardcore_mode(true)
 	_check_wounds()
+	GameState.set_hardcore_mode(false)
 	_check_medical_side_effects()
 	_check_injuries()
 	_check_injury_settle()

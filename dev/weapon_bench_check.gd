@@ -140,6 +140,8 @@ func _reset_progress() -> void:
 
 func _ready() -> void:
 	_reset_progress()
+	# 双盘改枪台属于硬核模式；默认非硬核为手点配装。
+	GameState.set_hardcore_mode(true)
 	get_window().size = Vector2i(1600, 900)
 	await _settle(3)
 	print("WEAPON_BENCH_LAYOUT: window=%s viewport=%s" % [str(get_window().size), str(get_viewport().get_visible_rect().size)])

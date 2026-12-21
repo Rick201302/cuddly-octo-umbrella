@@ -55,6 +55,8 @@ func _find_free_cell(view, key: String, rot: int) -> Vector2i:
 
 func _ready() -> void:
 	GameState.skip_save_load = true
+	# 默认已改为非硬核（手点配装）；本套回归的是硬核模式下的携行网格。
+	GameState.set_hardcore_mode(true)
 	GameState.economy_enabled = true
 	GameState.credits = 500000
 	GameState.unlock_all = false

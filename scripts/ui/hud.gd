@@ -1643,14 +1643,23 @@ func _process(delta: float) -> void:
 
 	var w := player.weapon
 	var blood_ratio := player.blood_ratio()
+	var hardcore := GameState.hardcore_mode
 	_health_bar.value = blood_ratio * 100.0
-	_health_label.text = "血压 %s · 血 %d%%" % [
-		_vitals_text(), int(round(blood_ratio * 100.0))]
+	if hardcore:
+		_health_label.text = "血压 %s · 血 %d%%" % [
+			_vitals_text(), int(round(blood_ratio * 100.0))]
+	else:
+		_health_label.text = "生命 %d%%" % int(round(blood_ratio * 100.0))
 	_update_health_visual(blood_ratio)
 	_push_audio_state(delta, blood_ratio)
-	_update_status_icons(player)
+	if _status_icons != null:
+		_status_icons.visible = hardcore
 	if _body_panel != null:
-		_body_panel.update_parts(player)
+		_body_panel.visible = hardcore
+	if hardcore:
+		_update_status_icons(player)
+		if _body_panel != null:
+			_body_panel.update_parts(player)
 	if _desat_material != null:
 		_desat_material.set_shader_parameter("amount", pow(1.0 - blood_ratio, 1.35))
 	# 弹药显示改成"当前弹夹余弹 / 备用弹夹数"；霰弹枪是管式装填，仍显示散装弹数。

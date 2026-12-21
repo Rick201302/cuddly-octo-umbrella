@@ -77,6 +77,8 @@ func _drag_pointer(view: Variant, cell: Vector2i, grab: Vector2) -> Vector2:
 
 func _ready() -> void:
 	GameState.skip_save_load = true
+	# 默认已改为非硬核（手点配装）；本套回归的是塔科夫式网格配装。
+	GameState.set_hardcore_mode(true)
 	GameState.economy_enabled = true
 	GameState.infinite_funds = false
 	GameState.credits = 500000
