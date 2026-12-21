@@ -18,7 +18,6 @@ for _p in (HERE, TOOLS_DIR):
 
 import gen_soldier_glb as G  # noqa: E402
 import gen_facet_head as F  # noqa: E402
-import gen_facet_face_real as R  # noqa: E402
 
 # 输出名 -> (头型, 体型, 是否暗影强化)
 VARIANTS = {
@@ -60,14 +59,18 @@ def _shadow_head_extra(style):
         for sgn in (-1.0, 1.0):
             p0 = (sgn * 0.012, y_split(0.012) - 0.0035, 1.6255)
             p1 = (sgn * 0.058, y_split(0.058) - 0.0035, 1.6360)
-            out.append(F._beam("ShadowVisorSlit_%d" % int(sgn), p0, p1, 0.009, 0.008, mat_accent))
+            beam = F._beam("ShadowVisorSlit_%d" % int(sgn), p0, p1, 0.009, 0.008, mat_accent)
+            beam["ts_rule"] = "head"
+            out.append(beam)
     elif style == "facet_c":
         def y_wide(x):
             return -0.126 + abs(x) * (0.034 / 0.084)
         for sgn in (-1.0, 1.0):
             p0 = (sgn * 0.010, y_wide(0.010) - 0.0035, 1.6245)
             p1 = (sgn * 0.055, y_wide(0.055) - 0.0035, 1.6345)
-            out.append(F._beam("ShadowVisorSlit_%d" % int(sgn), p0, p1, 0.009, 0.008, mat_accent))
+            beam = F._beam("ShadowVisorSlit_%d" % int(sgn), p0, p1, 0.009, 0.008, mat_accent)
+            beam["ts_rule"] = "head"
+            out.append(beam)
     return out
 
 
@@ -173,8 +176,10 @@ def build_facet_soldier(head_style, body_style, shadow=False):
         return G.build_soldier(head_style, body_style)
 
     def shadow_head(style, mat_gear, mat_goggle, mat_metal, mat_uniform):
-        # 暗影小队不再用硬壳面甲：换成高切盔 + 露肤上半脸（眉脊/眼窝/鼻梁/真眼）+ 黑色下半脸呼吸器
-        return R.build_shadow_head(style, mat_gear, mat_goggle, mat_metal, mat_uniform)
+        # 暗影小队恢复全遮脸：沿用兵种折面遮脸头部，仅追加红色发光眼缝识别件，不露皮肤。
+        parts = base_head(style, mat_gear, mat_goggle, mat_metal, mat_uniform)
+        parts.extend(_shadow_head_extra(style))
+        return parts
 
     def shadow_gear(mat_gear, mat_metal, mat_uniform):
         parts = base_gear(mat_gear, mat_metal, mat_uniform)

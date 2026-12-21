@@ -87,11 +87,9 @@ func _check_assets() -> void:
 		_check(ResourceLoader.exists(p) and load(p) is PackedScene, "暗影兵体存在并可加载 " + p.get_file())
 		var mesh := _glb_soldier_mesh(p)
 		var names := _surface_names(mesh)
-		_check(mesh != null and mesh.get_surface_count() == 11, p.get_file() + " 11 表面（拟真面部 + 红缝/胸核发光槽）")
-		_check(_has_surface(names, "MatAccent") and _has_surface(names, "MatShadowSkin"), p.get_file() + " MatAccent + MatShadowSkin")
-		_check(not _has_surface(names, "MatGoggle"), p.get_file() + " 不再使用旧黑护目镜材质")
-		for face_part in ["MatShadowEye", "MatShadowIris", "MatShadowPupil", "MatShadowBrow", "MatShadowScar"]:
-			_check(_has_surface(names, face_part), p.get_file() + " 含 " + face_part)
+		_check(mesh != null and mesh.get_surface_count() == 6, p.get_file() + " 6 表面（全遮脸 + 暗影发光槽）")
+		_check(_has_surface(names, "MatAccent") and _has_surface(names, "MatGoggle"), p.get_file() + " MatAccent + MatGoggle")
+		_check(not _has_surface(names, "MatShadowSkin") and not _has_surface(names, "MatShadowEye"), p.get_file() + " 恢复全遮脸，不露皮肤/眼球")
 	_check(ResourceLoader.exists(ELITE_BOSS) and load(ELITE_BOSS) is PackedScene, "终局 Boss 专属 GLB 存在并可加载")
 	var eps := load(ELITE_BOSS) as PackedScene
 	if eps != null:
@@ -198,16 +196,14 @@ func _check_runtime() -> void:
 		var sm2 := holder2.find_child("SoldierMesh", true, false) as MeshInstance3D
 		var names2 := _surface_names(sm2.mesh if sm2 != null else null)
 		_check(sm2 != null and sm2.mesh.resource_path.find(String(d["file"])) >= 0, "%s/%s 使用暗影兵体 %s" % [d["fac"], d["kind"], d["file"]])
-		_check(sm2 != null and sm2.mesh.get_surface_count() == 11 and _has_surface(names2, "MatAccent"), "%s/%s 暗影版 11 表面、含红缝发光槽" % [d["fac"], d["kind"]])
+		_check(sm2 != null and sm2.mesh.get_surface_count() == 6 and _has_surface(names2, "MatAccent"), "%s/%s 暗影版 6 表面（全遮脸）、含红缝发光槽" % [d["fac"], d["kind"]])
+		_check(not _has_surface(names2, "MatShadowSkin"), "%s/%s 全遮脸，无露肤/眼球材质槽" % [d["fac"], d["kind"]])
 		_check(_bone_count(holder2) == 13, "%s/%s 13 骨" % [d["fac"], d["kind"]])
 		_check(_surfaces_overridden(sm2), "%s/%s 运行时材质槽全部覆写" % [d["fac"], d["kind"]])
 		var accent_idx2 := _surface_index(sm2, "MatAccent")
-		var skin_idx2 := _surface_index(sm2, "MatShadowSkin")
 		var accent_mat := sm2.get_active_material(accent_idx2) if accent_idx2 >= 0 else null
 		_check(accent_mat is StandardMaterial3D and (accent_mat as StandardMaterial3D).emission_enabled, "%s/%s 发光槽启用自发光" % [d["fac"], d["kind"]])
-		var skin_ov := sm2.get_surface_override_material(skin_idx2) if skin_idx2 >= 0 else null
-		_check(skin_ov == CharacterMaterials.shadow_skin(true), "%s/%s 皮肤槽覆写为 shadow_skin" % [d["fac"], d["kind"]])
-		_check(skin_ov is StandardMaterial3D and (skin_ov as StandardMaterial3D).albedo_texture != null and (skin_ov as StandardMaterial3D).normal_enabled, "%s/%s 暗影皮肤贴图与毛孔法线生效" % [d["fac"], d["kind"]])
+		_check(sm2.get_surface_override_material(accent_idx2) == CharacterMaterials.shadow_accent(), "%s/%s 发光槽覆写为 shadow_accent" % [d["fac"], d["kind"]])
 		holder2.queue_free()
 		await get_tree().process_frame
 	# --- 普通 Boss 不受影响 ---
@@ -230,6 +226,9 @@ func _check_runtime() -> void:
 	_check(bme != null and bme.mesh.resource_path.find("boss_body_elite.glb") >= 0, "终局 Boss 使用 boss_body_elite.glb")
 	_check(_has_surface(enames, "MatBossAccent"), "终局 Boss 含 MatBossAccent 表面")
 	_check(bme != null and bme.mesh.resource_path.find("boss_body.glb") == -1, "终局 Boss 未退回普通 Boss 网格")
+	if bme != null and bme.mesh != null:
+		var elite_aabb := bme.mesh.get_aabb()
+		_check(elite_aabb.size.x < 0.95, "终局 Boss 已移除翼状肩刺（主体宽 %.2f m）" % elite_aabb.size.x)
 	if bme != null:
 		var accent_idx := -1
 		for s in bme.mesh.get_surface_count():
@@ -280,6 +279,7 @@ func _check_runtime() -> void:
 		else:
 			continue
 		_check(mi.material_override == null, "终局 Boss 手臂/手套不使用单材质覆盖")
+		_check(_surfaces_overridden(mi), "终局 Boss 手臂/手套逐表面覆写材质")
 		var has_accent := false
 		for s in mi.mesh.get_surface_count():
 			var src2 := mi.mesh.surface_get_material(s)
@@ -290,6 +290,6 @@ func _check_runtime() -> void:
 			accent_arms += 1
 	_check(counts["upper"] == 2 and counts["fore"] == 2, "终局 Boss 四段手臂实例齐全（上臂2+前臂2）")
 	_check(counts["gloveR"] == 1 and counts["gloveL"] == 1, "终局 Boss 左右手套实例齐全")
-	_check(accent_arms >= 2, "终局 Boss 手臂/手套保留发光腕缝")
+	_check(accent_arms == 0, "终局 Boss 手臂/手套已无发光腕缝（写实装备）")
 	he.queue_free()
 	await get_tree().process_frame
